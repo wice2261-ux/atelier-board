@@ -11,9 +11,16 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
 
 ## 界面演示
 
-| **Draft 构图草案（实时同步侧栏）** | **Critique 差异评审（ComfyUI PNG 元数据复活 + 幽灵蓝图）** |
-| --- | --- |
-| ![Draft 构图草案演示](./docs/assets/demo-draft.gif) | ![Critique 差异评审演示](./docs/assets/demo-critique.gif) |
+<table>
+  <tr>
+    <th width="50%">Draft 构图草案（实时同步侧栏）</th>
+    <th width="50%">Critique 差异评审（元数据复活 + 幽灵蓝图）</th>
+  </tr>
+  <tr>
+    <td><img src="./docs/assets/demo-draft.gif" alt="Draft 构图草案演示" width="100%" /></td>
+    <td><img src="./docs/assets/demo-critique.gif" alt="Critique 差异评审演示" width="100%" /></td>
+  </tr>
+</table>
 
 ---
 
@@ -55,18 +62,18 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
 
 ```mermaid
 flowchart LR
-  subgraph Core["结构层 (src/core + src/canvas)"]
-    S["统一文档模型 (schema.ts)"]
-    D["方言注册表 (MOSS / 区域 / 语义透镜)"]
-    M["ComfyUI PNG 元数据复活"]
-    C["SVG 画布 + 多图裁选 + PNG/拼版渲染"]
+  subgraph Core["结构层 · src/core + src/canvas"]
+    S["统一文档模型<br/>schema.ts"]
+    D["方言注册表<br/>MOSS / 区域 / 语义透镜"]
+    M["ComfyUI PNG<br/>元数据复活"]
+    C["SVG 画布与多图裁选<br/>PNG / 拼版渲染"]
   end
 
-  subgraph Adapter["适配层 (src/adapters + server)"]
-    A1["Antigravity MCP App (原生侧边栏)"]
-    A2["Local Bridge (HTTP + SSE 浏览器联动)"]
-    A3["单文件离线 HTML (剪贴板 / 本地目录)"]
-    MCP["MCP Server (仅 4 个模型可见工具)"]
+  subgraph Adapter["适配层 · src/adapters + server"]
+    A1["Antigravity MCP App<br/>原生侧边栏"]
+    A2["Local Bridge<br/>HTTP + SSE 联动"]
+    A3["单文件离线 HTML<br/>剪贴板 / 本地目录"]
+    MCP["MCP Server<br/>4 个模型可见工具"]
   end
 
   Core --> Adapter
@@ -96,13 +103,13 @@ npm run build:all
 
 | 使用场景 | 接入方式 | 详细配置 |
 | --- | --- | --- |
-| **Google Antigravity** | 原生侧边栏 MCP App 插件（`${PLUGIN_ROOT}`） | [接入指南 §1](./docs/harness-setup.md#1-google-antigravity原生侧边栏-mcp-app) · [插件模板](./examples/antigravity-plugin/) |
-| **Claude Desktop** | `claude_desktop_config.json` + Local Bridge | [接入指南 §2](./docs/harness-setup.md#2-claude-desktop) · [配置模板](./examples/claude-desktop/claude_desktop_config.json) |
-| **Claude Code** | 标准插件包，或通过 `.mcp.json` 连接 Local Bridge | [接入指南 §3](./docs/harness-setup.md#3-claude-code) · [插件模板](./examples/claude-code-plugin/) |
-| **Codex 桌面端** | 标准插件包，声明侧栏与面板入口 | [接入指南 §4](./docs/harness-setup.md#4-codex) · [插件模板](./examples/codex-plugin/) |
-| **Codex CLI** | `~/.codex/config.toml` + Local Bridge | [接入指南 §4](./docs/harness-setup.md#4-codex) · [配置模板](./examples/codex/config.toml) |
-| **DeepSeek Harness (DSH)** | Cordis 原生插件，直接点击左侧「Atelier Board」打开画板 | [接入指南 §5](./docs/harness-setup.md#5-deepseek-harness-dsh) · [插件源码](./plugins/dsh-atelier-board/) |
-| **纯浏览器 / 离线使用** | 双击 `dist-singlefile/index.html` 或运行 `npm run bridge` | [接入指南 §6](./docs/harness-setup.md#6-纯离线--零-mcp-兜底模式) |
+| **Google Antigravity** | 原生侧边栏 MCP App（`${PLUGIN_ROOT}`） | [指南 §1](./docs/harness-setup.md#1-google-antigravity原生侧边栏-mcp-app) · [模板](./examples/antigravity-plugin/) |
+| **Claude Desktop** | `claude_desktop_config.json` + Bridge | [指南 §2](./docs/harness-setup.md#2-claude-desktop) · [配置](./examples/claude-desktop/claude_desktop_config.json) |
+| **Claude Code** | 标准插件包 / `.mcp.json` | [指南 §3](./docs/harness-setup.md#3-claude-code) · [模板](./examples/claude-code-plugin/) |
+| **Codex 桌面端** | 标准插件包（侧栏与面板入口） | [指南 §4](./docs/harness-setup.md#4-codex) · [模板](./examples/codex-plugin/) |
+| **Codex CLI** | `~/.codex/config.toml` + Bridge | [指南 §4](./docs/harness-setup.md#4-codex) · [配置](./examples/codex/config.toml) |
+| **DeepSeek Harness** | Cordis 原生侧栏插件 | [指南 §5](./docs/harness-setup.md#5-deepseek-harness-dsh) · [源码](./plugins/dsh-atelier-board/) |
+| **纯浏览器 / 离线** | `dist-singlefile/index.html` / Bridge | [指南 §6](./docs/harness-setup.md#6-纯离线--零-mcp-兜底模式) |
 
 安装 DSH 原生插件时，直接执行 `dsh plugin --profile desktop add <解压目录>`（或按 `file:` 依赖加入当前 profile 并合并 `cordis.patch.yml`），重启后点击左侧栏「Atelier Board」即可独立打开画板；Claude Code 可用 `claude --plugin-dir <解压目录>` 加载，Codex 桌面端可用 `codex plugin marketplace add <解压目录> && codex plugin add atelier-board@atelier-board` 一键安装；执行 `npm run pack:release` 会同步生成 6 个免构建分发包与 `release/SHA256SUMS.txt` 校验清单。
 
