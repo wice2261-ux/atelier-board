@@ -1,0 +1,260 @@
+import { draftKinds, critiqueOps } from '../canvas/geometry';
+import {
+  CANVAS_SIZE_ERROR, isValidCanvasSize, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
+  type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
+} from '../core/schema';
+import type { HarnessPayload, HarnessPort, HostDownload } from './port';
+
+export function downloadFile(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工程档案结构无效');
+  return value as Record<string, unknown>;
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function positiveInteger(value: unknown) {
+  return finite(value) && Number.isSafeInteger(value) && value > 0;
+}
+
+function validSourceContext(value: unknown) {
+  const context = record(value);
+  return (context.source === 'comfyui-png' || context.source === 'manual' || context.source === 'atelier-ai')
+    && typeof context.positivePrompt === 'string'
+    && ['negativePrompt', 'model', 'sampler', 'scheduler'].every(key => context[key] === undefined || typeof context[key] === 'string')
+    && ['steps', 'cfg', 'guidance', 'seed', 'shift'].every(key => context[key] === undefined || finite(context[key]))
+    && ['width', 'height'].every(key => context[key] === undefined || positiveInteger(context[key]))
+    && (context.hasMossLayout === undefined || typeof context.hasMossLayout === 'boolean')
+    && (context.loras === undefined || (Array.isArray(context.loras) && context.loras.every(value => {
+      const lora = record(value);
+      return typeof lora.name === 'string'
+        && ['strengthModel', 'strengthClip'].every(key => lora[key] === undefined || finite(lora[key]));
+    })));
+}
+
+function strings(value: Record<string, unknown>, keys: string[]) {
+  return keys.every(key => typeof value[key] === 'string');
+}
+
+function bbox(value: unknown): value is BBoxXYXY {
+  return Array.isArray(value) && value.length === 4 && value.every(finite)
+    && value[2] > value[0] && value[3] > value[1];
+}
+
+function point(value: unknown): value is [number, number] {
+  return Array.isArray(value) && value.length === 2 && value.every(finite);
+}
+
+function uniqueIds(items: Record<string, unknown>[]) {
+  return new Set(items.map(item => item.id)).size === items.length;
+}
+
+function validImage(value: unknown, pngOnly = false) {
+  if (typeof value !== 'string') return false;
+  const comma = value.indexOf(',');
+  if (comma < 0) return false;
+  const header = value.slice(0, comma);
+  const payload = value.slice(comma + 1);
+  try {
+    if (!pngOnly && /^data:image\/svg\+xml(?:;charset=utf-8)?$/i.test(header)) {
+      return decodeURIComponent(payload).trim().length > 0;
+    }
+    if (pngOnly ? header !== 'data:image/png;base64'
+      : !/^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64$/i.test(header)) return false;
+    const encoded = payload.replace(/[ \t\r\n\f]/g, '');
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 === 1
+      || (encoded.endsWith('=') && encoded.length % 4 !== 0)) return false;
+    const head = atob(encoded.slice(0, 12));
+    return head.length > 0 && (!/^data:image\/png;/i.test(header) || head.startsWith('\x89PNG\r\n\x1a\n'));
+  } catch {
+    return false;
+  }
+}
+
+function parseReferences(value: unknown): ReferenceAsset[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_REFERENCE_ASSETS) {
+    throw new Error(`参考素材必须为不超过 ${MAX_REFERENCE_ASSETS} 张的数组`);
+  }
+  const assets = value.map(record);
+  if (!uniqueIds(assets) || new Set(assets.map(asset => asset.code)).size !== assets.length
+    || assets.some(({ id, code, name, imageDataUrl, naturalWidth, naturalHeight }) =>
+      typeof id !== 'string' || typeof name !== 'string'
+      || typeof code !== 'string' || code.length !== 1 || !/^[A-F]$/.test(code)
+      || !validImage(imageDataUrl)
+      || !positiveInteger(naturalWidth) || !positiveInteger(naturalHeight))) {
+    throw new Error('工程档案包含无效或重复的参考素材');
+  }
+  return assets as unknown as ReferenceAsset[];
+}
+
+function validSourceVector(value: unknown, { naturalWidth, naturalHeight }: ReferenceAsset) {
+  const { kind, from, to, depthHint } = record(value);
+  return typeof kind === 'string' && Object.hasOwn(VECTOR_KIND_LABELS, kind)
+    && (depthHint === undefined || (typeof depthHint === 'string' && Object.hasOwn(VECTOR_DEPTH_LABELS, depthHint)))
+    && point(from) && point(to) && (from[0] !== to[0] || from[1] !== to[1])
+    && [from, to].every(([x, y]) => x >= 0 && x <= naturalWidth && y >= 0 && y <= naturalHeight);
+}
+
+function validReferenceBinding(value: unknown, assets: Map<string, ReferenceAsset>): value is ReferenceClipBinding {
+  const { assetId, role, cropBbox, opacity, visible, sourceVector, sourceVectors } = record(value);
+  const asset = typeof assetId === 'string' ? assets.get(assetId) : undefined;
+  if (!asset || typeof role !== 'string' || !Object.hasOwn(REFERENCE_ROLE_LABELS, role) || !bbox(cropBbox)
+    || !finite(opacity) || opacity < 0 || opacity > 1 || typeof visible !== 'boolean') {
+    return false;
+  }
+  const [x1, y1, x2, y2] = cropBbox;
+  return x1 >= 0 && y1 >= 0 && x2 > x1 && y2 > y1 && x2 <= asset.naturalWidth && y2 <= asset.naturalHeight
+    && (sourceVector === undefined || validSourceVector(sourceVector, asset))
+    && (sourceVectors === undefined || (Array.isArray(sourceVectors) && sourceVectors.every(vector => validSourceVector(vector, asset))));
+}
+
+export function parseDocument(raw: string): AtelierBoardDocument {
+  const value = record(JSON.parse(raw));
+  const canvas = record(value.canvas);
+  const summary = record(value.summary);
+  const critique = record(value.critique);
+  if (value.schemaVersion !== '0.1') throw new Error('不支持此工程版本');
+  if (!finite(canvas.width) || !finite(canvas.height) || !isValidCanvasSize(canvas.width, canvas.height)) {
+    throw new Error(CANVAS_SIZE_ERROR);
+  }
+  if ((value.mode !== 'draft' && value.mode !== 'critique')
+    || (value.outputIntent !== 'spatial-discussion' && value.outputIntent !== 'moss-layout-json' && value.outputIntent !== 'regional-area')
+    || !positiveInteger(canvas.gridMultiple)
+    || !strings(summary, ['caption', 'visualFocus', 'feeling'])
+    || !Array.isArray(summary.meta) || !summary.meta.every(tag => typeof tag === 'string')
+    || !positiveInteger(critique.round) || typeof critique.globalNote !== 'string'
+    || (critique.strategy !== undefined && (typeof critique.strategy !== 'string' || !Object.hasOwn(CRITIQUE_STRATEGY_LABELS, critique.strategy)))
+    || (critique.targetImageName !== undefined && (typeof critique.targetImageName !== 'string' || !critique.targetImageName.trim()))
+    || (critique.targetImageDataUrl !== undefined && !validImage(critique.targetImageDataUrl, true))
+    || (critique.imageName !== undefined && typeof critique.imageName !== 'string')
+    || (critique.imageDataUrl !== undefined && !validImage(critique.imageDataUrl))
+    || (critique.imageNaturalWidth !== undefined && !positiveInteger(critique.imageNaturalWidth))
+    || (critique.imageNaturalHeight !== undefined && !positiveInteger(critique.imageNaturalHeight))
+    || !Array.isArray(value.draftElements) || !Array.isArray(critique.items)) {
+    throw new Error('工程档案包含无效的画幅、摘要或评审字段');
+  }
+  if (critique.sourceContext !== undefined && !validSourceContext(critique.sourceContext)) {
+    throw new Error('原图基底上下文格式无效');
+  }
+  const references = parseReferences(value.references);
+  const assets = new Map(references.map(asset => [asset.id, asset]));
+  const layers = value.draftElements.map(record);
+  const items = critique.items.map(record);
+  if (!uniqueIds(layers) || !uniqueIds(items)
+    || layers.some(layer => !strings(layer, ['id', 'label', 'caption', 'kind'])
+      || !Object.hasOwn(draftKinds, String(layer.kind)) || !bbox(layer.bbox) || !finite(layer.zIndex)
+      || typeof layer.locked !== 'boolean' || (layer.text !== undefined && typeof layer.text !== 'string'))
+    || items.some(item => !strings(item, ['id', 'label', 'comment', 'op'])
+      || !Object.hasOwn(critiqueOps, String(item.op)) || !bbox(item.actualBbox)
+      || (item.targetBbox !== undefined && !bbox(item.targetBbox))
+      || (item.status !== 'open' && item.status !== 'resolved'))) {
+    throw new Error('工程档案包含无效或重复的画框');
+  }
+  if (layers.some(layer => layer.reference !== undefined && !validReferenceBinding(layer.reference, assets))
+    || items.some(({ reference, referenceAssetId }) =>
+      (referenceAssetId !== undefined && (typeof referenceAssetId !== 'string' || !assets.has(referenceAssetId)))
+      || (reference !== undefined && (!validReferenceBinding(reference, assets)
+        || (referenceAssetId !== undefined && reference.assetId !== referenceAssetId))))) {
+    throw new Error('工程档案包含无效的参考图关联');
+  }
+  const vectorValues = value.vectors === undefined ? [] : value.vectors;
+  if (!Array.isArray(vectorValues)) throw new Error('工程档案的矢量箭头必须为数组');
+  const vectors = vectorValues.map(record);
+  const boxIds = new Set([...layers, ...items].map(box => box.id));
+  if (!uniqueIds(vectors) || vectors.some(vector =>
+    boxIds.has(vector.id) || !strings(vector, ['id', 'kind', 'label', 'comment'])
+    || !Object.hasOwn(VECTOR_KIND_LABELS, String(vector.kind))
+    || !point(vector.from) || !point(vector.to)
+    || (vector.depthHint !== undefined
+      && (typeof vector.depthHint !== 'string' || !Object.hasOwn(VECTOR_DEPTH_LABELS, vector.depthHint))))) {
+    throw new Error('工程档案包含无效或重复的矢量箭头');
+  }
+  return { ...value, vectors, references } as unknown as AtelierBoardDocument;
+}
+
+export class ClipboardFileAdapter implements HarnessPort {
+  readonly id = 'clipboard-file';
+  readonly name = '剪贴板与文件';
+  readonly description = '通过浏览器剪贴板或工程文件交换画板数据';
+
+  async copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const focused = document.activeElement;
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.readOnly = true;
+      field.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+      document.body.append(field);
+      field.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('剪贴板不可用，可手动选择并复制预览内容');
+      } finally {
+        field.remove();
+        if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  copySemanticMarkdown(markdown: string) { return this.copyText(markdown); }
+  copyMossJson(json: string) { return this.copyText(json); }
+
+  async copySnapshot(blob: Promise<Blob>, hostDownload?: HostDownload) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return '标注图已复制';
+    } catch {
+      await this.downloadSnapshot(await blob, hostDownload);
+      return '图片剪贴板不可用，已下载 annotated.png';
+    }
+  }
+
+  async downloadSnapshot(blob: Blob, hostDownload?: HostDownload) {
+    await (hostDownload ?? downloadFile)(blob, 'annotated.png');
+  }
+
+  async downloadReferenceSheet(blob: Blob, hostDownload?: HostDownload) {
+    await (hostDownload ?? downloadFile)(blob, 'reference-sheet.png');
+  }
+
+  async syncToHarness(payload: HarnessPayload) {
+    await this.copySemanticMarkdown(payload.markdown);
+    if (payload.referenceSheetPng) {
+      await this.downloadSnapshot(payload.annotatedPng);
+      await this.downloadReferenceSheet(payload.referenceSheetPng);
+      return '语义稿已复制，标注图和参考拼版已下载';
+    }
+    return '语义稿已复制';
+  }
+
+  async exportDocument(doc: AtelierBoardDocument, hostDownload?: HostDownload) {
+    await (hostDownload ?? downloadFile)(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }), 'board.atelier.json');
+  }
+
+  async importDocument() {
+    const file = await new Promise<File | null>(resolve => {
+      const picker = document.createElement('input');
+      picker.type = 'file';
+      picker.accept = '.atelier.json,.json,application/json';
+      picker.addEventListener('change', () => resolve(picker.files?.[0] ?? null), { once: true });
+      picker.addEventListener('cancel', () => resolve(null), { once: true });
+      picker.click();
+    });
+    return file ? parseDocument(await file.text()) : null;
+  }
+}
+

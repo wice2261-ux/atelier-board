@@ -1,0 +1,25 @@
+# 依赖与缓存
+node_modules/
+.vite/
+*.tsbuildinfo
+*.log
+
+# 构建与发版打包产物（发布 Release 时由 npm run pack:release 生成并随 Release 附带）
+dist/
+dist-singlefile/
+server/dist/
+release/
+plugins/dsh-atelier-board/lib/runtime.mjs
+plugins/dsh-atelier-board/dist-singlefile/
+plugins/dsh-atelier-board/skills/
+plugins/dsh-atelier-board/README.md
+plugins/dsh-atelier-board/LICENSE
+
+# 本地临时文件、运行态数据与系统文件
+.atelier-board-data/
+outputs/
+work_temp/
+.DS_Store
+Thumbs.db
+.env
+.env.local

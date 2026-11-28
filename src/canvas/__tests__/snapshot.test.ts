@@ -1,0 +1,247 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createInitialDocument, type AtelierBoardDocument } from '../../core/schema';
+import { colors, GRID, vectorColors } from '../geometry';
+import { renderAnnotatedSnapshot, renderReferenceSheet } from '../snapshot';
+import { Stage } from '../Stage';
+
+afterEach(() => vi.unstubAllGlobals());
+
+it.each(['draft', 'critique'] as const)('在 %s 标注图中烘焙三种箭头和独立编号', async mode => {
+  const doc: AtelierBoardDocument = {
+    ...createInitialDocument(),
+    mode,
+    canvas: { width: 320, height: 240, gridMultiple: 16 },
+    draftElements: [{ id: 'subject', kind: 'subject', label: '主体', caption: '', bbox: [150, 100, 210, 140], zIndex: 0, locked: false }],
+    vectors: [
+      { id: 'light', kind: 'light', label: '', comment: '', from: [90, 80], to: [210, 120] },
+      { id: 'gaze', kind: 'gaze', label: '', comment: '', from: [30, 130], to: [90, 190] },
+      { id: 'direction', kind: 'direction', label: '', comment: '', from: [90, 205], to: [230, 170], depthHint: 'toward-camera' },
+    ],
+    critique: { round: 1, globalNote: '', items: [
+      { id: 'fix', op: 'fix', status: 'open', label: '主体', comment: '', actualBbox: [150, 100, 210, 140] },
+    ] },
+  };
+  const ctx = {
+    strokeStyle: '', lineWidth: 0, dash: [] as number[],
+    fillRect: vi.fn(), createPattern: vi.fn(), strokeRect: vi.fn(),
+    save: vi.fn(), restore: vi.fn(), translate: vi.fn(), scale: vi.fn(),
+    beginPath: vi.fn(), closePath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+    arc: vi.fn(), fill: vi.fn(), rect: vi.fn(), clip: vi.fn(), fillText: vi.fn(),
+    setLineDash(dash: number[]) { this.dash = dash; },
+    stroke: vi.fn(function (this: { strokeStyle: string; lineWidth: number; dash: number[] }) {
+      return { color: this.strokeStyle, width: this.lineWidth, dash: this.dash };
+    }),
+  };
+  const blob = new Blob([], { type: 'image/png' });
+  vi.stubGlobal('document', { createElement: () => ({
+    getContext: () => ctx, toBlob: (callback: BlobCallback) => callback(blob), toDataURL: () => 'data:image/png;base64,',
+  }) });
+
+  expect((await renderAnnotatedSnapshot(doc, { showGrid: false })).blob).toBe(blob);
+  const strokes = ctx.stroke.mock.results.map(result => result.value);
+  expect(strokes.map(stroke => stroke.color)).toEqual([
+    vectorColors.light, vectorColors.light, vectorColors.gaze, vectorColors.gaze,
+    vectorColors.direction, vectorColors.direction, vectorColors.direction,
+  ]);
+  expect(strokes[0].width).toBeGreaterThan(strokes[1].width);
+  expect(strokes[2].dash).toHaveLength(2);
+  expect(strokes[4].width).toBeGreaterThan(strokes[2].width);
+  expect(ctx.arc.mock.calls.map(([x, y]) => [x, y])).toEqual([[90, 80], [230, 170], [230, 170]]);
+  expect(ctx.fillText.mock.calls.map(([label]) => label)).toEqual([
+    mode === 'draft' ? '#1' : '#1 FIX', '主体', 'V1', '主光', 'V2', '视线', 'V3', '指向',
+  ]);
+  const [[boxX, boxY], [arrowX, arrowY]] = ctx.translate.mock.calls;
+  const [boxWidth, , arrowWidth] = ctx.fillRect.mock.calls
+    .filter(([, , , height]) => height === 22).map(([, , width]) => width);
+  expect(arrowX >= boxX + boxWidth || arrowX + arrowWidth <= boxX || Math.abs(arrowY - boxY) >= 22).toBe(true);
+});
+
+function referenceFixture(): AtelierBoardDocument {
+  const doc = createInitialDocument();
+  const references = ['A', 'B', 'C'].map(code => ({
+    id: code, code, name: `${code}.png`, imageDataUrl: `data:image/png;base64,${code}`, naturalWidth: 400, naturalHeight: 200,
+  }));
+  return {
+    ...doc, references,
+    draftElements: references.map((asset, index) => ({
+      id: `layer-${asset.id}`, kind: 'subject', label: asset.name, caption: '', locked: false,
+      zIndex: index, bbox: [index * 200, 0, index * 200 + 180, 90],
+      reference: {
+        assetId: asset.id, role: (['background', 'character', 'lighting'] as const)[index],
+        cropBbox: [50, 20, 250, 120], opacity: index === 1 ? 0.5 : 1, visible: index !== 2,
+        sourceVector: index === 2 ? { kind: 'light', from: [40, 20], to: [180, 100] } : undefined,
+      },
+    })),
+  };
+}
+
+function stubReferenceCanvas() {
+  const png = new Blob([], { type: 'image/png' });
+  const ctx = {
+    globalAlpha: 1,
+    fillRect: vi.fn(), createPattern: vi.fn(), strokeStyle: '',
+    strokeRect: vi.fn(function (this: { strokeStyle: string }) { return this.strokeStyle; }),
+    save: vi.fn(), restore: vi.fn(), translate: vi.fn(), scale: vi.fn(),
+    beginPath: vi.fn(), closePath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+    arc: vi.fn(), fill: vi.fn(), rect: vi.fn(), clip: vi.fn(), fillText: vi.fn(), stroke: vi.fn(), setLineDash: vi.fn(),
+    measureText: (text: string) => ({ width: text.length * 12 }),
+    drawImage: vi.fn(function (this: { globalAlpha: number }, image: { src: string }, ...coordinates: number[]) {
+      return { src: image.src, coordinates, alpha: this.globalAlpha };
+    }),
+  };
+  const createElement = vi.fn(() => ({
+    width: 0, height: 0,
+    getContext: () => ctx, toBlob: (callback: BlobCallback) => callback(png), toDataURL: () => 'data:image/png;base64,AA==',
+  }));
+  vi.stubGlobal('document', { createElement });
+  vi.stubGlobal('Image', class {
+    src = '';
+    naturalWidth = 320;
+    naturalHeight = 240;
+    async decode() {}
+  });
+  return { ctx, createElement, png };
+}
+
+it('主画布按坐标、栈顺序和透明度绘制贴片，隐藏层不占编号徽章位置', async () => {
+  const doc = referenceFixture();
+  const { ctx } = stubReferenceCanvas();
+  await renderAnnotatedSnapshot(doc, { showGrid: false });
+  expect(ctx.drawImage.mock.results.map(({ value }) => value)).toEqual([
+    { src: doc.references?.[0].imageDataUrl, coordinates: [50, 20, 200, 100, 0, 0, 180, 90], alpha: 1 },
+    { src: doc.references?.[1].imageDataUrl, coordinates: [50, 20, 200, 100, 200, 0, 180, 90], alpha: 0.5 },
+  ]);
+  expect(ctx.strokeRect).toHaveBeenCalledTimes(2);
+  expect(ctx.fillText.mock.calls.map(([label]) => label)).toEqual(['#1', '[Ref A] A.png', '#2', '[Ref B] B.png']);
+});
+
+
+function critiqueReferenceFixture(): AtelierBoardDocument {
+  const doc = referenceFixture();
+  doc.mode = 'critique';
+  doc.canvas = { width: 320, height: 240, gridMultiple: 16 };
+  doc.critique.imageDataUrl = 'data:image/png;base64,base';
+  doc.critique.items = [
+    { id: 'visible', op: 'fix', status: 'open', label: '取用主体', comment: '', actualBbox: [60, 32, 180, 92],
+      reference: { assetId: 'A', role: 'none', visible: true, opacity: 0.65, cropBbox: [20, 10, 140, 70] } },
+    { id: 'hidden', op: 'add', status: 'open', label: '隐藏参考', comment: '', actualBbox: [190, 110, 290, 160],
+      reference: { assetId: 'C', role: 'lighting', visible: false, opacity: 1, cropBbox: [10, 20, 210, 120] }, referenceAssetId: 'C' },
+    { id: 'resolved', op: 'lock', status: 'resolved', label: '已解决参考', comment: '', actualBbox: [120, 128, 160, 188],
+      reference: { assetId: 'B', role: 'pose', visible: true, opacity: 0.5, cropBbox: [0, 0, 50, 75] }, referenceAssetId: 'B' },
+  ];
+  return doc;
+}
+
+it('评审标注图只在底图上绘制可见的待解决贴片并保留隐藏贴片的标注框', async () => {
+  const doc = critiqueReferenceFixture();
+  const { ctx } = stubReferenceCanvas();
+  await renderAnnotatedSnapshot(doc, { showGrid: false });
+  expect(ctx.drawImage.mock.results.map(({ value }) => value)).toEqual([
+    { src: doc.critique.imageDataUrl, coordinates: [0, 0, 320, 240], alpha: 1 },
+    { src: doc.references?.[0].imageDataUrl, coordinates: [20, 10, 120, 60, 60, 32, 120, 60], alpha: 0.65 },
+  ]);
+  expect(ctx.strokeRect.mock.calls).toEqual([[60, 32, 120, 60], [190, 110, 100, 50]]);
+  expect(ctx.fillRect).not.toHaveBeenCalledWith(60, 32, 120, 60);
+  expect(ctx.fillText.mock.calls.map(([label]) => label)).toEqual([
+    '#1 FIX', '[Ref A] 取用主体', '#2 ADD', '[Ref C] 隐藏参考',
+  ]);
+});
+
+it('评审舞台在框线下绘制贴片，按选中状态提示隐藏参考或淡化已解决贴片', () => {
+  const doc = critiqueReferenceFixture();
+  const onAction = vi.fn();
+  const render = (selected: string) => renderToStaticMarkup(createElement(Stage, {
+    doc, selected, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
+    onSelect: onAction, onCreate: onAction, onEdit: onAction, onCreateVector: onAction, onEditVector: onAction, onImage: onAction,
+  }));
+
+  const refHref = (index: number) => 'href="' + doc.references?.[index].imageDataUrl + '"';
+  const selectedHidden = render('hidden');
+  const patch = 'opacity="0.65" pointer-events="none"><image ' + refHref(0);
+  expect(selectedHidden).toContain(patch);
+  expect(selectedHidden.indexOf('href="' + doc.critique.imageDataUrl + '"')).toBeLessThan(selectedHidden.indexOf(patch));
+  expect(selectedHidden.indexOf(patch)).toBeLessThan(selectedHidden.indexOf('fill="' + colors.fix + '" fill-opacity="0"'));
+  expect(selectedHidden).not.toContain(refHref(2));
+  expect(selectedHidden).toMatch(/<rect x="190" y="110"[^>]+stroke-dasharray="[^"]+"/);
+  expect(selectedHidden).toContain('参考贴片已隐藏');
+  expect(selectedHidden).toContain('[Ref A] 取用主体');
+
+  const selectedResolved = render('resolved');
+  expect(selectedResolved).toContain('opacity="0.225" pointer-events="none"><image ' + refHref(1));
+});
+
+it('拼版区分两种画布的裁选编号，省略无维度标签并标出同一贴片的所有箭头', async () => {
+  const doc = critiqueReferenceFixture();
+  doc.references = doc.references?.slice(0, 1);
+  doc.draftElements = doc.draftElements.slice(0, 1);
+  const draftClip = doc.draftElements[0].reference!;
+  draftClip.role = 'none';
+  draftClip.sourceVectors = [
+    { kind: 'light', from: [26, 18], to: [130, 42] },
+    { kind: 'gaze', from: [39, 100], to: [129, 150] },
+  ];
+  doc.critique.items = doc.critique.items.slice(0, 1);
+  doc.critique.items[0].reference!.sourceVector = { kind: 'direction', from: [200, 60], to: [310, 170], depthHint: 'toward-camera' };
+  const { ctx } = stubReferenceCanvas();
+
+  await renderReferenceSheet(doc);
+  expect(ctx.fillText.mock.calls.map(([label]) => label)).toEqual([
+    'Ref A · A.png', '#1', '主光', '视线', 'C#1', '指向',
+  ]);
+  const cropStrokes = ctx.strokeRect.mock.results.map(({ value }) => value);
+  expect(cropStrokes).toHaveLength(4);
+  expect(cropStrokes[1]).not.toBe(cropStrokes[3]);
+  expect(ctx.stroke).toHaveBeenCalledTimes(7);
+});
+
+it.each([[1, 480, 420], [2, 960, 420], [3, 960, 840], [4, 960, 840], [5, 1440, 840], [6, 1440, 840]])(
+  '为 %i 张素材生成指定拼版尺寸，并保留隐藏裁区与源图箭头', async (count, width, height) => {
+    const doc = referenceFixture();
+    const assets = doc.references!;
+    const { ctx, createElement, png } = stubReferenceCanvas();
+    doc.references = Array.from({ length: count }, (_, index) => assets[index] ?? {
+      ...assets[0], id: String(index), code: String.fromCharCode(65 + index),
+    });
+    expect(await renderReferenceSheet(doc)).toMatchObject({ blob: png, dataUrl: 'data:image/png;base64,AA==' });
+    expect(createElement.mock.results[0].value).toMatchObject({ width, height });
+    expect(ctx.drawImage).toHaveBeenCalledTimes(count);
+    if (count >= 3) {
+      expect(ctx.fillText.mock.calls.map(([label]) => label)).toEqual(expect.arrayContaining([
+        'Ref C · C.png · 打光 · 画布已隐藏', '#3 打光', '主光',
+      ]));
+      expect(ctx.arc).toHaveBeenCalled();
+    }
+  },
+);
+
+it('没有素材时不创建参考拼版', async () => {
+  expect(await renderReferenceSheet(createInitialDocument())).toBeNull();
+});
+
+it('在分配画布前拒绝超大画幅', async () => {
+  const createElement = vi.fn();
+  vi.stubGlobal('document', { createElement });
+  const doc = createInitialDocument();
+  doc.canvas.width = 8193;
+  await expect(renderAnnotatedSnapshot(doc)).rejects.toThrow('画幅宽高');
+  expect(createElement).not.toHaveBeenCalled();
+});
+
+it('用 GRID 尺寸的平铺小画布绘制网格，并支持无图案接口的画布', async () => {
+  const { ctx, createElement } = stubReferenceCanvas();
+  const doc = createInitialDocument();
+  const pattern = {};
+  ctx.createPattern.mockReturnValue(pattern);
+  await renderAnnotatedSnapshot(doc);
+  expect(ctx.createPattern).toHaveBeenLastCalledWith(
+    expect.objectContaining({ width: GRID, height: GRID }), 'repeat',
+  );
+  expect(ctx.fillRect).toHaveBeenLastCalledWith(0, 0, doc.canvas.width, doc.canvas.height);
+  expect(ctx.stroke).not.toHaveBeenCalled();
+  expect(createElement).toHaveBeenCalledTimes(3);
+  Reflect.deleteProperty(ctx, 'createPattern');
+  await renderAnnotatedSnapshot(doc);
+  expect(ctx.stroke).toHaveBeenCalledTimes(1);
+});

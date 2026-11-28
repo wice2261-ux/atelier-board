@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "board": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/dist/mcp-server.mjs",
+        "--data-dir=${PLUGIN_DATA}",
+        "--http-port=4173"
+      ],
+      "env": {
+        "ATELIER_BOARD_HTML": "${PLUGIN_ROOT}/dist-singlefile/index.html"
+      }
+    }
+  }
+}

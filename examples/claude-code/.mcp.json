@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "atelier-board": {
+      "command": "node",
+      "args": [
+        "/path/to/atelier-board/server/dist/mcp-server.mjs",
+        "--no-app-tools", "--http-port=4173"
+      ]
+    }
+  }
+}

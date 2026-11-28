@@ -1,0 +1,279 @@
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { build } from 'esbuild';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { createDshRuntime, toDshJsonSchema } from '../dsh-runtime';
+import { StateStore } from '../state-store';
+
+let fixture: string;
+const pluginRoot = resolve('plugins/dsh-atelier-board');
+
+beforeEach(() => {
+  const workTemp = resolve('work_temp');
+  mkdirSync(workTemp, { recursive: true });
+  fixture = mkdtempSync(join(workTemp, 'dsh-plugin-tests-'));
+});
+
+afterEach(() => rmSync(fixture, { recursive: true, force: true }));
+
+const dshSchemaKeywords = new Set([
+  'type', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const', 'description', 'title',
+]);
+
+function expectDshSchema(value: unknown, path: string): void {
+  expect(value, path).not.toBeNull();
+  expect(typeof value, path).toBe('object');
+  expect(Object.getPrototypeOf(value), path).toBe(Object.prototype);
+  const schema = value as Record<string, unknown>;
+  const keys = Object.keys(schema);
+  expect(keys.length, path).toBeGreaterThan(0);
+  expect(keys.filter(key => !dshSchemaKeywords.has(key)), path).toEqual([]);
+
+  if (schema.type === 'object' || Object.hasOwn(schema, 'properties')) {
+    expect(schema.additionalProperties, path).toBe(false);
+    expect(schema.properties, path).not.toBeNull();
+    expect(typeof schema.properties, path).toBe('object');
+    expect(Object.getPrototypeOf(schema.properties), path).toBe(Object.prototype);
+    for (const [name, property] of Object.entries(schema.properties as Record<string, unknown>)) {
+      expectDshSchema(property, `${path}.properties.${name}`);
+    }
+  }
+  if (Object.hasOwn(schema, 'items')) expectDshSchema(schema.items, `${path}.items`);
+}
+
+describe('DeepSeek Harness 原生画板插件', () => {
+  it.each(['$ref', 'anyOf', 'allOf', 'patternProperties'])('报告不支持的结构 %s 与精确字段路径', keyword => {
+    const schema = { type: 'object', properties: { elements: { type: 'array', items: {
+      type: 'object', properties: { bbox: { [keyword]: [] } },
+    } } } };
+    expect(() => toDshJsonSchema(schema, 'push_draft_to_board.parameters'))
+      .toThrow('push_draft_to_board.parameters.elements[].bbox：DSH 不支持 JSON Schema 关键字 ' + keyword);
+  });
+
+  it('将白名单外的长度和数值约束追加到描述并去重', () => {
+    const schema = toDshJsonSchema({ type: 'array', minItems: 2, maxItems: 4, description: '坐标。至少 2 项。',
+      items: { type: 'number', minimum: 0, exclusiveMinimum: -1 } }, 'tool.parameters');
+    expect(schema).toEqual({ type: 'array', description: '坐标。至少 2 项。 最多 4 项。',
+      items: { type: 'number', description: '最小值 0。 须大于 -1。' } });
+    expect(toDshJsonSchema({ type: 'string', minLength: 1 }, 'tool.parameters'))
+      .toMatchObject({ description: '至少 1 个字符。' });
+  });
+
+  it('四个工具的输入与输出 JSON Schema 递归符合 DSH 白名单', () => {
+    const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
+    try {
+      expect(runtime.tools).toHaveLength(4);
+      for (const { name, parameters, output } of runtime.tools) {
+        expectDshSchema(parameters, `${name}.parameters`);
+        expectDshSchema(output.schema, `${name}.output.schema`);
+        expect(output.schema).toEqual({
+          type: 'object', additionalProperties: false, required: ['revision', 'text'],
+          properties: { revision: { type: 'integer', description: expect.stringContaining('最小值 0') }, text: { type: 'string' } },
+        });
+      }
+    } finally {
+      runtime.close();
+    }
+  });
+
+  it('暴露四个工具，校验 JSON Schema 并回写构图和生成参数', async () => {
+    const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
+    const [open, read, push, sync] = runtime.tools;
+    expect(runtime.tools.map(tool => tool.name)).toEqual([
+      'open_atelier_board', 'get_board_state', 'push_draft_to_board', 'sync_prompt_to_board',
+    ]);
+    const draft = {
+      summary: { caption: '雾中的海边' },
+      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128] }],
+      vectors: [{ label: '光束', from: [0, 0], to: [16, 32] }],
+    };
+    const prompt = {
+      positivePrompt: 'A lighthouse in the fog', negativePrompt: 'heavy rain',
+      model: '测试模型', loras: [{ name: '测试风格', strengthModel: 0.5 }],
+      sampler: 'euler', scheduler: 'simple', steps: 20, cfg: 1.5, guidance: 3.5, seed: 42, shift: 2,
+      note: '本轮保留灯塔', advanceRound: true, clearSourceParams: true,
+    };
+    const cases = [
+      { tool: open, args: { mode: 'critique' }, invalid: { mode: 'other' }, snippet: 'DSH 左侧栏' },
+      { tool: push, args: draft, invalid: { vectors: [{ ...draft.vectors[0], to: ['0', 32] }] }, snippet: '雾中的海边' },
+      { tool: sync, args: prompt, invalid: { ...prompt, steps: '20' }, snippet: '雾中的海边' },
+      { tool: read, args: { includeImage: true }, invalid: { includeImage: 'true' }, snippet: '可直接用文件读取工具查看' },
+    ];
+    const revisions = [];
+    for (const { tool, args, invalid, snippet } of cases) {
+      expect(tool.timeoutMs).toBe(60_000);
+      const schema = z.fromJSONSchema(tool.parameters);
+      expect(schema.safeParse(args).success).toBe(true);
+      expect(schema.safeParse(invalid).success).toBe(false);
+      await expect(tool.execute(invalid)).rejects.toThrow('画板工具参数无效');
+      const output = await tool.execute(args);
+      expect(z.fromJSONSchema(tool.output.schema).safeParse(output).success).toBe(true);
+      expect(tool.output.render(args, output)).toEqual([{ type: 'text', text: expect.stringContaining(snippet) }]);
+      revisions.push(output.revision);
+    }
+    expect(revisions).toEqual([1, 2, 3, 3]);
+    const shortVector = { vectors: [{ ...draft.vectors[0], to: [0] }] };
+    expect(z.fromJSONSchema(push.parameters).safeParse(shortVector).success).toBe(true);
+    await expect(push.execute(shortVector)).rejects.toThrow('画板工具参数无效');
+    await expect(push.execute({ extra: true })).rejects.toThrow('画板工具参数无效');
+    await expect(sync.execute({ positivePrompt: '  ' })).rejects.toThrow('画板工具参数无效');
+    const store = new StateStore(fixture);
+    const { note, advanceRound: _advanceRound, clearSourceParams: _clearSourceParams, ...params } = prompt;
+    expect(store.state.document.critique.sourceContext).toMatchObject(params);
+    expect(store.state.document.critique.round).toBe(2);
+    const { text } = await read.execute({});
+    for (const path of [store.statePath, store.contextPath, store.mossPath, store.regionalPath]) expect(text).toContain(path);
+    expect(text).toContain(note);
+    runtime.close();
+  });
+
+  it('列出三个 PNG 的落盘路径并提示过期图像', async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const imageDataUrl = `data:image/png;base64,${png}`;
+    const store = new StateStore(fixture);
+    const { document } = store.state;
+    store.sync({
+      document: {
+        ...document,
+        critique: { ...document.critique, targetImageDataUrl: imageDataUrl },
+        references: [{ id: 'reference', code: 'A', name: '参考.png', naturalWidth: 1, naturalHeight: 1, imageDataUrl }],
+      },
+      annotatedPngBase64: png, referenceSheetPngBase64: png, submitted: true,
+    }, '测试');
+    const submitted = store.state.document;
+    store.sync({
+      document: { ...submitted, references: [{ ...submitted.references![0], name: '新参考.png' }] },
+    }, '测试');
+    const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
+    const [, read] = runtime.tools;
+    const { text } = await read.execute({});
+    for (const path of [store.pngPath, store.targetPath, store.referenceSheetPath]) expect(text).toContain(path);
+    expect(text).toContain('标注图尚未反映最新画板变更');
+    expect(text).toContain('参考拼版尚未反映最新素材取用');
+    expect(text).toContain('最近提交');
+    runtime.close();
+  });
+
+  it('注册并释放 Host 路由、工作流 Skill 与原生工具', async () => {
+    const skillDir = join(fixture, 'skills', 'atelier-board-workflow');
+    mkdirSync(skillDir, { recursive: true });
+    copyFileSync(resolve('docs/SKILL_TEMPLATE.md'), join(skillDir, 'SKILL.md'));
+    // 用真实 Host 源码与运行内核生成内存包，使测试无需预先构建发布产物。
+    const { outputFiles: [host] } = await build({
+      entryPoints: [join(pluginRoot, 'lib', 'index.js')],
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      write: false,
+      define: { 'import.meta.url': JSON.stringify(pathToFileURL(join(fixture, 'lib', 'index.js')).href) },
+      plugins: [{
+        name: 'dsh-runtime-fixture',
+        setup(builder) {
+          builder.onResolve({ filter: /^\.\/runtime\.mjs$/ }, () => ({ path: resolve('server/dsh-runtime.ts') }));
+        },
+      }],
+    });
+    const url = `data:text/javascript;base64,${Buffer.from(host.contents).toString('base64')}`;
+    const { name, inject, apply } = await import(/* @vite-ignore */ url);
+    expect(name).toBe('atelier-board');
+    expect(inject).toEqual(['webServer', 'skills', 'tools']);
+    const disposers: Array<() => void> = [];
+    const dispose = vi.fn();
+    const ctx = {
+      effect: (setup: () => () => void) => { disposers.push(setup()); },
+      webServer: { register: vi.fn((_route: unknown) => dispose) },
+      skills: { registerProvider: vi.fn((_factory: () => { list(): Promise<unknown[]>; get(candidate: unknown): Promise<unknown> }) => dispose) },
+      tools: { register: vi.fn((_tool: unknown) => dispose) },
+    };
+    apply(ctx, { dataDir: join(fixture, 'data') });
+    expect(ctx.webServer.register).toHaveBeenCalledWith({
+      kind: 'prefix', path: '/atelier-board', handler: expect.any(Function),
+    });
+    expect(ctx.tools.register.mock.calls.map(([tool]) => tool)).toEqual([
+      'open_atelier_board', 'get_board_state', 'push_draft_to_board', 'sync_prompt_to_board',
+    ].map(name => expect.objectContaining({ name })));
+    const provider = ctx.skills.registerProvider.mock.calls[0][0]();
+    const candidates = await provider.list();
+    expect(candidates).toEqual([expect.objectContaining({
+      name: 'atelier-board-workflow', rank: 600, source: 'bundled', provider: 'atelier-board',
+      invocation: { modelInvocable: true, userInvocable: true },
+    })]);
+    await expect(provider.get(candidates[0])).resolves.toMatchObject({
+      content: expect.stringContaining('# Atelier Board 通用 Agent 协同工作流模板'),
+    });
+    for (const cleanup of disposers.reverse()) cleanup();
+    expect(dispose).toHaveBeenCalledTimes(6);
+  });
+
+  it('加载浏览器模块并仅将同源画板 iframe 的提交带入 DSH 输入框', async () => {
+    const frame = {};
+    const origin = 'http://127.0.0.1:4173';
+    const ref = { current: { contentWindow: frame } };
+    const hooks: Array<() => void> = [];
+    const react = {
+      createElement: (tag: string, props: object) => ({ tag, props }),
+      useRef: () => ref,
+      useEffect: (setup: () => () => void) => { hooks.push(setup()); },
+    };
+    const load = vi.fn((_module: { id: string; factory: (require: (module: string) => unknown) => unknown }) => undefined);
+    const window = {
+      __ModuleLoader__: { load }, location: { origin }, navigator: { language: 'en-US' },
+      addEventListener: vi.fn((_event: string, _listener: (event: object) => Promise<void> | undefined) => undefined),
+      removeEventListener: vi.fn(),
+    };
+    const reportError = vi.fn();
+    runInNewContext(readFileSync(join(pluginRoot, 'lib', 'client.js'), 'utf8'), { window, console: { error: reportError } });
+    const [module] = load.mock.calls[0];
+    expect(module.id).toBe('dsh-atelier-board');
+    const plugin = module.factory(() => react) as {
+      isPlugin: boolean;
+      inject: string[];
+      apply(ctx: unknown): void;
+    };
+    expect(plugin.isPlugin).toBe(true);
+    expect(plugin.inject).toEqual(['slots', 'uiWorkspace']);
+    const register = vi.fn((_slot: object, _component: () => unknown) => undefined);
+    const startSession = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    plugin.apply({
+      inject: vi.fn(),
+      slots: { register, inject: (_name: string, setup: () => void) => setup() },
+      uiWorkspace: { startSession },
+    });
+    expect(register).toHaveBeenCalledWith({
+      name: 'sidebar.panellist', id: 'atelier-board', order: 7, label: expect.any(Function),
+    }, expect.any(Function));
+    expect(register).toHaveBeenCalledWith({ name: 'main', key: 'atelier-board' }, expect.any(Function));
+    const [, panel] = register.mock.calls[1];
+    expect(panel()).toMatchObject({
+      tag: 'iframe', props: { src: '/atelier-board/', title: 'Atelier Board' },
+    });
+    const [, onMessage] = window.addEventListener.mock.calls[0];
+    const data = { type: 'atelier-board:submit', revision: 1, prompt: '请调用 get_board_state 读取画板' };
+    await onMessage({ origin: 'https://other.example', source: frame, data });
+    await onMessage({ origin, source: {}, data });
+    expect(startSession).not.toHaveBeenCalled();
+    const submit = (revision: number) => onMessage({ origin, source: frame, data: { ...data, revision } });
+    let finish!: () => void;
+    startSession.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const first = submit(1);
+    const duplicate = submit(1);
+    const next = submit(2);
+    await Promise.resolve();
+    expect(startSession).toHaveBeenCalledExactlyOnceWith(undefined, { prompt: data.prompt });
+    finish();
+    await Promise.all([first, duplicate, next]);
+    expect(startSession).toHaveBeenCalledTimes(2);
+
+    startSession.mockRejectedValueOnce(new Error('暂时失败'));
+    await submit(3);
+    await submit(3);
+    await submit(2);
+    expect(reportError).toHaveBeenCalledTimes(1);
+    expect(startSession).toHaveBeenCalledTimes(4);
+    hooks[0]();
+    expect(window.removeEventListener).toHaveBeenCalledWith('message', onMessage);
+  });
+});

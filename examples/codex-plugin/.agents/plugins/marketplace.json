@@ -1,0 +1,20 @@
+{
+  "name": "atelier-board",
+  "interface": {
+    "displayName": "Atelier Board"
+  },
+  "plugins": [
+    {
+      "name": "atelier-board",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+import { createInitialDocument, type BoardVector } from '../../core/schema';
+import { parseDocument } from '../clipboard-file';
+
+describe('工程档案的通用区域与生成参数', () => {
+  const doc = createInitialDocument();
+  doc.outputIntent = 'regional-area';
+  doc.critique.sourceContext = { source: 'comfyui-png', positivePrompt: '山野晨雾', guidance: 3.5 };
+
+  it('保留通用区域输出意图与有限 Guidance', () => {
+    expect(parseDocument(JSON.stringify(doc))).toEqual(doc);
+  });
+
+  it('拒绝非有限的 Guidance', () => {
+    const raw = JSON.stringify(doc).replace('"guidance":3.5', '"guidance":1e309');
+    expect(() => parseDocument(raw)).toThrow('原图基底上下文格式无效');
+  });
+});
+
+const vector: BoardVector = {
+  id: 'vector-1', kind: 'light', label: '侧光', comment: '', from: [0, 12], to: [232.5, 94],
+};
+
+describe('工程档案的矢量箭头', () => {
+  it('给省略箭头字段的旧存档补空数组', () => {
+    const doc = createInitialDocument();
+    delete doc.vectors;
+    expect(parseDocument(JSON.stringify(doc))).toEqual({ ...doc, vectors: [] });
+  });
+
+  it('保留合法箭头及其可选纵深倾向', () => {
+    const doc = createInitialDocument();
+    doc.vectors = [vector, { ...vector, id: 'vector-2', kind: 'gaze', depthHint: 'away-from-camera' }];
+    expect(parseDocument(JSON.stringify(doc))).toEqual(doc);
+  });
+
+  it.each<[string, unknown]>([
+    ['非数组', vector],
+    ['空值字段', null],
+    ['空值条目', [null]],
+    ['重复标识', [vector, { ...vector, kind: 'gaze' }]],
+    ['非法标识', [{ ...vector, id: 1 }]],
+    ['非法类型', [{ ...vector, kind: 'constructor' }]],
+    ['非法标签', [{ ...vector, label: 1 }]],
+    ['非法备注', [{ ...vector, comment: null }]],
+    ['非法纵深倾向', [{ ...vector, depthHint: 'up' }]],
+    ['多余坐标', [{ ...vector, from: [1, 2, 3] }]],
+    ['不足坐标', [{ ...vector, to: [1] }]],
+    ['字符串坐标', [{ ...vector, to: [1, '2'] }]],
+  ])('拒绝%s', (_label, vectors) => {
+    expect(() => parseDocument(JSON.stringify({ ...createInitialDocument(), vectors }))).toThrow();
+  });
+
+  it.each(['draftElements', 'critique.items'])('拒绝与 %s 的画框重复的箭头标识', collection => {
+    const doc = createInitialDocument();
+    doc.vectors = [vector];
+    if (collection === 'draftElements') {
+      doc.draftElements = [{
+        id: vector.id, kind: 'subject', label: '', caption: '', bbox: [0, 0, 16, 16], zIndex: 1, locked: false,
+      }];
+    } else {
+      doc.critique.items = [{
+        id: vector.id, op: 'fix', label: '', comment: '', actualBbox: [0, 0, 16, 16], status: 'open',
+      }];
+    }
+    expect(() => parseDocument(JSON.stringify(doc))).toThrow('重复的矢量箭头');
+  });
+
+  it('拒绝 JSON 可解析的溢出坐标', () => {
+    const raw = JSON.stringify({ ...createInitialDocument(), vectors: [vector] }).replace('232.5', '1e309');
+    expect(() => parseDocument(raw)).toThrow();
+  });
+});
+
+describe('工程档案输入边界', () => {
+  it.each([8193, 0, 100.5])('拒绝不合法的画幅宽度 %s', width => {
+    const document = createInitialDocument();
+    document.canvas.width = width;
+    expect(() => parseDocument(JSON.stringify(document))).toThrow('画幅宽高');
+  });
+
+  it('允许最大合法画幅与仍可编辑的越界框', () => {
+    const document = createInitialDocument();
+    Object.assign(document.canvas, { width: 8192, height: 8192 });
+    document.draftElements = [{
+      id: '外框', kind: 'subject', label: '', caption: '', bbox: [-20, -30, 10, 10], zIndex: 0, locked: false,
+    }];
+    expect(parseDocument(JSON.stringify(document))).toEqual(document);
+  });
+
+  it.each(['bbox', 'actualBbox', 'targetBbox'] as const)('拒绝退化或倒置的 %s', field => {
+    const document = createInitialDocument();
+    document.draftElements = [{
+      id: '草案框', kind: 'subject', label: '', caption: '', bbox: [0, 0, 8, 8], zIndex: 0, locked: false,
+    }];
+    document.critique.items = [{
+      id: '评审框', op: 'move', label: '', comment: '', actualBbox: [0, 0, 8, 8], targetBbox: [1, 1, 9, 9], status: 'open',
+    }];
+    for (const invalid of [[2, 0, 1, 8], [0, 4, 8, 4]] as const) {
+      if (field === 'bbox') document.draftElements[0][field] = [...invalid];
+      else document.critique.items[0][field] = [...invalid];
+      expect(() => parseDocument(JSON.stringify(document))).toThrow('画框');
+    }
+  });
+
+  it.each(['data:image/png;base64,AA==', 'data:image/gif;base64,A', 'data:image/jpeg;base64,%%%25',
+    'data:image/webp;base64, ', 'data:image/svg+xml,%ZZ', 'data:image/unknown;base64,AA=='])('拒绝非法图片 %s', imageDataUrl => {
+    const document = createInitialDocument();
+    document.critique.imageDataUrl = imageDataUrl;
+    expect(() => parseDocument(JSON.stringify(document))).toThrow();
+    delete document.critique.imageDataUrl;
+    document.references = [{ id: '图', code: 'A', name: '图', naturalWidth: 1, naturalHeight: 1, imageDataUrl }];
+    expect(() => parseDocument(JSON.stringify(document))).toThrow('参考素材');
+  });
+
+  it('兼容 URL 编码的 SVG 并拒绝目标 PNG 的错误签名', () => {
+    const document = createInitialDocument();
+    document.critique.imageDataUrl = 'data:image/svg+xml,%3Csvg%2F%3E';
+    expect(parseDocument(JSON.stringify(document))).toEqual(document);
+    document.critique.targetImageDataUrl = 'data:image/png;base64,AA==';
+    expect(() => parseDocument(JSON.stringify(document))).toThrow();
+  });
+});

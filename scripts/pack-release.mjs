@@ -1,0 +1,191 @@
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const version = pkg.version || '0.1.0';
+const releaseDir = join(root, 'release');
+
+const requiredArtifacts = [
+  join(root, 'dist-singlefile', 'index.html'),
+  join(root, 'server', 'dist', 'mcp-server.mjs'),
+  join(root, 'plugins', 'dsh-atelier-board', 'lib', 'runtime.mjs'),
+  join(root, 'plugins', 'dsh-atelier-board', 'dist-singlefile', 'index.html'),
+  join(root, 'plugins', 'dsh-atelier-board', 'skills', 'atelier-board-workflow', 'SKILL.md'),
+];
+
+for (const file of requiredArtifacts) {
+  if (!existsSync(file)) {
+    throw new Error(`缺少构建产物：${file}，请先运行 npm run build:all`);
+  }
+}
+
+/** 递归复制文件或目录并自动创建父目录 */
+function copyPath(srcRel, destAbs) {
+  mkdirSync(dirname(destAbs), { recursive: true });
+  cpSync(join(root, srcRel), destAbs, { recursive: true });
+}
+
+/** 预计算标准 IEEE 802.3 CRC32 查找表 */
+const crcTable = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  crcTable[i] = c >>> 0;
+}
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buffer.length; i++) {
+    crc = crcTable[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** 递归收集目录下所有文件的相对 POSIX 路径 */
+function listFiles(baseDir, currentDir = baseDir) {
+  const results = [];
+  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+    const full = join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listFiles(baseDir, full));
+    } else if (entry.isFile()) {
+      results.push({ full, name: relative(baseDir, full).replace(/\\/g, '/') });
+    }
+  }
+  return results.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** 使用 Node 原生 node:zlib 生成跨平台标准 UTF-8 ZIP（零外部命令依赖） */
+function createZip(files, zipPath) {
+  const localChunks = [];
+  const centralChunks = [];
+  let offset = 0;
+
+  for (const { full, name } of files) {
+    const raw = readFileSync(full);
+    const compressed = deflateRawSync(raw, { level: 9 });
+    const nameBuf = Buffer.from(name, 'utf8');
+    const checksum = crc32(raw);
+
+    // 本地文件头（30 字节，随后是文件名）
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4); // 解压所需版本
+    localHeader.writeUInt16LE(0x0800, 6); // 文件名采用 UTF-8
+    localHeader.writeUInt16LE(8, 8); // 压缩方式为 Deflate
+    localHeader.writeUInt16LE(0, 10); // 修改时间
+    localHeader.writeUInt16LE(0x5421, 12); // 固定 DOS 日期，保证压缩包可复现
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localChunks.push(localHeader, nameBuf, compressed);
+
+    // 中央目录文件头（46 字节，随后是文件名）
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4); // 创建版本
+    centralHeader.writeUInt16LE(20, 6); // 解压所需版本
+    centralHeader.writeUInt16LE(0x0800, 8); // 文件名采用 UTF-8
+    centralHeader.writeUInt16LE(8, 10); // 压缩方式为 Deflate
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0x5421, 14);
+    centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralChunks.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+  }
+
+  const centralSize = centralChunks.reduce((sum, buf) => sum + buf.length, 0);
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(0, 4);
+  endRecord.writeUInt16LE(0, 6);
+  endRecord.writeUInt16LE(files.length, 8);
+  endRecord.writeUInt16LE(files.length, 10);
+  endRecord.writeUInt32LE(centralSize, 12);
+  endRecord.writeUInt32LE(offset, 16);
+  endRecord.writeUInt16LE(0, 20);
+
+  writeFileSync(zipPath, Buffer.concat([...localChunks, ...centralChunks, endRecord]));
+}
+
+function formatSize(filePath) {
+  const bytes = statSync(filePath).size;
+  return bytes >= 1024 * 1024
+    ? `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+    : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+if (dirname(releaseDir) !== root || relative(root, releaseDir) !== 'release') throw new Error('发布目录路径无效');
+rmSync(releaseDir, { recursive: true, force: true });
+mkdirSync(releaseDir, { recursive: true });
+
+const htmlPath = 'dist-singlefile/index.html';
+const skillTemplate = 'docs/SKILL_TEMPLATE.md';
+const commonFiles = [htmlPath, 'server/dist/mcp-server.mjs', 'LICENSE'];
+
+function pack(name, entries, instructions) {
+  const folder = join(releaseDir, name + '-v' + version);
+  for (const [source, destination = source] of entries.map(entry => typeof entry === 'string' ? [entry] : entry)) {
+    copyPath(source, join(folder, destination));
+  }
+  writeFileSync(join(folder, 'README.md'), '# Atelier Board ' + version + '\n\n' + instructions + '\n');
+  const zip = folder + '.zip';
+  createZip(listFiles(folder), zip);
+  return zip;
+}
+
+function packMcpPlugin(harness, templateFiles, instructions) {
+  const templateDir = 'examples/' + harness + '-plugin';
+  return pack('atelier-board-' + harness + '-plugin', [
+    ...templateFiles.map(path => [templateDir + '/' + path, path]),
+    ...commonFiles,
+    [skillTemplate, 'skills/atelier-board-workflow/SKILL.md'],
+  ], '需要 Node.js 20 或更高版本。解压后可直接使用。\n\n' + instructions);
+}
+
+const universalZip = pack('atelier-board', [
+  ...commonFiles, 'docs', 'examples',
+], [
+  '解压后双击 dist-singlefile/index.html 即可离线使用，无需构建或安装依赖。',
+  '接入宿主时，需要 Node.js 20 或更高版本。将 examples 中对应模板的路径改为本包内的 server/dist/mcp-server.mjs。',
+  '也可运行 node server/dist/mcp-server.mjs --bridge-only，然后在浏览器打开 http://127.0.0.1:4173。',
+  '接入说明见 docs/harness-setup.md，模型适配说明见 docs/model-adaptation.md。',
+].join('\n\n'));
+const dshPluginDir = 'plugins/dsh-atelier-board';
+const dshManifest = JSON.parse(readFileSync(join(root, dshPluginDir, 'package.json'), 'utf8'));
+const dshZip = pack('dsh-atelier-board', [
+  ...['package.json', ...dshManifest.files.filter(path => path !== 'README.md')].map(path => [dshPluginDir + '/' + path, path]),
+], '将解压目录作为 file: 依赖添加到 DSH 当前使用的 profile，并合并随包的 cordis.patch.yml。重启 DSH 后打开左侧栏「Atelier Board」。');
+const antigravityZip = packMcpPlugin('antigravity', ['plugin.json', 'mcp_config.json', 'assets/logo.svg'],
+  '将解压目录放到 ~/.gemini/config/plugins/atelier-board，重启 Antigravity 后从侧边栏或全页入口打开「Atelier Board」。');
+const codexZip = packMcpPlugin('codex', ['.agents/plugins/marketplace.json', '.codex-plugin/plugin.json', '.mcp.json', 'assets/logo.svg'],
+  '将解压目录加入 Codex 本地插件市场，在桌面端安装「Atelier Board」，再从侧边栏或面板打开画板。也可在浏览器打开 open_atelier_board 返回的地址。');
+const claudeZip = packMcpPlugin('claude-code', ['.claude-plugin/plugin.json', '.mcp.json'],
+  '运行 claude --plugin-dir <解压目录> 加载插件，在浏览器打开 open_atelier_board 返回的 Local Bridge 地址。');
+const standaloneHtml = join(releaseDir, `atelier-board-standalone-v${version}.html`);
+copyPath(htmlPath, standaloneHtml);
+
+console.log(`Atelier Board v${version} 发布产物已生成于 ${releaseDir}`);
+const artifacts = [universalZip, dshZip, antigravityZip, codexZip, claudeZip, standaloneHtml];
+const checksums = artifacts.map(file => createHash('sha256').update(readFileSync(file)).digest('hex') + '  ' + relative(releaseDir, file));
+writeFileSync(join(releaseDir, 'SHA256SUMS.txt'), checksums.join('\n') + '\n');
+for (const file of artifacts) {
+  console.log(`- ${relative(releaseDir, file)}（${formatSize(file)}）`);
+}

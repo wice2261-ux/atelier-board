@@ -1,0 +1,42 @@
+{
+  "name": "dsh-atelier-board",
+  "version": "0.1.0",
+  "description": "Atelier Board · DeepSeek Harness 原生侧栏画板插件：构图草案、多图叠加参考、ComfyUI 元数据复活与多轮差异评审。",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./icon": "./assets/icon.svg"
+  },
+  "icon": "./assets/icon.svg",
+  "files": [
+    "lib",
+    "skills",
+    "assets",
+    "dist-singlefile",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "atelier-board", "comfyui", "prompt", "ui"],
+  "engines": {
+    "node": ">=20.0.0",
+    "dsh": ">=0.2.1-rc.2 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "peerDependencies": {
+    "react": "^18.2.0 || ^19.0.0"
+  },
+  "license": "MIT"
+}

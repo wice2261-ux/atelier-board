@@ -1,0 +1,14 @@
+# 追加到 ~/.dsh/profiles/desktop/cordis.patch.yml 末尾
+# 将下方路径替换为你的本地 atelier-board 仓库或解压目录
+- insert:
+    - id: mcp-atelier-board
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: atelier-board
+        transport: stdio
+        command: node
+        args:
+          - '/path/to/atelier-board/server/dist/mcp-server.mjs'
+          - '--http-port=4173'
+          - '--no-app-tools'
+        toolCallTimeoutMs: 60000

@@ -1,0 +1,428 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { version } from '../../package.json';
+import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
+import type { CritiqueItem } from '../../src/core/schema';
+import { createMcpServer } from '../mcp-server';
+import { StateStore } from '../state-store';
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+const referenceSheetPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const mib = 1024 * 1024;
+const bridgeUrl = 'http://127.0.0.1:4173';
+const references = [
+  { id: 'background', code: 'A', name: '背景.png', naturalWidth: 1, naturalHeight: 1, imageDataUrl: `data:image/png;base64,${png}` },
+  { id: 'portrait', code: 'B', name: '角色.jpg', naturalWidth: 1, naturalHeight: 1, imageDataUrl: 'data:image/jpeg;base64,AA==' },
+];
+
+async function expectVectorEndpointSchema(client: Client) {
+  const { tools } = await client.listTools();
+  const draft = tools.find(({ name }) => name === 'push_draft_to_board');
+  for (const endpoint of ['from', 'to']) {
+    const path = `properties.vectors.items.properties.${endpoint}`;
+    expect(draft?.inputSchema).toHaveProperty(path, expect.objectContaining({
+      type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' },
+      description: expect.stringContaining('左上原点'),
+    }));
+    expect(draft?.inputSchema).not.toHaveProperty(`${path}.prefixItems`);
+  }
+}
+
+const businessTools = ['get_board_state', 'open_atelier_board', 'push_draft_to_board', 'sync_prompt_to_board'];
+
+async function expectBusinessToolsOnly(client: Client) {
+  const { tools } = await client.listTools();
+  expect(tools.map(({ name }) => name).sort()).toEqual(businessTools);
+  expect(tools.find(({ name }) => name === 'open_atelier_board')?._meta).toBeUndefined();
+  expect(tools.find(({ name }) => name === 'sync_prompt_to_board')?.description)
+    .toBe('将最新完整提示词回写为画板基底，可进入下一轮并更新 MOSS 幽灵蓝图。');
+  expect(client.getServerCapabilities()?.resources).toBeUndefined();
+  expect(client.getServerVersion()).toEqual({ name: 'atelier-board', version });
+}
+
+it.runIf(process.env.ATELIER_BOARD_SMOKE_STDIO === '1').each([true, false])('打包产物通过 stdio 公布标准端点数组（应用端工具：%s）', async registerAppTools => {
+  const root = resolve('work_temp');
+  mkdirSync(root, { recursive: true });
+  const fixture = mkdtempSync(join(root, 'mcp-stdio-tests-'));
+  const client = new Client({ name: 'atelier-stdio-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [resolve('release', 'atelier-board-v' + version, 'server/dist/mcp-server.mjs'), '--http-port', '0', '--data-dir', fixture,
+      ...registerAppTools ? [] : ['--no-app-tools']],
+  });
+  try {
+    await client.connect(transport);
+    await expectVectorEndpointSchema(client);
+    if (!registerAppTools) await expectBusinessToolsOnly(client);
+  } finally {
+    try { await client.close(); }
+    finally { rmSync(fixture, { force: true, recursive: true }); }
+  }
+});
+
+describe('画板 MCP 下行协议', () => {
+  let store: StateStore;
+  let client: Client;
+  let server: ReturnType<typeof createMcpServer>;
+
+  let testRoot: string;
+
+  beforeAll(() => {
+    const root = resolve('work_temp');
+    mkdirSync(root, { recursive: true });
+    testRoot = mkdtempSync(join(root, 'mcp-server-tests-'));
+  });
+
+  afterAll(() => {
+    rmSync(testRoot, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    const directory = mkdtempSync(join(testRoot, 'fixture-'));
+    store = new StateStore(directory);
+    server = createMcpServer(store, join(directory, 'app.html'), bridgeUrl);
+    client = new Client({ name: 'atelier-test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+  });
+
+  afterEach(async () => {
+    await client?.close();
+    await server?.close();
+    if (store) rmSync(store.dataDir, { recursive: true, force: true });
+  });
+
+  it('禁用应用端工具时只暴露四项业务能力与浏览器地址', async () => {
+    const standalone = createMcpServer(store, '', bridgeUrl, { registerAppTools: false });
+    const stdioClient = new Client({ name: 'stdio', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await standalone.connect(serverTransport);
+      await stdioClient.connect(clientTransport);
+      await expectBusinessToolsOnly(stdioClient);
+      const open = await stdioClient.callTool({ name: 'open_atelier_board' });
+      expect(open.structuredContent).toMatchObject({ bridgeUrl });
+    } finally {
+      await stdioClient.close();
+      await standalone.close();
+    }
+  });
+
+  it('同时公布 Antigravity 与 Codex 的画板入口', async () => {
+    const { tools } = await client.listTools();
+    const open = tools.find(({ name }) => name === 'open_atelier_board');
+    expect(open?._meta).toMatchObject({
+      ui: { resourceUri: 'ui://atelier-board/app.html' },
+      'ui/resourceUri': 'ui://atelier-board/app.html',
+      'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane' }, { type: 'global' }] },
+      'openai/ui': {
+        entrypoints: {
+          sidebar: { enabled: true, title: 'Atelier Board' },
+          panel: { enabled: true, title: 'Atelier Board' },
+        },
+      },
+    });
+    expect(tools.filter(tool => !tool.name.startsWith('app_')).map(tool => tool.name).sort()).toEqual([
+      'get_board_state', 'open_atelier_board', 'push_draft_to_board', 'sync_prompt_to_board',
+    ]);
+    for (const tool of tools.filter(({ name }) => name.startsWith('app_'))) {
+      expect(tool._meta).toMatchObject({ ui: { visibility: ['app'] } });
+    }
+  });
+
+  function seedImages() {
+    const document = { ...store.state.document, mode: 'critique' };
+    const imageDataUrl = 'data:image/jpeg;base64,AA==';
+    const targetImageDataUrl = `data:image/png;base64,${png}`;
+    store.sync({ document: { ...document, critique: { ...document.critique, strategy: 'iterative-restore', imageDataUrl, targetImageDataUrl } },
+      annotatedPngBase64: png }, 'test');
+    return { imageDataUrl, targetImageDataUrl };
+  }
+
+  function seedReferenceSheet() {
+    store.sync({
+      document: { ...store.state.document, references },
+      annotatedPngBase64: png, referenceSheetPngBase64: referenceSheetPng,
+    }, 'test');
+  }
+
+  it('按图像哈希独立去重，并在版本相同时继续返回桥接地址', async () => {
+    const { imageDataUrl, targetImageDataUrl } = seedImages();
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
+    const initial = await client.callTool({ name: 'app_get_state', arguments: {} });
+    expect(initial.structuredContent).toMatchObject({
+      revision: 1, bridgeUrl, imageHash: hash(imageDataUrl), targetImageHash: hash(targetImageDataUrl),
+      document: { critique: { imageDataUrl, targetImageDataUrl } },
+    });
+    const partial = await client.callTool({ name: 'app_get_state', arguments: {
+      knownImageHash: hash(imageDataUrl), knownTargetImageHash: '0000000000000000',
+    } });
+    expect(partial.structuredContent).toMatchObject({
+      document: { critique: { imageDataUrl: UNCHANGED_IMAGE_REF, targetImageDataUrl } },
+    });
+    const both = await client.callTool({ name: 'app_get_state', arguments: {
+      knownImageHash: hash(imageDataUrl), knownTargetImageHash: hash(targetImageDataUrl),
+    } });
+    expect(both.structuredContent).toMatchObject({
+      document: { critique: { imageDataUrl: UNCHANGED_IMAGE_REF, targetImageDataUrl: UNCHANGED_IMAGE_REF } },
+    });
+    const unchanged = await client.callTool({ name: 'app_get_state', arguments: { knownRevision: 1 } });
+    expect(unchanged.structuredContent).toMatchObject({ revision: 1, bridgeUrl });
+    expect(unchanged.structuredContent).not.toHaveProperty('document');
+    expect(store.state.document.critique).toMatchObject({ imageDataUrl, targetImageDataUrl });
+
+    const document = store.state.document;
+    const replacement = 'data:image/jpeg;base64,AQ==';
+    store.sync({ document: { ...document, critique: { ...document.critique, imageDataUrl: replacement } } }, 'test');
+    const updated = await client.callTool({ name: 'app_get_state', arguments: {
+      knownRevision: 1, knownImageHash: hash(imageDataUrl), knownTargetImageHash: hash(targetImageDataUrl),
+    } });
+    expect(updated.structuredContent).toMatchObject({
+      revision: 2, imageHash: hash(replacement), targetImageHash: hash(targetImageDataUrl),
+      document: { critique: { imageDataUrl: replacement, targetImageDataUrl: UNCHANGED_IMAGE_REF } },
+    });
+  });
+
+  it('按素材 ID 与短哈希独立去重下行参考图', async () => {
+    seedReferenceSheet();
+    const referenceHashes = Object.fromEntries(references.map(({ id, imageDataUrl }) => [
+      id, createHash('sha256').update(imageDataUrl).digest('hex').slice(0, 16),
+    ]));
+    const initial = await client.callTool({ name: 'app_get_state', arguments: {} });
+    expect(initial.structuredContent).toMatchObject({
+      referenceHashes, referenceSheetStale: false, document: { references },
+    });
+    const replacement = { ...references[1], imageDataUrl: 'data:image/jpeg;base64,AQ==' };
+    const document = { ...store.state.document, references: [references[0], replacement] };
+    store.sync({ document }, 'test');
+    const updated = await client.callTool({ name: 'app_get_state', arguments: {
+      knownRevision: 1, knownReferenceHashes: referenceHashes,
+    } });
+    expect(updated.structuredContent).toMatchObject({
+      revision: 2, referenceSheetStale: true,
+      referenceHashes: {
+        [references[0].id]: referenceHashes[references[0].id],
+        [replacement.id]: createHash('sha256').update(replacement.imageDataUrl).digest('hex').slice(0, 16),
+      },
+      document: { references: [{ ...references[0], imageDataUrl: UNCHANGED_IMAGE_REF }, replacement] },
+    });
+    const unchanged = await client.callTool({ name: 'app_get_state', arguments: { knownRevision: 2 } });
+    expect(unchanged.structuredContent).toMatchObject({ revision: 2, referenceSheetStale: true });
+    expect(unchanged.structuredContent).not.toHaveProperty('document');
+    expect(store.state.document.references).toEqual(document.references);
+  });
+
+  it('通过实时协议往返评审裁剪、无预设维度和多根源图箭头', async () => {
+    seedReferenceSheet();
+    const [asset] = references;
+    const item: CritiqueItem = {
+      id: 'crop', op: 'add', label: '袖口纹理', comment: '保留边缘线条', actualBbox: [20, 30, 200, 300], status: 'open',
+      referenceAssetId: asset.id,
+      reference: {
+        assetId: asset.id, role: 'none', visible: true, opacity: 0.6, cropBbox: [0, 0, 0.5, 0.75],
+        sourceVectors: [
+          { kind: 'light', from: [0, 0], to: [0.8, 0.5], depthHint: 'toward-camera' },
+          { kind: 'gaze', from: [0.8, 0.9], to: [0.1, 0.9], depthHint: 'away-from-camera' },
+        ],
+      },
+    };
+    const before = store.state.document;
+    const wireReferences = [{ ...asset, imageDataUrl: UNCHANGED_IMAGE_REF }, references[1]];
+    const sync = await client.callTool({ name: 'app_sync_state', arguments: {
+      baseRevision: 1,
+      document: { ...before, mode: 'critique', references: wireReferences, critique: { ...before.critique, items: [item] } },
+    } });
+    expect(sync.isError).toBeFalsy();
+    expect(sync.structuredContent).toMatchObject({ revision: 2, referenceSheetStale: true });
+
+    const read = await client.callTool({ name: 'app_get_state', arguments: {
+      knownRevision: 1,
+      knownReferenceHashes: { [asset.id]: createHash('sha256').update(asset.imageDataUrl).digest('hex').slice(0, 16) },
+    } });
+    expect(read.structuredContent).toMatchObject({
+      revision: 2, document: { mode: 'critique', references: wireReferences, critique: { items: [item] } },
+    });
+
+    const semantic = await client.callTool({ name: 'get_board_state', arguments: { includeImage: false } });
+    const [{ text }] = semantic.content as Array<{ text: string }>;
+    expect(text).toContain('袖口纹理 [参考 Ref A]');
+    expect(text).toContain('挑刺项 #1 袖口纹理 [ADD] · 裁剪区：局部区');
+    expect(text).toMatch(/源图箭头（主光来向）：.*冲向镜头/);
+    expect(text).toMatch(/源图箭头（视线 \/ 朝向）：.*远离镜头/);
+  });
+
+  it('按顺序返回主画布标注图和多图参考拼版，允许只读取文字', async () => {
+    seedReferenceSheet();
+    const result = await client.callTool({ name: 'get_board_state', arguments: {} });
+    expect(result.content).toEqual([
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(`- 多图参考拼版：${store.referenceSheetPath}`) }),
+      expect.objectContaining({ type: 'text', text: expect.stringMatching(/图 1：主画布.*图 2：多图参考拼版/) }),
+      { type: 'image', mimeType: 'image/png', data: png },
+      { type: 'image', mimeType: 'image/png', data: referenceSheetPng },
+    ]);
+    const textOnly = await client.callTool({ name: 'get_board_state', arguments: { includeImage: false } });
+    expect(textOnly.content).toEqual((result.content as unknown[]).slice(0, 1));
+  });
+
+  it('读取双图期间同步新版本时，重新读取对应的语义稿和双图', async () => {
+    seedReferenceSheet();
+    const original = store.state;
+    const readState = vi.spyOn(store, 'state', 'get');
+    const update = new Promise<void>((resolve, reject) => {
+      readState.mockImplementationOnce(() => {
+        Promise.resolve().then(() => {
+          store.sync({
+            document: { ...original.document },
+            annotatedPngBase64: referenceSheetPng, referenceSheetPngBase64: png,
+          }, 'test');
+        }).then(resolve, reject);
+        return original;
+      });
+    });
+    try {
+      const [result] = await Promise.all([client.callTool({ name: 'get_board_state', arguments: {} }), update]);
+      expect(store.state.revision).toBe(original.revision + 1);
+      expect(result.content).toEqual([
+        expect.objectContaining({ type: 'text', text: expect.stringContaining(`落盘文件（版本 ${original.revision + 1}）`) }),
+        expect.objectContaining({ type: 'text' }),
+        { type: 'image', mimeType: 'image/png', data: referenceSheetPng },
+        { type: 'image', mimeType: 'image/png', data: png },
+      ]);
+    } finally {
+      readState.mockRestore();
+    }
+  });
+
+  it('复原策略按顺序内联目标原图、标注图和预算内的参考拼版', async () => {
+    seedImages();
+    seedReferenceSheet();
+    const result = await client.callTool({ name: 'get_board_state', arguments: {} });
+    expect(result.content).toEqual([
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(`- 多图参考拼版：${store.referenceSheetPath}`) }),
+      expect.objectContaining({ type: 'text', text: expect.stringContaining('图 1：目标复原原图。图 2：本轮带框标注图。') }),
+      { type: 'image', mimeType: 'image/png', data: png },
+      { type: 'image', mimeType: 'image/png', data: png },
+      { type: 'image', mimeType: 'image/png', data: referenceSheetPng },
+    ]);
+  });
+
+  it.each(['超限', '读取失败'])('复原目标图%s时继续内联参考拼版并说明原因', async failure => {
+    seedImages();
+    seedReferenceSheet();
+    if (failure === '超限') writeFileSync(store.targetPath, Buffer.alloc(3 * mib + 1));
+    else unlinkSync(store.targetPath);
+    const result = await client.callTool({ name: 'get_board_state', arguments: {} });
+    const content = result.content as Array<{ type: string; text?: string; data?: string }>;
+    expect(content.filter(block => block.type === 'image').map(block => block.data)).toEqual([png, referenceSheetPng]);
+    const reason = failure === '超限' ? '单图 3 MiB 上限' : '读取失败（ENOENT）';
+    expect(content.some(block => block.text?.includes(reason))).toBe(true);
+  });
+
+  it.each(['reference-remix', 'incremental', 'draft'] as const)('在 %s 下保留目标数据但仅返回标注图', async mode => {
+    const { targetImageDataUrl } = seedImages();
+    const document = store.state.document;
+    if (mode === 'draft') store.setMode('draft');
+    else store.sync({ document: { ...document, critique: {
+      ...document.critique, strategy: mode, sourceContext: { source: 'manual', positivePrompt: 'poster' },
+    } } }, 'test');
+    const result = await client.callTool({ name: 'get_board_state', arguments: {} });
+    expect(store.state.document.critique.targetImageDataUrl).toBe(targetImageDataUrl);
+    expect(result.content).toEqual([
+      expect.objectContaining({ type: 'text' }),
+      { type: 'image', mimeType: 'image/png', data: png },
+    ]);
+    expect(JSON.stringify(result.content)).not.toContain('target-reference.png');
+  });
+
+  it('在工具列表中公开固定长度的标准 bbox 数组', async () => {
+    const { tools } = await client.listTools();
+    const draft = tools.find(({ name }) => name === 'push_draft_to_board');
+    expect(draft?.inputSchema).toMatchObject({
+      properties: {
+        elements: {
+          items: {
+            properties: {
+              bbox: {
+                type: 'array', minItems: 4, maxItems: 4,
+                items: { type: 'number' }, description: expect.stringContaining('左上角原点'),
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(draft?.inputSchema).not.toHaveProperty('properties.elements.items.properties.bbox.prefixItems');
+  });
+
+  it('在工具列表中公开固定长度的标准端点数组', async () => {
+    await expectVectorEndpointSchema(client);
+  });
+
+  it('报告通用区域 JSON 落盘路径与校验失败时的未落盘状态', async () => {
+    const input = { outputIntent: 'regional-area', canvas: { width: 80, height: 80 },
+      elements: [{ label: '主体', caption: 'A pine tree', bbox: [64, 16, 80, 32] }] };
+    const push = await client.callTool({ name: 'push_draft_to_board', arguments: input });
+    expect(push.isError).toBeFalsy();
+    expect(push.structuredContent).toMatchObject({ document: { outputIntent: 'regional-area' } });
+    const getStateText = async () => {
+      const result = await client.callTool({ name: 'get_board_state', arguments: { includeImage: false } });
+      const content = result.content as Array<{ type: string; text?: string }>;
+      return content.flatMap(item => item.text?.split('\n') ?? []);
+    };
+    const pathLine = `- 通用区域 JSON：${store.regionalPath}`;
+    expect(await getStateText()).toContain(pathLine);
+
+    store.pushDraft({ canvas: { width: 72, height: 80 } });
+    expect(await getStateText()).toContain(`${pathLine}（尚未落盘，请查看区域校验结果）`);
+    store.setMode('critique');
+    expect((await getStateText()).filter(line => line.includes('通用区域 JSON：'))).toHaveLength(0);
+  });
+
+  it.each([[10, 0, 0, 10], [0, 10, 10, 0], [0, 0, 0, 10], [0, 0, 10, 0]])
+    ('拒绝倒置或退化的 bbox（%i, %i, %i, %i）', async (...bbox) => {
+      const result = await client.callTool({
+        name: 'push_draft_to_board', arguments: { elements: [{ label: '无效画框', bbox }] },
+      });
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('bbox 必须满足 x1 < x2 且 y1 < y2') })]);
+      expect(store.state.revision).toBe(0);
+    });
+
+  it.each([
+    [3 * mib, 2 * mib, 2, undefined],
+    [3 * mib, 2 * mib + 1, 1, '标注图'],
+    [3 * mib + 1, 2 * mib, 1, '目标图'],
+  ])('按原始字节限制附图（%i、%i）', async (targetSize, annotatedSize, count, skipped) => {
+    seedImages();
+    writeFileSync(store.targetPath, Buffer.alloc(targetSize));
+    writeFileSync(store.pngPath, Buffer.alloc(annotatedSize));
+    const result = await client.callTool({ name: 'get_board_state', arguments: {} });
+    const content = result.content as Array<{ type: string; text?: string }>;
+    expect(content.filter(block => block.type === 'image')).toHaveLength(count);
+    const lines = content.flatMap(block => block.text?.split('\n') ?? []);
+    const hints = lines.filter(line => line.includes('超出内联体积限制'));
+    if (skipped) expect(hints).toEqual([expect.stringContaining(skipped === '目标图' ? store.targetPath : store.pngPath)]);
+    else expect(hints).toHaveLength(0);
+  });
+
+  it.each([
+    [3 * mib, 2 * mib, 2, undefined],
+    [3 * mib, 2 * mib + 1, 1, 'reference-sheet.png'],
+    [3 * mib + 1, 2 * mib, 1, 'annotated.png'],
+  ])('合成标注图与参考拼版共用内联预算（%i、%i）', async (annotatedSize, referenceSheetSize, count, skipped) => {
+    seedReferenceSheet();
+    writeFileSync(store.pngPath, Buffer.alloc(annotatedSize));
+    writeFileSync(store.referenceSheetPath, Buffer.alloc(referenceSheetSize));
+    const result = await client.callTool({ name: 'get_board_state', arguments: {} });
+    const content = result.content as Array<{ type: string; text?: string }>;
+    expect(content.filter(block => block.type === 'image')).toHaveLength(count);
+    const hints = content.flatMap(block => block.text?.split('\n') ?? []).filter(line => line.includes('超出内联体积限制'));
+    expect(hints).toEqual(skipped ? [expect.stringContaining(join(store.dataDir, skipped))] : []);
+  });
+});

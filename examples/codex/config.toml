@@ -1,0 +1,8 @@
+# 追加到 ~/.codex/config.toml
+# 将路径替换为你的本地 atelier-board 仓库或解压目录（Windows 建议使用正斜杠）
+[mcp_servers.atelier_board]
+command = "node"
+args = [
+  "/path/to/atelier-board/server/dist/mcp-server.mjs",
+  "--no-app-tools", "--http-port=4173",
+]

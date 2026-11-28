@@ -1,0 +1,407 @@
+import { validateForMossLayout } from '../core/moss-compiler';
+import { validateForRegionalLayout } from '../core/regional-compiler';
+import { referenceSheetInputs } from '../core/reference-sheet';
+import { draftOrder, openItems, REFERENCE_ROLE_SHORT_LABELS, type AtelierBoardDocument, type BBoxXYXY,
+  CANVAS_SIZE_ERROR, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
+import { badgeMetrics, boxRect, colors, draftKinds, GRID, moveArrow, placeBadge,
+  vectorAppearance, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from './geometry';
+
+export interface SnapshotOptions {
+  viewScale?: number;
+  showGrid?: boolean;
+  ghostOpacity?: number;
+  underlayOpacity?: number;
+}
+
+function drawVector(ctx: CanvasRenderingContext2D, vector: ReferenceSourceVector, unit: number) {
+  const style = vectorAppearance(vector, unit);
+  const { from, to } = vector;
+  ctx.save();
+  ctx.strokeStyle = style.color;
+  ctx.fillStyle = style.color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(...from);
+  ctx.lineTo(...style.shaftEnd);
+  if (style.glowWidth > 0) {
+    ctx.lineWidth = style.glowWidth;
+    ctx.globalAlpha = 0.23;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  ctx.lineWidth = style.shaftWidth;
+  ctx.setLineDash(style.dash);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.beginPath();
+  ctx.moveTo(...style.head[0]);
+  ctx.lineTo(...style.head[1]);
+  ctx.lineTo(...style.head[2]);
+  if (style.openHead) {
+    ctx.stroke();
+  } else {
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function circle(center: Point, radius: number) {
+    ctx.beginPath();
+    ctx.arc(...center, radius, 0, Math.PI * 2);
+  }
+
+  if (style.sourceDotRadius > 0) {
+    circle(from, style.sourceDotRadius);
+    ctx.fill();
+  }
+  if (style.sourceRingRadius > 0) {
+    ctx.lineWidth = 1.4 * unit;
+    circle(from, style.sourceRingRadius);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1.7 * unit;
+  for (const radius of style.tipRingRadii) {
+    circle(to, radius);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+async function decodeReference(asset: ReferenceAsset): Promise<HTMLImageElement | undefined> {
+  try {
+    const image = new Image();
+    image.src = asset.imageDataUrl;
+    await image.decode();
+    return image;
+  } catch {
+    return undefined;
+  }
+}
+
+async function exportPng(canvas: HTMLCanvasElement) {
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(result => result ? resolve(result) : reject(new Error('无法生成标注 PNG')), 'image/png');
+  });
+  return { blob, dataUrl: canvas.toDataURL('image/png') };
+}
+
+export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options: SnapshotOptions = {}): Promise<{ blob: Blob; dataUrl: string }> {
+  const { width, height } = doc.canvas;
+  if (!isValidCanvasSize(width, height)) throw new Error(CANVAS_SIZE_ERROR);
+  const exportUnit = Math.max(1, Math.min(width, height) / 720);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建 Canvas 2D');
+  const size = Math.max(14, Math.round(Math.min(width, height) / 44));
+  const draft = doc.mode === 'draft';
+  ctx.fillStyle = '#171820';
+  ctx.fillRect(0, 0, width, height);
+  if (draft && typeof ctx.createPattern === 'function') {
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = GRID * 4;
+    const pattern = tile.getContext('2d')!;
+    pattern.fillStyle = '#20212a';
+    pattern.fillRect(0, 0, GRID * 2, GRID * 2);
+    pattern.fillRect(GRID * 2, GRID * 2, GRID * 2, GRID * 2);
+    ctx.fillStyle = ctx.createPattern(tile, 'repeat')!;
+    ctx.fillRect(0, 0, width, height);
+  }
+  const imageOpacity = draft ? Math.max(0, Math.min(1, options.underlayOpacity ?? 0)) : 1;
+  if (imageOpacity > 0 && doc.critique.imageDataUrl) {
+    const image = new Image();
+    image.src = doc.critique.imageDataUrl;
+    ctx.save();
+    try {
+      await image.decode();
+      const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight);
+      const imageWidth = image.naturalWidth * scale;
+      const imageHeight = image.naturalHeight * scale;
+      ctx.globalAlpha = imageOpacity;
+      ctx.drawImage(image, (width - imageWidth) / 2, (height - imageHeight) / 2, imageWidth, imageHeight);
+    } catch {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#171820';
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = '#b8bac8';
+      ctx.font = `${size}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('底图解码失败', width / 2, height / 2, width);
+    } finally {
+      ctx.restore();
+    }
+  }
+  const layers = draftOrder(doc).map((layer, index) => ({ layer, number: index + 1 }))
+    .filter(({ layer }) => layer.reference?.visible !== false);
+  const items = draft ? [] : openItems(doc);
+  const assetMap = new Map((doc.references ?? []).map(asset => [asset.id, asset]));
+  const clips = (draft
+    ? layers.map(({ layer }) => ({ box: layer.bbox, reference: layer.reference }))
+    : items.map(item => ({ box: item.actualBbox, reference: item.reference })))
+    .flatMap(({ box, reference }) => reference?.visible ? [{ box, reference }] : []);
+  const assetIds = new Set(clips.map(({ reference }) => reference.assetId));
+  const images = new Map(await Promise.all([...assetIds].map(async id => {
+    const asset = assetMap.get(id);
+    return [id, asset && await decodeReference(asset)] as const;
+  })));
+  for (const { box, reference } of clips) {
+    const image = images.get(reference.assetId);
+    if (!image) continue;
+    const [x1, y1, x2, y2] = reference.cropBbox;
+    const rect = boxRect(box);
+    ctx.save();
+    ctx.globalAlpha = reference.opacity;
+    ctx.drawImage(image, x1, y1, x2 - x1, y2 - y1, rect.x, rect.y, rect.width, rect.height);
+    ctx.restore();
+  }
+  if (draft && (options.showGrid ?? true)) {
+    const tile = typeof ctx.createPattern === 'function' ? document.createElement('canvas') : undefined;
+    if (tile) tile.width = tile.height = GRID;
+    const grid = tile?.getContext('2d');
+    if (grid) {
+      grid.fillStyle = '#ffffff19';
+      grid.fillRect(GRID - 1, 0, 1, GRID);
+      grid.fillRect(0, GRID - 1, GRID - 1, 1);
+    }
+    const pattern = tile && grid && ctx.createPattern(tile, 'repeat');
+    if (pattern) {
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      ctx.strokeStyle = '#ffffff19';
+      ctx.beginPath();
+      for (let x = GRID; x < width; x += GRID) { ctx.moveTo(x, 0); ctx.lineTo(x, height); }
+      for (let y = GRID; y < height; y += GRID) { ctx.moveTo(0, y); ctx.lineTo(width, y); }
+      ctx.stroke();
+    }
+  }
+
+  function frame(box: BBoxXYXY, color: string, dashed = false, fill = true) {
+    const { x, y, width, height } = boxRect(box);
+    if (fill) {
+      ctx!.fillStyle = color + '20';
+      ctx!.fillRect(x, y, width, height);
+    }
+    ctx!.strokeStyle = color;
+    ctx!.lineWidth = Math.max(2, size / 7);
+    ctx!.setLineDash(dashed ? [size / 2, size / 3] : []);
+    ctx!.strokeRect(x, y, width, height);
+    ctx!.setLineDash([]);
+  }
+
+  const placedBadges: ReturnType<typeof placeBadge>[] = [];
+  function badge(box: BBoxXYXY, number: string, label: string, color: string) {
+    if (!ctx) return;
+    const { numberWidth, labelWidth, scale } = badgeMetrics(number, label, exportUnit, doc.canvas);
+    const { x, y } = placeBadge(box, (numberWidth + labelWidth) * scale, 22 * scale, placedBadges, doc.canvas, 4 * exportUnit);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.font = '700 12px system-ui, sans-serif';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#181921';
+    ctx.fillRect(0, 0, numberWidth + labelWidth, 22);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, numberWidth, 22);
+    ctx.fillStyle = '#171821';
+    ctx.fillText(number, 6, 15);
+    if (labelWidth) {
+      ctx.beginPath();
+      ctx.rect(numberWidth, 0, labelWidth, 22);
+      ctx.clip();
+      ctx.fillStyle = '#f5f5f8';
+      ctx.fillText(label, numberWidth + 6, 15);
+    }
+    ctx.restore();
+  }
+
+  const issues = draft && doc.outputIntent === 'regional-area' ? validateForRegionalLayout(doc)
+    : draft && doc.outputIntent === 'moss-layout-json' ? validateForMossLayout(doc) : [];
+  const errors = new Set(issues.filter(issue => issue.level === 'error').map(issue => issue.elementId));
+  if (draft) {
+    layers.forEach(({ layer }) => frame(layer.bbox, errors.has(layer.id) ? colors.fix : colors[layer.kind], errors.has(layer.id), !layer.reference));
+    layers.forEach(({ layer }) => {
+      if (layer.kind === 'text' && layer.text) {
+        const rect = boxRect(layer.bbox);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(rect.x, rect.y, rect.width, rect.height);
+        ctx.clip();
+        ctx.font = `${14 * exportUnit}px system-ui, sans-serif`;
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = '#ffffff';
+        layer.text.split('\n').forEach((line, row) => {
+          ctx.fillText(line, rect.x + 6 * exportUnit, rect.y + (18 + row * 16) * exportUnit);
+        });
+        ctx.restore();
+      }
+    });
+  } else {
+    const ghostOpacity = Math.max(0, Math.min(1, options.ghostOpacity ?? 0));
+    if (ghostOpacity > 0) {
+      layers.forEach(({ layer, number }) => {
+        ctx.save();
+        ctx.globalAlpha = ghostOpacity;
+        frame(layer.bbox, colors[layer.kind], true);
+        const { x, y, width, height } = boxRect(layer.bbox);
+        ctx.beginPath();
+        ctx.rect(x, y, width, height);
+        ctx.clip();
+        ctx.font = `${12 * exportUnit}px system-ui, sans-serif`;
+        ctx.lineWidth = 2 * exportUnit;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#181921';
+        ctx.fillStyle = '#f5f5f8';
+        const label = `#${number} ${layer.label || draftKinds[layer.kind]}`;
+        ctx.strokeText(label, x + 4 * exportUnit, y + 14 * exportUnit);
+        ctx.fillText(label, x + 4 * exportUnit, y + 14 * exportUnit);
+        ctx.restore();
+      });
+    }
+    items.forEach(item => {
+      const color = colors[item.op];
+      frame(item.actualBbox, color, item.op === 'move', !item.reference?.visible);
+      if (item.op !== 'move' || !item.targetBbox) return;
+      frame(item.targetBbox, color, false, !item.reference?.visible);
+      const { start, end, angle } = moveArrow(item.actualBbox, item.targetBbox);
+      if (start[0] === end[0] && start[1] === end[1]) return;
+      ctx.beginPath();
+      ctx.moveTo(...start);
+      ctx.lineTo(...end);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(...end);
+      for (const direction of [-0.55, 0.55]) {
+        ctx.lineTo(end[0] - size * Math.cos(angle + direction), end[1] - size * Math.sin(angle + direction));
+      }
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+    });
+  }
+  const vectors = doc.vectors ?? [];
+  vectors.forEach(vector => drawVector(ctx, vector, exportUnit));
+  if (draft) {
+    layers.forEach(({ layer, number }) => {
+      const color = errors.has(layer.id) ? colors.fix : colors[layer.kind];
+      const asset = layer.reference && assetMap.get(layer.reference.assetId);
+      const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || draftKinds[layer.kind]}${layer.locked ? ' · LOCK' : ''}`;
+      badge(layer.bbox, `#${number}`, label, color);
+    });
+  } else {
+    items.forEach((item, index) => {
+      const assetId = item.reference?.assetId ?? item.referenceAssetId;
+      const asset = assetId && assetMap.get(assetId);
+      const label = asset ? `[Ref ${asset.code}] ${item.label}` : item.label;
+      badge(item.actualBbox, `#${index + 1} ${item.op.toUpperCase()}`, label, colors[item.op]);
+    });
+  }
+  vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, vectorKinds[vector.kind], vectorColors[vector.kind]));
+  return exportPng(canvas);
+}
+
+export async function renderReferenceSheet(doc: AtelierBoardDocument): Promise<{ blob: Blob; dataUrl: string } | null> {
+  if (!doc.references?.length) return null;
+  const { assets, clips, critiqueAssetIds } = referenceSheetInputs(doc);
+  const columns = assets.length === 1 ? 1 : assets.length <= 4 ? 2 : 3;
+  const cellWidth = 480;
+  const cellHeight = 420;
+  const headerHeight = 44;
+  const padding = 12;
+  const bodyHeight = cellHeight - headerHeight;
+  const canvas = document.createElement('canvas');
+  canvas.width = columns * cellWidth;
+  canvas.height = Math.ceil(assets.length / columns) * cellHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建参考拼版');
+  ctx.fillStyle = '#171820';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const images = await Promise.all(assets.map(decodeReference));
+
+  assets.forEach((asset, index) => {
+    const bindings = clips.filter(clip => clip.reference.assetId === asset.id);
+    const usedRoles = new Set(bindings.flatMap(({ reference }) =>
+      reference.role === 'none' ? [] : [REFERENCE_ROLE_SHORT_LABELS[reference.role]]));
+    if (critiqueAssetIds.includes(asset.id)) usedRoles.add('挑刺参考');
+    const hidden = bindings.length > 0 && bindings.every(({ reference }) => !reference.visible);
+    const prefix = `Ref ${asset.code} · `;
+    const details = [...usedRoles].join(' / ') || (bindings.length === 0 ? '素材' : '');
+    const suffix = `${details ? ` · ${details}` : ''}${hidden ? ' · 画布已隐藏' : ''}`;
+
+    ctx.save();
+    ctx.translate(index % columns * cellWidth, Math.floor(index / columns) * cellHeight);
+    ctx.fillStyle = '#242631';
+    ctx.fillRect(1, 1, cellWidth - 2, headerHeight - 1);
+    ctx.font = '700 15px system-ui, sans-serif';
+    ctx.fillStyle = '#f5f5f8';
+    ctx.textBaseline = 'middle';
+    const titleWidth = cellWidth - padding * 2;
+    let name = [...asset.name].slice(0, 60).join('');
+    if (name.length < asset.name.length) name += '…';
+    if (ctx.measureText(prefix + name + suffix).width > titleWidth) {
+      const chars = [...name];
+      do { chars.pop(); } while (chars.length && ctx.measureText(prefix + chars.join('') + '…' + suffix).width > titleWidth);
+      name = chars.join('') + '…';
+    }
+    ctx.fillText(prefix + name + suffix, padding, headerHeight / 2, titleWidth);
+    ctx.translate(0, headerHeight);
+    const image = images[index];
+    if (!image) {
+      ctx.fillStyle = '#b8bac8';
+      ctx.fillText('源图解码失败', padding, bodyHeight / 2);
+      ctx.restore();
+      return;
+    }
+
+    const scale = Math.min((cellWidth - 2 * padding) / asset.naturalWidth, (bodyHeight - 2 * padding) / asset.naturalHeight);
+    const width = asset.naturalWidth * scale;
+    const height = asset.naturalHeight * scale;
+    const x = (cellWidth - width) / 2;
+    const y = (bodyHeight - height) / 2;
+    ctx.fillStyle = '#30323d';
+    ctx.fillRect(x, y, width, height);
+    ctx.drawImage(image, x, y, width, height);
+    const project = ([px, py]: Point): Point => [x + px * scale, y + py * scale];
+
+    const placedLabels: ReturnType<typeof placeBadge>[] = [];
+    function label(text: string, anchor: BBoxXYXY, color: string) {
+      const rect = placeBadge(anchor, ctx!.measureText(text).width + 12, 22, placedLabels, { width: cellWidth, height: bodyHeight });
+      ctx!.fillStyle = '#171820';
+      ctx!.fillRect(rect.x, rect.y, rect.width, rect.height);
+      ctx!.fillStyle = color;
+      ctx!.fillText(text, rect.x + 6, rect.y + rect.height / 2);
+    }
+
+    const annotations = bindings.map(({ number, scope, reference }) => {
+      const [x1, y1, x2, y2] = reference.cropBbox;
+      const box: BBoxXYXY = [...project([x1, y1]), ...project([x2, y2])];
+      const vectors = reference.sourceVectors.map(vector => ({ ...vector, from: project(vector.from), to: project(vector.to) }));
+      const prefix = scope === 'draft' ? '#' : 'C#';
+      const dimension = reference.role === 'none' ? '' : ` ${REFERENCE_ROLE_SHORT_LABELS[reference.role]}`;
+      const cropColor = scope === 'draft' ? '#71ead0' : '#ffac83';
+      return { box, vectors, cropColor, title: `${prefix}${number}${dimension}` };
+    });
+    for (const { box, cropColor } of annotations) {
+      const [left, top, right, bottom] = box;
+      ctx.strokeStyle = '#171820';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(left, top, right - left, bottom - top);
+      ctx.strokeStyle = cropColor;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(left, top, right - left, bottom - top);
+    }
+    for (const { vectors } of annotations) {
+      for (const vector of vectors) drawVector(ctx, vector, 1.25);
+    }
+    for (const { title, box, cropColor, vectors } of annotations) {
+      label(title, box, cropColor);
+      for (const vector of vectors) label(vectorKinds[vector.kind], vectorBadgeAnchor(vector), vectorColors[vector.kind]);
+    }
+    ctx.restore();
+  });
+  return exportPng(canvas);
+}
+

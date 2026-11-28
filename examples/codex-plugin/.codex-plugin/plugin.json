@@ -1,0 +1,22 @@
+{
+  "name": "atelier-board",
+  "version": "0.1.0",
+  "description": "实时构图草案、参考图整理与出图差异评审画板。",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Atelier Board",
+    "shortDescription": "在画板上讨论构图、提示词和出图修改。",
+    "longDescription": "用元素框和矢量箭头规划画面，叠加多张参考图，或导入 ComfyUI 原图和元数据，在多轮差异评审中同步提示词。",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg",
+    "defaultPrompt": [
+      "打开 Atelier Board，帮我规划新画面的构图与光影。",
+      "根据我的描述推送一版构图草案，我会在画板上微调。",
+      "打开差异评审，我会上传刚生成的 ComfyUI 原图。"
+    ]
+  }
+}

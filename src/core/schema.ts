@@ -1,0 +1,436 @@
+/**
+ * Atelier Board 结构层核心 Schema（零 DOM、零框架依赖）
+ * 统一描述「前期构图草案 (Draft)」与「出图差异评审 (Critique)」两种画板状态。
+ */
+
+/** 左上角为原点的绝对像素边界框：[x1, y1, x2, y2] */
+export type BBoxXYXY = [number, number, number, number];
+
+/** MOSS 模型最终稿使用的居中坐标边界框：[y1, x1, y2, x2] */
+export type BBoxYXYX = [number, number, number, number];
+
+/** 画板当前工作阶段 */
+export type BoardMode = 'draft' | 'critique';
+
+/** 前期草案的输出意图：空间讨论、MOSS 精确版式或通用区域布局。 */
+export type DraftOutputIntent = 'spatial-discussion' | 'moss-layout-json' | 'regional-area';
+
+/** 前期草案元素的语义角色 */
+export type DraftElementKind = 'subject' | 'text' | 'region' | 'foreground';
+
+/** 出图差异评审原语类型 */
+export type CritiqueOp = 'fix' | 'move' | 'lock' | 'add';
+
+export type CompositionGuide = 'none' | 'thirds' | 'diagonal' | 'golden';
+
+export type VectorKind = 'light' | 'gaze' | 'direction';
+
+export type VectorDepthHint = 'neutral' | 'toward-camera' | 'away-from-camera';
+
+export const VECTOR_KIND_LABELS: Record<VectorKind, string> = {
+  light: '主光来向',
+  gaze: '视线 / 朝向',
+  direction: '物体指向',
+};
+
+export const VECTOR_DEPTH_LABELS: Record<VectorDepthHint, string> = {
+  neutral: '平面展开',
+  'toward-camera': '冲向镜头（近大远小）',
+  'away-from-camera': '远离镜头（向深处延伸）',
+};
+
+export interface BoardVector {
+  id: string;
+  kind: VectorKind;
+  label: string;
+  comment: string;
+  /** 起点画布绝对坐标 [x, y] */
+  from: [number, number];
+  /** 终点（箭头指向）画布绝对坐标 [x, y] */
+  to: [number, number];
+  /** 纵深透视倾向：平面 / 冲向镜头 / 远离镜头 */
+  depthHint?: VectorDepthHint;
+}
+
+export type ReferenceRole = 'none' | 'background' | 'character' | 'outfit' | 'lighting' | 'style' | 'pose';
+
+export const REFERENCE_ROLE_LABELS: Record<ReferenceRole, string> = {
+  none: '无（自定义）',
+  background: '背景 / 场景',
+  character: '角色 / 主体',
+  outfit: '服装 / 道具',
+  lighting: '打光 / 光影',
+  style: '风格 / 色调',
+  pose: '构图 / 姿势',
+};
+
+export const REFERENCE_ROLE_SHORT_LABELS: Record<ReferenceRole, string> = {
+  none: '无',
+  background: '背景',
+  character: '角色',
+  outfit: '服装',
+  lighting: '打光',
+  style: '风格',
+  pose: '姿势',
+};
+
+export const MAX_REFERENCE_ASSETS = 6;
+
+export interface ReferenceAsset {
+  id: string;
+  code: string;
+  name: string;
+  imageDataUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+}
+
+export interface ReferenceSourceVector {
+  kind: VectorKind;
+  /** 起止点均使用源图绝对像素坐标。 */
+  from: [number, number];
+  to: [number, number];
+  depthHint?: VectorDepthHint;
+}
+
+export interface ReferenceClipBinding {
+  assetId: string;
+  role: ReferenceRole;
+  /** 取用范围使用源图绝对像素坐标。 */
+  cropBbox: BBoxXYXY;
+  opacity: number;
+  visible: boolean;
+  sourceVector?: ReferenceSourceVector;
+  sourceVectors?: ReferenceSourceVector[];
+}
+
+export function referenceSourceVectors(binding: Pick<ReferenceClipBinding, 'sourceVector' | 'sourceVectors'>): ReferenceSourceVector[] {
+  if (binding.sourceVectors?.length) return binding.sourceVectors;
+  return binding.sourceVector ? [binding.sourceVector] : [];
+}
+
+export function nextReferenceCode(existing: ReferenceAsset[]): string {
+  const used = new Set(existing.map(asset => asset.code));
+  const code = [...'ABCDEF'].find(candidate => !used.has(candidate));
+  if (!code) throw new Error('参考素材已满');
+  return code;
+}
+
+/** 评审条目解决状态 */
+export type CritiqueStatus = 'open' | 'resolved';
+
+export const CRITIQUE_STRATEGY_LABELS = {
+  incremental: '增量改稿',
+  'reference-remix': '参考改创',
+  'iterative-restore': '迭代复原',
+} as const;
+
+export type CritiqueStrategy = keyof typeof CRITIQUE_STRATEGY_LABELS;
+
+/** 画布尺寸规格（默认对齐 MOSS 16 倍数接口限制） */
+export interface CanvasSpec {
+  width: number;
+  height: number;
+  gridMultiple: number;
+}
+
+/** 构图草案中的单个元素块 */
+export interface DraftElement {
+  id: string;
+  kind: DraftElementKind;
+  /** 中文简短标签，便于在画板和语义摘要中指代 */
+  label: string;
+  /** 视觉外观描述（对应 MOSS items[].caption 或段落参考） */
+  caption: string;
+  /** 画面中需要实际渲染的文字（仅 text 角色或需要渲染文字时填写，原样保留） */
+  text?: string;
+  /** 左上原点绝对像素坐标 */
+  bbox: BBoxXYXY;
+  /** 层级顺序（越大越靠前） */
+  zIndex: number;
+  /** 是否为 prompt-atelier LOCK 锁定项 */
+  locked: boolean;
+  reference?: ReferenceClipBinding;
+}
+
+/** 画面整体摘要与 art-spec 核心提示 */
+export interface BoardSummary {
+  /** 风格/类型元标签（如 poster, 3:2, vintage） */
+  meta: string[];
+  /** 整张画面的概括描述（对应 MOSS summary.caption） */
+  caption: string;
+  /** 视觉重点：第一眼看什么、哪些必须看清 */
+  visualFocus: string;
+  /** 体验目标：画面给人的感受 */
+  feeling: string;
+}
+
+/** 单条出图差异标注 */
+export interface CritiqueItem {
+  id: string;
+  op: CritiqueOp;
+  /** 简短对象名（如「人物右手」「主标题」「背景窗户」） */
+  label: string;
+  /** 修改意图或保留理由 */
+  comment: string;
+  /** 当前产出图上的实际框位置 */
+  actualBbox: BBoxXYXY;
+  /** 仅当 op === 'move' 时使用：用户期望移动/缩放后的目标位置 */
+  targetBbox?: BBoxXYXY;
+  status: CritiqueStatus;
+  referenceAssetId?: string;
+  reference?: ReferenceClipBinding;
+}
+
+export interface CritiqueSourceLora {
+  name: string;
+  strengthModel?: number;
+  strengthClip?: number;
+}
+
+export interface CritiqueSourceContext {
+  source: 'comfyui-png' | 'manual' | 'atelier-ai';
+  positivePrompt: string;
+  negativePrompt?: string;
+  model?: string;
+  loras?: CritiqueSourceLora[];
+  sampler?: string;
+  scheduler?: string;
+  steps?: number;
+  cfg?: number;
+  guidance?: number;
+  seed?: number;
+  shift?: number;
+  width?: number;
+  height?: number;
+  /** 正向提示词是否为可解析的 MOSS JSON 布局 */
+  hasMossLayout?: boolean;
+}
+
+/** 差异评审会话数据 */
+export interface CritiqueSession {
+  round: number;
+  strategy?: CritiqueStrategy;
+  targetImageName?: string;
+  targetImageDataUrl?: string;
+  imageName?: string;
+  /** 底图 DataURL（内存或存档中使用；导出纯文本语义透镜时自动过滤） */
+  imageDataUrl?: string;
+  imageNaturalWidth?: number;
+  imageNaturalHeight?: number;
+  sourceContext?: CritiqueSourceContext;
+  /** 整图级别的总体反馈 */
+  globalNote: string;
+  items: CritiqueItem[];
+}
+
+export function effectiveCritiqueStrategy(critique: CritiqueSession): CritiqueStrategy {
+  if (critique.strategy === 'iterative-restore') return critique.strategy;
+  if (!critique.sourceContext?.positivePrompt.trim()) return 'reference-remix';
+  return critique.strategy ?? 'incremental';
+}
+
+export function hasRestoreComparison(critique: CritiqueSession): boolean {
+  if (effectiveCritiqueStrategy(critique) !== 'iterative-restore' || !critique.targetImageName || !critique.imageName) return false;
+  if (critique.targetImageDataUrl && critique.imageDataUrl) return critique.targetImageDataUrl !== critique.imageDataUrl;
+  return critique.targetImageName !== critique.imageName;
+}
+
+/** Atelier Board 统一中间表示（Single Source of Truth） */
+export interface AtelierBoardDocument {
+  schemaVersion: '0.1';
+  mode: BoardMode;
+  outputIntent: DraftOutputIntent;
+  canvas: CanvasSpec;
+  summary: BoardSummary;
+  draftElements: DraftElement[];
+  vectors?: BoardVector[];
+  references?: ReferenceAsset[];
+  critique: CritiqueSession;
+}
+
+/** 对齐 prompt-atelier art-spec.md 的 MOSS 16 倍数画幅预设 */
+export interface CanvasPreset {
+  id: string;
+  name: string;
+  ratio: string;
+  width: number;
+  height: number;
+  hint: string;
+}
+
+export const CANVAS_PRESETS: CanvasPreset[] = [
+  { id: 'portrait-2-3', name: '竖幅 2:3', ratio: '2:3', width: 1024, height: 1536, hint: '站立全身/半身/人物特写' },
+  { id: 'landscape-3-2', name: '横幅 3:2', ratio: '3:2', width: 1536, height: 1024, hint: '双人/环境/海报横版' },
+  { id: 'square-1-1', name: '方幅 1:1', ratio: '1:1', width: 1024, height: 1024, hint: '均衡构图/封面' },
+  { id: 'slim-9-16', name: '竖幅 9:16', ratio: '9:16', width: 864, height: 1536, hint: '纵向主体/上下留白海报' },
+  { id: 'wide-21-9', name: '超宽 21:9', ratio: '21:9', width: 1536, height: 656, hint: '电影感宽银幕/环境展开' },
+];
+
+/** 创建空白初始文档 */
+export function createInitialDocument(preset: CanvasPreset = CANVAS_PRESETS[1]): AtelierBoardDocument {
+  return {
+    schemaVersion: '0.1',
+    mode: 'draft',
+    outputIntent: 'spatial-discussion',
+    canvas: {
+      width: preset.width,
+      height: preset.height,
+      gridMultiple: 16,
+    },
+    summary: {
+      meta: [preset.ratio],
+      caption: '',
+      visualFocus: '',
+      feeling: '',
+    },
+    draftElements: [],
+    vectors: [],
+    references: [],
+    critique: {
+      round: 1,
+      globalNote: '',
+      items: [],
+    },
+  };
+}
+
+/** 生成轻量唯一 ID */
+export function createId(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** 草案编号按从后到前的图层顺序，同层级保留原始顺序。 */
+export function draftOrder(doc: AtelierBoardDocument): DraftElement[] {
+  return [...doc.draftElements].sort((a, b) => a.zIndex - b.zIndex);
+}
+
+/** 评审编号仅分配给未解决条目，保留原始顺序。 */
+export function openItems(doc: AtelierBoardDocument): CritiqueItem[] {
+  return doc.critique.items.filter(item => item.status === 'open');
+}
+
+export function resolveOpenItems(items: CritiqueItem[]): CritiqueItem[] {
+  return items.map(item => item.status === 'open' ? { ...item, status: 'resolved' } : item);
+}
+
+/** 按网格步长吸附数值 */
+export function snapValue(value: number, step: number): number {
+  if (step <= 1) return Math.round(value);
+  return Math.round(value / step) * step;
+}
+
+/** 规范化边界框，确保 x1 <= x2 且 y1 <= y2 */
+export function normalizeBBox(bbox: BBoxXYXY): BBoxXYXY {
+  const [x1, y1, x2, y2] = bbox;
+  return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+}
+
+/** 将边界框限制在画布范围内 */
+export function clampBBox(bbox: BBoxXYXY, width: number, height: number): BBoxXYXY {
+  const [x1, y1, x2, y2] = normalizeBBox(bbox);
+  return [
+    Math.max(0, Math.min(width, x1)),
+    Math.max(0, Math.min(height, y1)),
+    Math.max(0, Math.min(width, x2)),
+    Math.max(0, Math.min(height, y2)),
+  ];
+}
+
+export function scaleBBox(bbox: BBoxXYXY, fromCanvas: Pick<CanvasSpec, 'width' | 'height'>, toCanvas: Pick<CanvasSpec, 'width' | 'height'>): BBoxXYXY {
+  const { width, height } = toCanvas;
+  const scaleX = width / fromCanvas.width;
+  const scaleY = height / fromCanvas.height;
+  const [left, top, right, bottom] = clampBBox([
+    bbox[0] * scaleX, bbox[1] * scaleY, bbox[2] * scaleX, bbox[3] * scaleY,
+  ], width, height);
+  const x = Math.min(left, width - 1);
+  const y = Math.min(top, height - 1);
+  return [x, y, Math.max(x + 1, right), Math.max(y + 1, bottom)];
+}
+
+/** 将两维坐标限制在画布范围内。 */
+export function clampPoint(point: BoardVector['from'], width: number, height: number): BoardVector['from'] {
+  return [Math.max(0, Math.min(width, point[0])), Math.max(0, Math.min(height, point[1]))];
+}
+
+export function scalePoint(
+  point: BoardVector['from'],
+  fromCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+  toCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+): BoardVector['from'] {
+  const { width, height } = toCanvas;
+  return clampPoint([point[0] * (width / fromCanvas.width), point[1] * (height / fromCanvas.height)], width, height);
+}
+
+export function scaleVector(
+  vector: BoardVector,
+  fromCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+  toCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+): BoardVector {
+  return {
+    ...vector,
+    from: scalePoint(vector.from, fromCanvas, toCanvas),
+    to: scalePoint(vector.to, fromCanvas, toCanvas),
+  };
+}
+
+/** 计算边界框的面积占比（0~1） */
+export function getAreaRatio(bbox: BBoxXYXY, width: number, height: number): number {
+  const [x1, y1, x2, y2] = normalizeBBox(bbox);
+  const total = width * height;
+  if (total <= 0) return 0;
+  return Math.max(0, (x2 - x1) * (y2 - y1)) / total;
+}
+
+function describePointPosition(point: BoardVector['from'], width: number, height: number): string {
+  const x = point[0] / Math.max(1, width);
+  const y = point[1] / Math.max(1, height);
+  const horizontal = x < 0.36 ? '左' : x > 0.64 ? '右' : '';
+  const vertical = y < 0.36 ? '上' : y > 0.64 ? '下' : '';
+  if (!horizontal && !vertical) return '中央';
+  if (!horizontal) return `偏${vertical}居中`;
+  return `偏${horizontal}${vertical || '中部'}`;
+}
+
+/** 将绝对坐标框转为直观的中文方位描述，供纯画面讨论语义透镜使用 */
+export function describeSpatialPosition(bbox: BBoxXYXY, width: number, height: number): string {
+  const [x1, y1, x2, y2] = normalizeBBox(bbox);
+  const pos = describePointPosition([(x1 + x2) / 2, (y1 + y2) / 2], width, height);
+
+  const areaPct = Math.round(getAreaRatio(bbox, width, height) * 100);
+  const wPct = Math.round(((x2 - x1) / Math.max(1, width)) * 100);
+  const hPct = Math.round(((y2 - y1) / Math.max(1, height)) * 100);
+
+  return `画面${pos}（宽约 ${wPct}% × 高约 ${hPct}%，面积占 ${areaPct}%）`;
+}
+
+const VECTOR_DIRECTIONS = ['向右', '斜向右下', '向下', '斜向左下', '向左', '斜向左上', '向上', '斜向右上'];
+
+/** 描述箭头两端在画面中的位置、平面方向、跨度与纵深。 */
+export function describeVectorDirection(
+  vector: Pick<BoardVector, 'from' | 'to' | 'depthHint'>, width: number, height: number,
+): string {
+  const { from, to, depthHint } = vector;
+  const start = describePointPosition(from, width, height);
+  const end = describePointPosition(to, width, height);
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const length = Math.hypot(dx, dy);
+  const octant = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+  const direction = length ? VECTOR_DIRECTIONS[(octant + 8) % 8] : '起止点重合';
+  const span = Math.round(length / Math.max(1, Math.hypot(width, height)) * 100);
+  const depth = depthHint && depthHint !== 'neutral' ? `，纵深倾向：${VECTOR_DEPTH_LABELS[depthHint]}` : '';
+  return `从画面${start}指向${end}（${direction}，跨度约 ${span}%）${depth}`;
+}
+
+export const MAX_CANVAS_EDGE = 8192;
+export const MAX_CANVAS_PIXELS = 64 * 1024 * 1024;
+
+export function isValidCanvasSize(width: number, height: number): boolean {
+  return Number.isSafeInteger(width) && Number.isSafeInteger(height)
+    && width > 0 && height > 0 && width <= MAX_CANVAS_EDGE && height <= MAX_CANVAS_EDGE
+    && width * height <= MAX_CANVAS_PIXELS;
+}
+
+export const CANVAS_SIZE_ERROR = '画幅宽高必须为正整数，边长不得超过 8192 像素，总像素不得超过 64 Mi 像素';

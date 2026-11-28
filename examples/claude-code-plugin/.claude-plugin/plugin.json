@@ -1,0 +1,9 @@
+{
+  "name": "atelier-board",
+  "displayName": "Atelier Board",
+  "version": "0.1.0",
+  "description": "实时构图草案、参考图整理与出图差异评审画板。",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}
