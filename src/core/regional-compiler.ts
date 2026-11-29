@@ -1,5 +1,5 @@
 import type { ValidationIssue } from './moss-compiler';
-import { draftOrder, type AtelierBoardDocument, type BBoxXYXY, type DraftElementKind } from './schema';
+import { draftOrder, resolveBoardLocale, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type DraftElementKind } from './schema';
 
 const LATENT_ALIGNMENT = 8;
 
@@ -33,17 +33,20 @@ type RegionalCompileResult =
   | { valid: true; issues: ValidationIssue[]; payload: RegionalLayoutPayload; formattedJson: string }
   | { valid: false; issues: ValidationIssue[]; payload: null; formattedJson: '' };
 
-export function validateForRegionalLayout(doc: AtelierBoardDocument): ValidationIssue[] {
+export function validateForRegionalLayout(doc: AtelierBoardDocument, locale?: BoardLocale): ValidationIssue[] {
+  const english = resolveBoardLocale(locale ?? doc.locale) === 'en';
   const issues: ValidationIssue[] = [];
   const { width, height } = doc.canvas;
-  const dimensions = [['宽度', width], ['高度', height]] as const;
+  const dimensions = [[english ? 'width' : '宽度', width], [english ? 'height' : '高度', height]] as const;
   for (const [axis, size] of dimensions) {
     if (!Number.isSafeInteger(size) || size <= 0) {
-      issues.push({ level: 'error', message: `画布${axis}（${size}）必须为正整数。` });
+      issues.push({ level: 'error', message: english ? `Canvas ${axis} (${size}) must be a positive integer.`
+        : `画布${axis}（${size}）必须为正整数。` });
     } else if (size % LATENT_ALIGNMENT !== 0) {
       issues.push({
         level: 'warning',
-        message: `ComfyUI latent 区域通常按 8 像素对齐，当前画布${axis}（${size}）会剩余边缘像素。`,
+        message: english ? `ComfyUI latent areas align to 8 pixels. Canvas ${axis} (${size}) leaves unused edge pixels.`
+          : `ComfyUI latent 区域通常按 8 像素对齐，当前画布${axis}（${size}）会剩余边缘像素。`,
       });
     }
   }
@@ -54,16 +57,20 @@ export function validateForRegionalLayout(doc: AtelierBoardDocument): Validation
     const elementId = element.id;
     const label = element.label.trim() || elementId;
     if (!element.bbox.every(Number.isFinite) || x2 <= x1 || y2 <= y1) {
-      issues.push({ level: 'error', elementId, message: `区域「${label}」为退化框，须使用有限坐标且宽高大于 0。` });
+      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" needs finite coordinates and a positive width and height.`
+        : `区域「${label}」为退化框，须使用有限坐标且宽高大于 0。` });
     }
     if (Math.min(x1, x2) < 0 || Math.min(y1, y2) < 0 || Math.max(x1, x2) > width || Math.max(y1, y2) > height) {
-      issues.push({ level: 'error', elementId, message: `区域「${label}」超出画布边界 [0..${width}, 0..${height}]。` });
+      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" extends outside the canvas [0..${width}, 0..${height}].`
+        : `区域「${label}」超出画布边界 [0..${width}, 0..${height}]。` });
     }
     if (Math.min(width, height) > 0 && Math.min(width, height) < LATENT_ALIGNMENT) {
-      issues.push({ level: 'error', elementId, message: `区域「${label}」需要至少 8 × 8 像素的画布以生成对齐坐标。` });
+      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" requires a canvas of at least 8 × 8 pixels for alignment.`
+        : `区域「${label}」需要至少 8 × 8 像素的画布以生成对齐坐标。` });
     }
     if (!element.caption.trim() && !element.text?.trim()) {
-      issues.push({ level: 'warning', elementId, message: `区域「${label}」缺少外观描述与画面文字。` });
+      issues.push({ level: 'warning', elementId, message: english ? `Region "${label}" has neither a visual description nor text to render.`
+        : `区域「${label}」缺少外观描述与画面文字。` });
     }
   }
   return issues;
@@ -81,8 +88,8 @@ function roundRatio(value: number) {
   return Math.round(value * 10_000) / 10_000;
 }
 
-export function compileRegionalLayout(doc: AtelierBoardDocument): RegionalCompileResult {
-  const issues = validateForRegionalLayout(doc);
+export function compileRegionalLayout(doc: AtelierBoardDocument, locale?: BoardLocale): RegionalCompileResult {
+  const issues = validateForRegionalLayout(doc, locale);
   if (issues.some(issue => issue.level === 'error')) return { valid: false, issues, payload: null, formattedJson: '' };
 
   const { width, height } = doc.canvas;

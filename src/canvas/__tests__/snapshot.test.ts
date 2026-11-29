@@ -245,3 +245,33 @@ it('用 GRID 尺寸的平铺小画布绘制网格，并支持无图案接口的�
   await renderAnnotatedSnapshot(doc);
   expect(ctx.stroke).toHaveBeenCalledTimes(1);
 });
+
+it('renders English vector badges and reference collage labels', async () => {
+  const doc = critiqueReferenceFixture();
+  doc.locale = 'en';
+  doc.vectors = (['light', 'gaze', 'direction'] as const).map((kind, index) => ({
+    id: kind, kind, label: '', comment: '', from: [10, 20 + index * 30], to: [100, 40 + index * 30],
+  }));
+  doc.critique.items[0].reference!.role = 'character';
+  const { ctx } = stubReferenceCanvas();
+  await renderAnnotatedSnapshot(doc, { showGrid: false });
+  expect(ctx.fillText.mock.calls.map(([label]) => label).slice(-6)).toEqual(['V1', 'Key Light', 'V2', 'Gaze', 'V3', 'Direction']);
+  ctx.fillText.mockClear();
+  await renderReferenceSheet(doc);
+  const labels = ctx.fillText.mock.calls.map(([label]) => label);
+  expect(labels).toEqual(expect.arrayContaining(['#2 Character', 'Critique #1 Character', 'Key Light']));
+  expect(labels.join(' ')).not.toMatch(/\p{Script=Han}/u);
+});
+
+it('lets the export locale override the document when decoding fails', async () => {
+  const doc = critiqueReferenceFixture();
+  const { ctx } = stubReferenceCanvas();
+  vi.stubGlobal('Image', class {
+    async decode() { throw new Error('cannot decode'); }
+  });
+  await renderAnnotatedSnapshot(doc, { locale: 'en', showGrid: false });
+  expect(ctx.fillText).toHaveBeenCalledWith('Base image decode failed', 160, 120, 320);
+  ctx.fillText.mockClear();
+  await renderReferenceSheet(doc, { locale: 'en' });
+  expect(ctx.fillText).toHaveBeenCalledWith('Source decode failed', 12, 188);
+});

@@ -1,7 +1,7 @@
 {
   "name": "dsh-atelier-board",
-  "version": "0.1.0",
-  "description": "Atelier Board · DeepSeek Harness 原生侧栏画板插件：构图草案、多图叠加参考、ComfyUI 元数据复活与多轮差异评审。",
+  "version": "0.1.1",
+  "description": "Atelier Board · Native sidebar composition & critique board plugin for DeepSeek Harness (bilingual EN/ZH, multi-reference collage, ComfyUI PNG metadata recovery).",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

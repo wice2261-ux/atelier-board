@@ -1,7 +1,8 @@
 import { useRef } from 'react';
 import { ArrowDown, ArrowUp, Check, Eye, EyeOff, LockKeyhole, LockKeyholeOpen, MousePointer2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { colors, critiqueOps, draftKinds, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
-import { MAX_REFERENCE_ASSETS, REFERENCE_ROLE_SHORT_LABELS, draftOrder, openItems, type AtelierBoardDocument,
+import { useLocale } from '../i18n/react';
+import { MAX_REFERENCE_ASSETS, referenceRoleShortLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, draftOrder, openItems, type AtelierBoardDocument,
   type ReferenceAsset, type ReferenceRole, type VectorKind } from '../core/schema';
 import type { UpdateDocument } from './Inspector';
 
@@ -15,9 +16,10 @@ type ReferenceActions = {
 function ReferenceStrip({ references, loadingReferences, addReferences, openReference, removeReference }: ReferenceActions & {
   references: ReferenceAsset[];
 }) {
+  const { t } = useLocale();
   const fileInput = useRef<HTMLInputElement>(null);
   const full = references.length >= MAX_REFERENCE_ASSETS;
-  const addLabel = full ? '已达到 6 张参考图上限' : loadingReferences ? '正在载入参考图' : '添加参考图';
+  const addLabel = full ? t('referenceLimitReached') : loadingReferences ? t('loadingReferences') : t('addReference');
   return <section className="panel-section reference-strip" aria-busy={loadingReferences}
     onDragOver={event => {
       if (!event.dataTransfer.types.includes('Files')) return;
@@ -29,8 +31,8 @@ function ReferenceStrip({ references, loadingReferences, addReferences, openRefe
       const files = Array.from(event.dataTransfer.files);
       if (!loadingReferences && files.length) addReferences(files);
     }}>
-    <h2>参考素材 ({references.length}/{MAX_REFERENCE_ASSETS})
-      <span title={full || loadingReferences ? addLabel : '点击选择或拖放图片'}>
+    <h2>{t('referencesHeader', references.length, MAX_REFERENCE_ASSETS)}
+      <span title={full || loadingReferences ? addLabel : t('dropReference')}>
         <button type="button" className="icon-btn" aria-label={addLabel} disabled={full || loadingReferences}
           onClick={() => fileInput.current?.click()}><Plus size={17} /></button>
       </span>
@@ -42,27 +44,29 @@ function ReferenceStrip({ references, loadingReferences, addReferences, openRefe
     {references.length > 0 && <div className="reference-thumbnails">
       {references.map(asset => <div className="reference-thumb" key={asset.id}>
         <button type="button" className="reference-thumb-image" title={`Ref ${asset.code} · ${asset.name}`}
-          aria-label={`截取 Ref ${asset.code} · ${asset.name}`} onClick={() => openReference(asset.id)}>
+          aria-label={t('cropReference', asset.code, asset.name)} onClick={() => openReference(asset.id)}>
           <img src={asset.imageDataUrl} alt="" />
           <span>{asset.code}</span>
         </button>
-        <button type="button" className="reference-thumb-remove" title="删除素材及其贴片"
-          aria-label={`删除参考图 Ref ${asset.code}`} onClick={() => removeReference(asset.id)}><X size={12} /></button>
+        <button type="button" className="reference-thumb-remove" title={t('removeAsset')}
+          aria-label={t('removeReference', asset.code)} onClick={() => removeReference(asset.id)}><X size={12} /></button>
       </div>)}
     </div>}
-    {loadingReferences && <p className="muted" role="status">正在载入参考图…</p>}
-    {!loadingReferences && full && <p className="muted">已达到参考图上限</p>}
+    {loadingReferences && <p className="muted" role="status">{t('loadingReferencesStatus')}</p>}
+    {!loadingReferences && full && <p className="muted">{t('referencesFull')}</p>}
   </section>;
 }
 
 function ReferenceBadge({ code, role = 'none' }: { code: string; role?: ReferenceRole }) {
+  const { locale } = useLocale();
   return <span className="reference-badge">
-    Ref {code}{role === 'none' ? '' : ` · ${REFERENCE_ROLE_SHORT_LABELS[role]}`}
+    Ref {code}{role === 'none' ? '' : ` · ${referenceRoleShortLabel(role, locale)}`}
   </span>;
 }
 
 function ReferenceVisibility({ visible, toggle }: { visible: boolean; toggle: () => void }) {
-  const label = visible ? '隐藏参考贴片' : '显示参考贴片';
+  const { t } = useLocale();
+  const label = visible ? t('hideOverlay') : t('showOverlay');
   return <button type="button" className="icon-btn" title={label} aria-label={label} aria-pressed={visible} onClick={toggle}>
     {visible ? <Eye size={15} /> : <EyeOff size={15} />}
   </button>;
@@ -86,6 +90,7 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
   image: (file: File) => void;
   update: UpdateDocument;
 }) {
+  const { locale, t } = useLocale();
   const draft = doc.mode === 'draft';
   const layers = draftOrder(doc);
   const vectors = doc.vectors ?? [];
@@ -111,86 +116,86 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
     });
   }
 
-  return <aside className="sidebar" aria-label={draft ? '工具和图层' : '工具和评审列表'}>
+  return <aside className="sidebar" aria-label={draft ? t('toolsLayers') : t('toolsCritique')}>
     <section className="panel-section">
-      <h2>工具</h2>
+      <h2>{t('tools')}</h2>
       <div className="tools-list">
-        <button aria-pressed={tool === 'select'} onClick={() => setTool('select')}><MousePointer2 size={15} />选择 <kbd>V</kbd></button>
-        {Object.entries(draft ? draftKinds : critiqueOps).map(([key, label], index) => {
+        <button aria-pressed={tool === 'select'} onClick={() => setTool('select')}><MousePointer2 size={15} />{t('select')} <kbd>V</kbd></button>
+        {Object.keys(draft ? draftKinds : critiqueOps).map((key, index) => {
           const kind = key as keyof typeof colors;
           return <button key={kind} aria-pressed={tool === kind} onClick={() => setTool(kind)}>
-            <span className="tool-dot" style={{ color: colors[kind] }} />{draft ? label : `${key.toUpperCase()} · ${label}`} <kbd>{index + 1}</kbd>
+            <span className="tool-dot" style={{ color: colors[kind] }} />{draft ? draftKindLabel(key as keyof typeof draftKinds, locale) : `${key.toUpperCase()} · ${critiqueOpLabel(key as keyof typeof critiqueOps, locale)}`} <kbd>{index + 1}</kbd>
           </button>;
         })}
       </div>
     </section>
     <section className="panel-section">
-      <h2>矢量箭头</h2>
+      <h2>{t('vectors')}</h2>
       <div className="tools-list vector-tools">
-        {Object.entries(vectorKinds).map(([key, label], index) => {
+        {Object.keys(vectorKinds).map((key, index) => {
           const kind = key as VectorKind;
           return <button key={kind} aria-pressed={tool === kind} onClick={() => setTool(kind)}>
-            <span style={{ color: vectorColors[kind] }}>{label}</span><kbd>{index + 5}</kbd>
+            <span style={{ color: vectorColors[kind] }}>{vectorKindLabel(kind, locale)}</span><kbd>{index + 5}</kbd>
           </button>;
         })}
       </div>
     </section>
     {!draft && <section className="panel-section inspector-fields">
-      <h2>评审底图</h2>
+      <h2>{t('critiqueBase')}</h2>
       <div className="round-controls">
-        <span>第 {doc.critique.round} 轮</span>
-        <button type="button" aria-label="减少轮次" disabled={doc.critique.round <= 1} onClick={() => changeRound(-1)}>−</button>
-        <button type="button" aria-label="增加轮次" onClick={() => changeRound(1)}>+</button>
+        <span>{t('round', doc.critique.round)}</span>
+        <button type="button" aria-label={t('decreaseRound')} disabled={doc.critique.round <= 1} onClick={() => changeRound(-1)}>−</button>
+        <button type="button" aria-label={t('increaseRound')} onClick={() => changeRound(1)}>+</button>
       </div>
       <label className="upload"><Upload size={16} />
-        <span>{doc.critique.imageName || '上传底图'}</span>
-        <small>拖入 ComfyUI 原 PNG 提取提示词，或 Ctrl+V 粘贴底图</small>
+        <span>{doc.critique.imageName || t('uploadBase')}</span>
+        <small>{t('uploadBaseHelp')}</small>
         <input type="file" className="sr-only" accept="image/*" onChange={event => {
           const file = event.currentTarget.files?.[0];
           if (file) image(file);
           event.currentTarget.value = '';
         }} />
       </label>
-      <label className="check"><input type="checkbox" checked={ghost} onChange={event => setGhost(event.target.checked)} /> 幽灵蓝图</label>
-      <label className="field"><span>透明度 {Math.round(opacity * 100)}%</span>
+      <label className="check"><input type="checkbox" checked={ghost} onChange={event => setGhost(event.target.checked)} /> {t('ghostBlueprint')}</label>
+      <label className="field"><span>{t('opacity')} {Math.round(opacity * 100)}%</span>
         <input type="range" min={0} max={100} value={opacity * 100} disabled={!ghost} onChange={event => setOpacity(event.target.valueAsNumber / 100)} />
       </label>
     </section>}
     {draft && doc.critique.imageDataUrl && <section className="panel-section inspector-fields">
-      <label className="check"><input type="checkbox" checked={underlay} onChange={event => setUnderlay(event.target.checked)} /> 参考底图</label>
-      <label className="field"><span>透明度 {Math.round(underlayOpacity * 100)}%</span>
+      <label className="check"><input type="checkbox" checked={underlay} onChange={event => setUnderlay(event.target.checked)} /> {t('underlay')}</label>
+      <label className="field"><span>{t('opacity')} {Math.round(underlayOpacity * 100)}%</span>
         <input type="range" min={0} max={100} value={underlayOpacity * 100} disabled={!underlay}
           onChange={event => setUnderlayOpacity(event.target.valueAsNumber / 100)} />
       </label>
     </section>}
     <ReferenceStrip references={references} {...referenceActions} />
     <section className="panel-section">
-      <h2>{draft ? '图层' : '差异条目'} <span className="muted">{draft ? layers.length : `${numbers.size} 未解决`}</span></h2>
+      <h2>{draft ? t('layers') : t('diffItems')} <span className="muted">{draft ? layers.length : t('openCount', numbers.size)}</span></h2>
       <div className="layers-list">{draft ? layers.map((layer, index) => {
         const reference = layer.reference;
         const code = reference && referenceCodes.get(reference.assetId);
         return <div className="layer-row" data-selected={selected === layer.id} data-reference={!!reference} key={layer.id}>
-          <button className="row-title" onClick={() => select(layer.id)} title={layer.label || draftKinds[layer.kind]}>
-            <span className="truncate"><span style={{ color: colors[layer.kind] }}>#{index + 1}</span> {layer.label || draftKinds[layer.kind]}</span>
+          <button className="row-title" onClick={() => select(layer.id)} title={layer.label || draftKindLabel(layer.kind, locale)}>
+            <span className="truncate"><span style={{ color: colors[layer.kind] }}>#{index + 1}</span> {layer.label || draftKindLabel(layer.kind, locale)}</span>
             {reference && code && <ReferenceBadge code={code} role={reference.role} />}
           </button>
           {reference && <ReferenceVisibility visible={reference.visible}
             toggle={() => update(current => ({ ...current, draftElements: current.draftElements.map(entry => entry.id === layer.id && entry.reference
               ? { ...entry, reference: { ...entry.reference, visible: !entry.reference.visible } } : entry) }))} />}
-          <button className="icon-btn" title="上移层级" aria-label="上移层级" disabled={index === layers.length - 1} onClick={() => reorder(layer.id, 1)}><ArrowUp size={13} /></button>
-          <button className="icon-btn" title="下移层级" aria-label="下移层级" disabled={index === 0} onClick={() => reorder(layer.id, -1)}><ArrowDown size={13} /></button>
-          <button className="icon-btn" title={layer.locked ? '解锁' : '锁定'} aria-label={layer.locked ? '解锁' : '锁定'} onClick={() =>
+          <button className="icon-btn" title={t('raiseLayer')} aria-label={t('raiseLayer')} disabled={index === layers.length - 1} onClick={() => reorder(layer.id, 1)}><ArrowUp size={13} /></button>
+          <button className="icon-btn" title={t('lowerLayer')} aria-label={t('lowerLayer')} disabled={index === 0} onClick={() => reorder(layer.id, -1)}><ArrowDown size={13} /></button>
+          <button className="icon-btn" title={layer.locked ? t('unlock') : t('lock')} aria-label={layer.locked ? t('unlock') : t('lock')} onClick={() =>
             update(current => ({ ...current, draftElements: current.draftElements.map(entry => entry.id === layer.id ? { ...entry, locked: !entry.locked } : entry) }))}>
             {layer.locked ? <LockKeyhole size={13} /> : <LockKeyholeOpen size={13} />}
           </button>
-          <button className="icon-btn" title="删除图层" aria-label="删除图层" onClick={() => update(current => ({ ...current, draftElements: current.draftElements.filter(entry => entry.id !== layer.id) }))}><Trash2 size={13} /></button>
+          <button className="icon-btn" title={t('deleteLayer')} aria-label={t('deleteLayer')} onClick={() => update(current => ({ ...current, draftElements: current.draftElements.filter(entry => entry.id !== layer.id) }))}><Trash2 size={13} /></button>
         </div>;
       }) : doc.critique.items.map(item => {
         const reference = item.reference;
         const assetId = reference?.assetId ?? item.referenceAssetId;
         const code = assetId === undefined ? undefined : referenceCodes.get(assetId);
         return <div className="layer-row" data-selected={selected === item.id} data-reference={!!code} key={item.id}>
-          <button className="row-title" onClick={() => select(item.id)} title={item.label || critiqueOps[item.op]}>
+          <button className="row-title" onClick={() => select(item.id)} title={item.label || critiqueOpLabel(item.op, locale)}>
             <span className="truncate"><span style={{ color: colors[item.op] }}>
               {numbers.has(item.id) ? `#${numbers.get(item.id)}` : '✓'} {item.op.toUpperCase()}
             </span> {item.label}</span>
@@ -200,25 +205,25 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
             ...current, critique: { ...current.critique, items: current.critique.items.map(entry => entry.id === item.id && entry.reference
               ? { ...entry, reference: { ...entry.reference, visible: !entry.reference.visible } } : entry) },
           }))} />}
-          <button className="icon-btn" title={item.status === 'open' ? '标为已解决' : '重新打开'} aria-label={item.status === 'open' ? '标为已解决' : '重新打开'}
+          <button className="icon-btn" title={item.status === 'open' ? t('resolveItem') : t('reopenItem')} aria-label={item.status === 'open' ? t('resolveItem') : t('reopenItem')}
             onClick={() => update(current => ({ ...current, critique: { ...current.critique, items: current.critique.items.map(entry => entry.id === item.id
               ? { ...entry, status: entry.status === 'open' ? 'resolved' : 'open' } : entry) } }))}><Check size={14} /></button>
-          <button className="icon-btn" title="删除评审项" aria-label="删除评审项" onClick={() =>
+          <button className="icon-btn" title={t('deleteItem')} aria-label={t('deleteItem')} onClick={() =>
             update(current => ({ ...current, critique: { ...current.critique, items: current.critique.items.filter(entry => entry.id !== item.id) } }))}><Trash2 size={13} /></button>
         </div>;
       })}</div>
-      {(draft ? layers.length === 0 : doc.critique.items.length === 0) && <p className="muted">选择工具后，在画布上拖动绘制。</p>}
+      {(draft ? layers.length === 0 : doc.critique.items.length === 0) && <p className="muted">{t('drawHint')}</p>}
     </section>
     {vectors.length > 0 && <section className="panel-section">
-      <h2>矢量箭头列表 <span className="muted">{vectors.length}</span></h2>
+      <h2>{t('vectorList')} <span className="muted">{vectors.length}</span></h2>
       <div className="layers-list">{vectors.map((vector, index) => {
-        const title = vector.label || vectorKinds[vector.kind];
+        const title = vector.label || vectorKindLabel(vector.kind, locale);
         const number = `V${index + 1}`;
         return <div className="layer-row" data-selected={selected === vector.id} key={vector.id}>
           <button className="row-title" title={title} onClick={() => select(vector.id)}>
             <span style={{ color: vectorColors[vector.kind] }}>{number}</span> {title}
           </button>
-          <button className="icon-btn" title="删除矢量箭头" aria-label={`删除矢量箭头 ${number}`} onClick={() =>
+          <button className="icon-btn" title={t('deleteVector')} aria-label={t('deleteVectorNumber', number)} onClick={() =>
             update(current => ({ ...current, vectors: current.vectors?.filter(entry => entry.id !== vector.id) }))}><Trash2 size={13} /></button>
         </div>;
       })}</div>

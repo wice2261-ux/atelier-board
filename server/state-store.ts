@@ -10,7 +10,7 @@ import { parseSourceMossDraft } from '../src/core/comfy-metadata';
 import { compileMossLayout, parseMossJsonToDraft } from '../src/core/moss-compiler';
 import { referenceSheetInputs } from '../src/core/reference-sheet';
 import { compileRegionalLayout } from '../src/core/regional-compiler';
-import { CANVAS_SIZE_ERROR, isValidCanvasSize, MAX_CANVAS_EDGE, createId, createInitialDocument, resolveOpenItems, type AtelierBoardDocument, type BoardVector, type CritiqueSourceContext, type DraftElement } from '../src/core/schema';
+import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, MAX_CANVAS_EDGE, createId, createInitialDocument, resolveBoardLocale, resolveOpenItems, type AtelierBoardDocument, type BoardLocale, type BoardVector, type CritiqueSourceContext, type DraftElement } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 
 export interface BoardState {
@@ -42,8 +42,8 @@ export const syncInput = z.object({
 });
 
 export const draftInput = z.object({
-  keepMode: z.boolean().optional().describe('设为 true 时保持当前模式（例如留在 Critique 模式下以幽灵蓝图叠在底图上展示），默认 false 切换到 Draft 视图。'),
-  mossJson: z.string().optional().describe('mossJson 与 elements 建议二选一；若同时传入，以 elements 覆盖元素列表。'),
+  keepMode: z.boolean().optional().describe('Keep the current mode when true, for example to show a Ghost Blueprint over the critique image. Defaults to false (switch to Draft Layout).'),
+  mossJson: z.string().optional().describe('Supply either mossJson or elements. If both are supplied, elements overrides the imported element list.'),
   outputIntent: z.enum(['spatial-discussion', 'moss-layout-json', 'regional-area']).optional(),
   canvas: z.object({ width: z.number().int().positive().max(MAX_CANVAS_EDGE, CANVAS_SIZE_ERROR), height: z.number().int().positive().max(MAX_CANVAS_EDGE, CANVAS_SIZE_ERROR) })
     .refine(({ width, height }) => isValidCanvasSize(width, height), CANVAS_SIZE_ERROR).optional(),
@@ -54,22 +54,22 @@ export const draftInput = z.object({
   elements: z.array(z.object({
     kind: z.enum(['subject', 'text', 'region', 'foreground']).optional(),
     label: z.string(), caption: z.string().optional(), text: z.string().optional(),
-    bbox: z.array(z.number()).length(4).describe('左上角原点绝对像素坐标 [x1, y1, x2, y2]，要求 x1 < x2 且 y1 < y2；切勿传入 MOSS 居中 yxyx 坐标。'),
+    bbox: z.array(z.number()).length(4).describe('Bounding box [x1, y1, x2, y2] in absolute pixels with a top-left origin. Requires x1 < x2 and y1 < y2. Use absolute coordinates here instead of centered MOSS yxyx coordinates.'),
     locked: z.boolean().optional(),
-  })).optional().describe('mossJson 与 elements 建议二选一；若同时传入，以 elements 覆盖元素列表。'),
+  })).optional().describe('Supply either mossJson or elements. If both are supplied, elements overrides the imported element list.'),
   vectors: z.array(z.object({
     kind: z.enum(['light', 'gaze', 'direction']).optional(),
     label: z.string(),
     comment: z.string().optional(),
-    from: z.array(z.number()).length(2).describe('箭头起点左上原点绝对像素坐标 [x, y]'),
-    to: z.array(z.number()).length(2).describe('箭头终点左上原点绝对像素坐标 [x, y]'),
+    from: z.array(z.number()).length(2).describe('Arrow start [x, y] in absolute pixels with a top-left origin.'),
+    to: z.array(z.number()).length(2).describe('Arrow end [x, y] in absolute pixels with a top-left origin.'),
     depthHint: z.enum(['neutral', 'toward-camera', 'away-from-camera']).optional(),
-  })).optional().describe('可选构图矢量箭头（主光来向 / 视线朝向 / 物体指向），均使用左上原点像素坐标 [x, y]'),
+  })).optional().describe('Optional composition arrows for key light, gaze, or direction. Both endpoints are [x, y] in pixels with a top-left origin.'),
 });
 
 export const agentPromptInput = z.object({
-  positivePrompt: z.string().trim().min(1).describe('必填。最新完整英文正向提示词，支持 MOSS JSON。'),
-  negativePrompt: z.string().optional().describe('完整反向提示词。省略时沿用原有反向提示词；传空字符串 "" 可清空。'),
+  positivePrompt: z.string().trim().min(1).describe('Full updated positive prompt in English. Accepts MOSS JSON.'),
+  negativePrompt: z.string().optional().describe('Full negative prompt. Omit to keep the existing prompt, or pass an empty string to clear it.'),
   model: z.string().optional(),
   loras: z.array(z.object({
     name: z.string(),
@@ -83,16 +83,16 @@ export const agentPromptInput = z.object({
   guidance: z.number().optional(),
   seed: z.number().int().nonnegative().optional(),
   shift: z.number().optional(),
-  advanceRound: z.boolean().optional().describe('设为 true 手动推进轮次。注意：画板在用户载入新产出图时已自动 +1，常规改稿请保持 false 避免跳号。'),
-  markItemsResolved: z.boolean().optional().describe('设为 true 将当前未解决的差异框软归档为已解决，左侧列表仍可随时恢复。'),
-  note: z.string().optional().describe('随回写保存的简短改稿备注。'),
-  syncGhostBlueprint: z.boolean().optional().describe('默认 true：当 positivePrompt 是合法 MOSS JSON 时同步更新幽灵蓝图与摘要；传 false 可跳过。'),
-  clearSourceParams: z.boolean().optional().describe('换模型或换工作流迁移重写时设为 true，清除旧图残留的模型/LoRA/采样与尺寸参数。'),
+  advanceRound: z.boolean().optional().describe('Advance the critique round manually. Loading a new output image already advances the round, so leave this false for routine revisions.'),
+  markItemsResolved: z.boolean().optional().describe('Mark open critique items as resolved. Users can reopen them in the sidebar.'),
+  note: z.string().optional().describe('Short revision note to save with the prompt.'),
+  syncGhostBlueprint: z.boolean().optional().describe('Defaults to true. Update the Ghost Blueprint and summary when positivePrompt contains valid MOSS JSON. Set false to skip.'),
+  clearSourceParams: z.boolean().optional().describe('Clear source model, LoRA, sampling, and size settings when changing models or workflows.'),
 });
 
 export class RevisionConflict extends Error {
-  constructor(readonly revision: number) {
-    super(`画板已更新到版本 ${revision}，请拉取最新状态后重试`);
+  constructor(readonly revision: number, locale: BoardLocale = 'zh') {
+    super(locale === 'en' ? `The board is now at revision ${revision}. Fetch the latest state and retry.` : `画板已更新到版本 ${revision}，请拉取最新状态后重试`);
   }
 }
 
@@ -149,12 +149,12 @@ export function validatePngBuffer(buffer: Buffer): boolean {
   return false;
 }
 
-function decodePng(value: string, label = '标注图'): Buffer {
+function decodePng(value: string, label = '标注图', locale: BoardLocale = 'zh'): Buffer {
   const encoded = value.replace(/^data:image\/png;base64,/, '').replace(/[ \t\r\n\f]/g, '');
   const png = Buffer.from(encoded, 'base64');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 === 1
     || (encoded.endsWith('=') && encoded.length % 4 !== 0) || !validatePngBuffer(png)) {
-    throw new Error(label + '必须为完整的 PNG，且宽高不超过 16384 像素');
+    throw new Error(locale === 'en' ? `${label} must be a complete PNG with each side at most 16384 pixels` : label + '必须为完整的 PNG，且宽高不超过 16384 像素');
   }
   return png;
 }
@@ -325,17 +325,20 @@ export class StateStore {
 
   sync(input: z.infer<typeof syncInput>, source: string): BoardState {
     const previous = this.state;
+    const fallbackLocale = previous.document.locale;
+    const locale = resolveBoardLocale(input.document.locale ?? fallbackLocale);
     if (input.baseRevision !== undefined && input.baseRevision !== previous.revision) {
-      throw new RevisionConflict(previous.revision);
+      throw new RevisionConflict(previous.revision, locale);
     }
-    let document = input.document;
+    let document = input.document.locale === undefined && fallbackLocale !== undefined
+      ? { ...input.document, locale: fallbackLocale } : input.document;
     const critique = document.critique;
     if (critique && typeof critique === 'object' && !Array.isArray(critique)) {
       const restored = { ...critique } as Record<string, unknown>;
       for (const field of ['imageDataUrl', 'targetImageDataUrl'] as const) {
         if (restored[field] !== UNCHANGED_IMAGE_REF) continue;
         const image = previous.document.critique[field];
-        if (!image) throw new RevisionConflict(previous.revision);
+        if (!image) throw new RevisionConflict(previous.revision, locale);
         restored[field] = image;
       }
       document = { ...document, critique: restored };
@@ -347,16 +350,16 @@ export class StateStore {
         const asset = raw as Record<string, unknown>;
         if (asset.imageDataUrl !== UNCHANGED_IMAGE_REF) return raw;
         const imageDataUrl = typeof asset.id === 'string' ? previousImages.get(asset.id) : undefined;
-        if (!imageDataUrl) throw new RevisionConflict(previous.revision);
+        if (!imageDataUrl) throw new RevisionConflict(previous.revision, locale);
         return { ...asset, imageDataUrl };
       });
       document = { ...document, references };
     }
-    return this.update(previous, parseDocument(JSON.stringify(document)), input.source ?? source, {
+    return this.update(previous, parseDocument(JSON.stringify(document), locale), input.source ?? source, {
       submitted: input.submitted,
-      png: input.annotatedPngBase64 === undefined ? undefined : decodePng(input.annotatedPngBase64),
+      png: input.annotatedPngBase64 === undefined ? undefined : decodePng(input.annotatedPngBase64, locale === 'en' ? 'Annotated image' : '标注图', locale),
       referenceSheetPng: input.referenceSheetPngBase64 === undefined ? undefined
-        : decodePng(input.referenceSheetPngBase64, '参考拼版'),
+        : decodePng(input.referenceSheetPngBase64, locale === 'en' ? 'Reference collage' : '参考拼版', locale),
     });
   }
 
@@ -366,15 +369,17 @@ export class StateStore {
     const { keepMode, ...draft } = input;
     const mode = keepMode === true ? current.mode : 'draft';
     if (!Object.values(draft).some(value => value !== undefined)) return this.setMode(mode);
+    const locale = resolveBoardLocale(current.locale);
+    const english = locale === 'en';
     input.elements?.forEach(({ bbox: [x1, y1, x2, y2] }, index) => {
-      if (x1 >= x2 || y1 >= y2) throw new Error(`第 ${index + 1} 个元素的 bbox 必须满足 x1 < x2 且 y1 < y2`);
+      if (x1 >= x2 || y1 >= y2) throw new Error(english ? `Element ${index + 1} must have x1 < x2 and y1 < y2` : `第 ${index + 1} 个元素的 bbox 必须满足 x1 < x2 且 y1 < y2`);
     });
     input.vectors?.forEach(({ from, to }, index) => {
-      if (from[0] === to[0] && from[1] === to[1]) throw new Error(`第 ${index + 1} 个矢量箭头的起点与终点不能重合`);
+      if (from[0] === to[0] && from[1] === to[1]) throw new Error(english ? `Arrow ${index + 1} must have distinct endpoints` : `第 ${index + 1} 个矢量箭头的起点与终点不能重合`);
     });
     const fallbackCanvas = { ...current.canvas, ...input.canvas };
-    if (!isValidCanvasSize(fallbackCanvas.width, fallbackCanvas.height)) throw new Error(CANVAS_SIZE_ERROR);
-    const imported = input.mossJson === undefined ? undefined : parseMossJsonToDraft(input.mossJson, fallbackCanvas);
+    if (!isValidCanvasSize(fallbackCanvas.width, fallbackCanvas.height)) throw new Error(canvasSizeError(locale));
+    const imported = input.mossJson === undefined ? undefined : parseMossJsonToDraft(input.mossJson, fallbackCanvas, locale);
     const document: AtelierBoardDocument = {
       ...current,
       mode,
@@ -394,7 +399,7 @@ export class StateStore {
         from: vector.from as BoardVector['from'], to: vector.to as BoardVector['to'],
       })) ?? current.vectors,
     };
-    return this.update(previous, parseDocument(JSON.stringify(document)), 'mcp');
+    return this.update(previous, parseDocument(JSON.stringify(document), locale), 'mcp');
   }
 
   syncPromptFromAgent(raw: z.infer<typeof agentPromptInput>): BoardState {
@@ -438,13 +443,15 @@ export class StateStore {
   private update(base: BoardState, document: AtelierBoardDocument, source: string, options: {
     submitted?: boolean; png?: Buffer; referenceSheetPng?: Buffer; agentPromptNote?: string;
   } = {}) {
-    if (!isValidCanvasSize(document.canvas.width, document.canvas.height)) throw new Error(CANVAS_SIZE_ERROR);
+    const locale = resolveBoardLocale(document.locale);
+    if (!isValidCanvasSize(document.canvas.width, document.canvas.height)) throw new Error(canvasSizeError(locale));
     const timestamp = new Date().toISOString();
     const previous = base.document;
     const changedImage = document.critique.imageDataUrl !== previous.critique.imageDataUrl;
     const changedComparisonImage = document.mode === 'critique' && document.critique.targetImageDataUrl && changedImage;
     const changedReferences = !isDeepStrictEqual(document.references ?? [], previous.references ?? []);
-    const changedVisual = document.mode !== previous.mode || changedImage || changedReferences
+    const changedLocale = locale !== resolveBoardLocale(previous.locale);
+    const changedVisual = changedLocale || document.mode !== previous.mode || changedImage || changedReferences
       || document.critique.targetImageDataUrl !== previous.critique.targetImageDataUrl
       || (document.mode === 'draft' && document.outputIntent !== previous.outputIntent)
       || !isDeepStrictEqual(document.canvas, previous.canvas)
@@ -464,7 +471,7 @@ export class StateStore {
       annotatedPngStale: options.png ? false : changedVisual || base.annotatedPngStale,
       referenceSheetPngPath,
       referenceSheetStale: hasReferences ? !referenceSheetPng && (
-        !referenceSheetPngPath || base.referenceSheetStale === true || changedReferences
+        !referenceSheetPngPath || base.referenceSheetStale === true || changedLocale || changedReferences
         || !isDeepStrictEqual(referenceSheetInputs(document), referenceSheetInputs(previous))
       ) : undefined,
     };
@@ -472,13 +479,13 @@ export class StateStore {
     next.targetImagePath = target ? this.targetPath : undefined;
     next.agentPromptNote = Object.hasOwn(options, 'agentPromptNote') ? options.agentPromptNote : base.agentPromptNote;
     const targetPng = target && (target !== previous.critique.targetImageDataUrl || !existsSync(this.targetPath))
-      ? decodePng(target, '复原目标图') : undefined;
+      ? decodePng(target, locale === 'en' ? 'Restoration target image' : '复原目标图', locale) : undefined;
     this.withWriteLock(() => {
       // 锁内直接读取磁盘版本，避免依赖毫秒时间戳判断并发写入。
       const raw = readFileSync(this.statePath, 'utf8');
       try {
         const latest = persistedFields.shape.revision.parse(JSON.parse(raw)?.revision);
-        if (latest !== base.revision) throw new RevisionConflict(latest);
+        if (latest !== base.revision) throw new RevisionConflict(latest, locale);
       } catch (error) {
         if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
         // 损坏的磁盘版本沿用当前已校验状态，仍在互斥区内恢复写入。

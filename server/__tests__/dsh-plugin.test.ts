@@ -71,7 +71,7 @@ describe('DeepSeek Harness 原生画板插件', () => {
         expectDshSchema(output.schema, `${name}.output.schema`);
         expect(output.schema).toEqual({
           type: 'object', additionalProperties: false, required: ['revision', 'text'],
-          properties: { revision: { type: 'integer', description: expect.stringContaining('最小值 0') }, text: { type: 'string' } },
+          properties: { revision: { type: 'integer', description: expect.stringContaining('Minimum: 0') }, text: { type: 'string' } },
         });
       }
     } finally {
@@ -157,6 +157,26 @@ describe('DeepSeek Harness 原生画板插件', () => {
     runtime.close();
   });
 
+  it('summarizes the saved English board and lists file paths in English', async () => {
+    const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
+    const store = new StateStore(fixture);
+    store.sync({ document: { ...store.state.document, locale: 'en' } }, 'test');
+    const [open, read, push] = runtime.tools;
+    try {
+      await push.execute({ summary: { caption: 'Lighthouse at dusk' } });
+      const { text: summary } = await open.execute({});
+      expect(summary).toContain('Board revision');
+      expect(summary).toContain('DSH sidebar');
+      const { text } = await read.execute({});
+      expect(text).toContain('Lighthouse at dusk');
+      expect(text).toContain('Saved files');
+      expect(text).toContain(`Semantic context: ${store.contextPath}`);
+      expect(text).not.toMatch(/\p{Script=Han}/u);
+    } finally {
+      runtime.close();
+    }
+  });
+
   it('注册并释放 Host 路由、工作流 Skill 与原生工具', async () => {
     const skillDir = join(fixture, 'skills', 'atelier-board-workflow');
     mkdirSync(skillDir, { recursive: true });
@@ -202,20 +222,21 @@ describe('DeepSeek Harness 原生画板插件', () => {
       invocation: { modelInvocable: true, userInvocable: true },
     })]);
     await expect(provider.get(candidates[0])).resolves.toMatchObject({
-      content: expect.stringContaining('# Atelier Board 通用 Agent 协同工作流模板'),
+      content: expect.stringContaining('# Atelier Board — Universal Agent Workflow Skill'),
     });
     for (const cleanup of disposers.reverse()) cleanup();
     expect(dispose).toHaveBeenCalledTimes(6);
   });
 
   it('加载浏览器模块并仅将同源画板 iframe 的提交带入 DSH 输入框', async () => {
-    const frame = {};
+    const frame = { postMessage: vi.fn() };
     const origin = 'http://127.0.0.1:4173';
     const ref = { current: { contentWindow: frame } };
     const hooks: Array<() => void> = [];
     const react = {
       createElement: (tag: string, props: object) => ({ tag, props }),
       useRef: () => ref,
+      useState: (setup: () => string) => [setup()],
       useEffect: (setup: () => () => void) => { hooks.push(setup()); },
     };
     const load = vi.fn((_module: { id: string; factory: (require: (module: string) => unknown) => unknown }) => undefined);
@@ -237,8 +258,11 @@ describe('DeepSeek Harness 原生画板插件', () => {
     expect(plugin.inject).toEqual(['slots', 'uiWorkspace']);
     const register = vi.fn((_slot: object, _component: () => unknown) => undefined);
     const startSession = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const localeOn = vi.fn((_event: string, _listener: (value: { active: string }) => void) => undefined);
     plugin.apply({
-      inject: vi.fn(),
+      inject: (_services: string[], setup: (ctx: unknown) => void) => setup({
+        locale: { getSnapshot: () => ({ active: 'zh' }) }, on: localeOn,
+      }),
       slots: { register, inject: (_name: string, setup: () => void) => setup() },
       uiWorkspace: { startSession },
     });
@@ -248,8 +272,12 @@ describe('DeepSeek Harness 原生画板插件', () => {
     expect(register).toHaveBeenCalledWith({ name: 'main', key: 'atelier-board' }, expect.any(Function));
     const [, panel] = register.mock.calls[1];
     expect(panel()).toMatchObject({
-      tag: 'iframe', props: { src: '/atelier-board/', title: 'Atelier Board' },
+      tag: 'iframe', props: { src: '/atelier-board/?lang=zh', title: 'Atelier Board' },
     });
+    const [[localeEvent, onLocale]] = localeOn.mock.calls;
+    expect(localeEvent).toBe('locale/change');
+    onLocale({ active: 'en' });
+    expect(frame.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'atelier-board:locale', lang: 'en' }, origin);
     const [, onMessage] = window.addEventListener.mock.calls[0];
     const data = { type: 'atelier-board:submit', revision: 1, prompt: '请调用 get_board_state 读取画板' };
     await onMessage({ origin: 'https://other.example', source: frame, data });
@@ -274,6 +302,8 @@ describe('DeepSeek Harness 原生画板插件', () => {
     expect(reportError).toHaveBeenCalledTimes(1);
     expect(startSession).toHaveBeenCalledTimes(4);
     hooks[0]();
+    onLocale({ active: 'zh' });
+    expect(frame.postMessage).toHaveBeenCalledTimes(1);
     expect(window.removeEventListener).toHaveBeenCalledWith('message', onMessage);
   });
 });

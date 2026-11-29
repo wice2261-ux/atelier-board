@@ -121,3 +121,16 @@ describe('工程档案输入边界', () => {
     expect(() => parseDocument(JSON.stringify(document))).toThrow();
   });
 });
+
+describe('工程档案的语言', () => {
+  it.each(['zh', 'en'] as const)('保留 %s 语言', locale => {
+    const doc = createInitialDocument(undefined, locale);
+    expect(parseDocument(JSON.stringify(doc))).toEqual(doc);
+  });
+
+  it.each([null, 'en-US', 'fr', 1])('拒绝非法语言 %s', locale => {
+    const raw = JSON.stringify({ ...createInitialDocument(), locale });
+    expect(() => parseDocument(raw)).toThrow('工程语言必须为 zh 或 en');
+    expect(() => parseDocument(raw, 'en')).toThrow('Project locale must be zh or en');
+  });
+});

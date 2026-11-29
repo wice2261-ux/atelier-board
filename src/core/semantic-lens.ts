@@ -2,7 +2,6 @@ import {
   AtelierBoardDocument,
   CritiqueOp,
   CritiqueSourceContext,
-  CRITIQUE_STRATEGY_LABELS,
   effectiveCritiqueStrategy,
   hasRestoreComparison,
   DraftElementKind,
@@ -12,14 +11,19 @@ import {
   getAreaRatio,
   normalizeBBox,
   openItems,
-  REFERENCE_ROLE_LABELS,
-  REFERENCE_ROLE_SHORT_LABELS,
   referenceSourceVectors,
   type BBoxXYXY,
   type DraftElement,
   type CritiqueItem,
   type ReferenceClipBinding,
   VECTOR_KIND_LABELS,
+  resolveBoardLocale,
+  draftKindLabel,
+  vectorKindLabel,
+  referenceRoleLabel,
+  referenceRoleShortLabel,
+  critiqueStrategyLabel,
+  type BoardLocale,
 } from './schema';
 import { parseSourceMossDraft } from './comfy-metadata';
 import { compileMossLayout } from './moss-compiler';
@@ -53,8 +57,10 @@ const SOURCE_LABELS: Record<CritiqueSourceContext['source'], string> = {
 
 const HIDDEN_REFERENCE = '画布已隐藏';
 
-function hiddenReferenceText({ role }: ReferenceClipBinding) {
-  return role === 'lighting' || role === 'style' ? `${HIDDEN_REFERENCE}，仅作光影/风格等非构图参考` : HIDDEN_REFERENCE;
+function hiddenReferenceText({ role }: ReferenceClipBinding, locale: BoardLocale) {
+  const styleOnly = role === 'lighting' || role === 'style';
+  if (locale === 'en') return styleOnly ? 'Hidden on canvas. Use only as a lighting or style reference.' : 'Hidden on canvas';
+  return styleOnly ? `${HIDDEN_REFERENCE}，仅作光影/风格等非构图参考` : HIDDEN_REFERENCE;
 }
 
 function orderedReferences(doc: AtelierBoardDocument) {
@@ -64,10 +70,25 @@ function orderedReferences(doc: AtelierBoardDocument) {
 function referenceTag(doc: AtelierBoardDocument, assetId: string | undefined, reference?: ReferenceClipBinding) {
   const asset = doc.references?.find(asset => asset.id === assetId);
   if (!asset) return '';
-  const dimension = reference && reference.role !== 'none' ? ` · ${REFERENCE_ROLE_SHORT_LABELS[reference.role]}` : '';
-  const hidden = reference?.visible === false ? ` · ${HIDDEN_REFERENCE}` : '';
-  return ` [参考 Ref ${asset.code}${dimension}${hidden}]`;
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
+  const dimension = reference && reference.role !== 'none' ? ` · ${referenceRoleShortLabel(reference.role, locale)}` : '';
+  const hidden = reference?.visible === false ? ` · ${english ? 'Hidden on canvas' : HIDDEN_REFERENCE}` : '';
+  return ` [${english ? 'Ref' : '参考 Ref'} ${asset.code}${dimension}${hidden}]`;
 }
+
+const DRAFT_MODE_EN: Record<AtelierBoardDocument['outputIntent'], string> = {
+  'spatial-discussion': 'Draft Layout',
+  'moss-layout-json': 'MOSS JSON Layout Draft',
+  'regional-area': 'Regional Area / ComfyUI',
+};
+const CRITIQUE_OP_EN: Record<CritiqueOp, string> = {
+  fix: 'FIX Correct an issue', move: 'MOVE Reposition or scale',
+  lock: 'LOCK Keep unchanged', add: 'ADD Add or replace',
+};
+const SOURCE_EN: Record<CritiqueSourceContext['source'], string> = {
+  'comfyui-png': 'Extracted from ComfyUI PNG', manual: 'Manually entered', 'atelier-ai': 'Synced by AI',
+};
 
 function draftReferenceTag(doc: AtelierBoardDocument, { reference }: DraftElement) {
   return referenceTag(doc, reference?.assetId, reference);
@@ -82,7 +103,8 @@ function critiqueReferenceTag(doc: AtelierBoardDocument, { reference, referenceA
  * 将画板内部状态提纯为面向 prompt-atelier 的高信噪比 Markdown 上下文，
  * 避免将 UI 状态噪音塞给 LLM，并与烘焙标注图（annotated.png）的编号一一对应。
  */
-export function buildSemanticContext(doc: AtelierBoardDocument): string {
+export function buildSemanticContext(doc: AtelierBoardDocument, locale?: BoardLocale): string {
+  if (locale !== undefined) doc = { ...doc, locale: resolveBoardLocale(locale) };
   if (doc.mode === 'critique') {
     return buildCritiqueMarkdown(doc);
   }
@@ -95,35 +117,41 @@ export function buildSemanticContext(doc: AtelierBoardDocument): string {
   return buildSpatialDiscussionMarkdown(doc);
 }
 
-export function buildCompactSubmissionSummary(doc: AtelierBoardDocument): string {
+export function buildCompactSubmissionSummary(doc: AtelierBoardDocument, override?: BoardLocale): string {
+  if (override !== undefined) doc = { ...doc, locale: resolveBoardLocale(override) };
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
   const { critique } = doc;
   const source = readSourceContext(doc);
-  const lines = ['## Atelier Board · 提交给画室'];
+  const lines = [english ? '## Atelier Board · Submitted to Studio' : '## Atelier Board · 提交给画室'];
   const oneLine = (value: string) => {
     const text = value.trim().replace(/\s+/g, ' ');
     return text.length > 160 ? text.slice(0, 160) + '…' : text;
   };
   if (doc.mode === 'critique') {
     lines.push(
-      `- 模式：出图差异反馈 · 第 ${critique.round} 轮`,
-      `- 改稿策略：${CRITIQUE_STRATEGY_LABELS[effectiveCritiqueStrategy(critique)]}`,
-      `- 底图：${oneLine(critique.imageName || '未命名产出图')}`,
-      `- 来源：${source ? SOURCE_LABELS[source.context.source] : '未提供'}`,
+      english ? `- Mode: Critique & Diff · Round ${critique.round}` : `- 模式：出图差异反馈 · 第 ${critique.round} 轮`,
+      `${english ? '- Edit strategy: ' : '- 改稿策略：'}${critiqueStrategyLabel(effectiveCritiqueStrategy(critique), locale)}`,
+      `${english ? '- Base image: ' : '- 底图：'}${oneLine(critique.imageName || (english ? 'Untitled render' : '未命名产出图'))}`,
+      `${english ? '- Source: ' : '- 来源：'}${source ? (english ? SOURCE_EN : SOURCE_LABELS)[source.context.source] : english ? 'Unavailable' : '未提供'}`,
     );
     openItems(doc).forEach((item, index) => {
-      lines.push(`- #${index + 1} [${CRITIQUE_OP_LABELS[item.op]}] ${oneLine(item.label || '局部区域')}${critiqueReferenceTag(doc, item)} · ${oneLine(item.comment) || '请查看标注'}`);
+      lines.push(`- #${index + 1} [${(english ? CRITIQUE_OP_EN : CRITIQUE_OP_LABELS)[item.op]}] ${oneLine(item.label || (english ? 'Local area' : '局部区域'))}${critiqueReferenceTag(doc, item)} · ${oneLine(item.comment) || (english ? 'See annotation' : '请查看标注')}`);
     });
   } else {
-    lines.push(`- 模式：${DRAFT_MODE_LABELS[doc.outputIntent]}`);
-    if (source) lines.push(`- 关联基底：${SOURCE_LABELS[source.context.source]}`);
+    lines.push(`${english ? '- Mode: ' : '- 模式：'}${(english ? DRAFT_MODE_EN : DRAFT_MODE_LABELS)[doc.outputIntent]}`);
+    if (source) lines.push(`${english ? '- Linked base prompt: ' : '- 关联基底：'}${(english ? SOURCE_EN : SOURCE_LABELS)[source.context.source]}`);
     draftOrder(doc).forEach((element, index) => {
-      lines.push(`- #${index + 1} [${KIND_LABELS[element.kind]}] ${oneLine(element.label || '未命名')}${element.locked ? ' [LOCK]' : ''}${draftReferenceTag(doc, element)} · ${oneLine(element.caption) || oneLine(element.text ?? '') || '请查看标注'}`);
+      const kind = english ? draftKindLabel(element.kind, locale) : KIND_LABELS[element.kind];
+      const description = oneLine(element.caption) || oneLine(element.text ?? '') || (english ? 'See annotation' : '请查看标注');
+      lines.push(`- #${index + 1} [${kind}] ${oneLine(element.label || (english ? 'Untitled' : '未命名'))}${element.locked ? ' [LOCK]' : ''}${draftReferenceTag(doc, element)} · ${description}`);
     });
   }
   const { width, height } = doc.canvas;
   doc.vectors?.forEach((vector, index) => {
-    const direction = describeVectorDirection(vector, width, height);
-    lines.push(`- V${index + 1} [${VECTOR_KIND_LABELS[vector.kind]}] ${oneLine(vector.label) || '未命名'} · ${direction}`);
+    const direction = describeVectorDirection(vector, width, height, locale);
+    const kind = english ? vectorKindLabel(vector.kind, locale) : VECTOR_KIND_LABELS[vector.kind];
+    lines.push(`- V${index + 1} [${kind}] ${oneLine(vector.label) || (english ? 'Untitled' : '未命名')} · ${direction}`);
   });
   const references = orderedReferences(doc);
   if (references.length) {
@@ -133,32 +161,38 @@ export function buildCompactSubmissionSummary(doc: AtelierBoardDocument): string
       const roles = new Set(entries.flatMap(({ reference }) => reference?.assetId === asset.id ? [reference.role] : []));
       const custom = roles.delete('none');
       const wholeImage = items.some(item => !item.reference && item.referenceAssetId === asset.id);
-      const uses = [...roles].map(role => REFERENCE_ROLE_SHORT_LABELS[role]).join('/')
-        || (custom ? '已取用' : wholeImage ? '挑刺参考' : '未取用');
+      const fallback = english ? (custom ? 'In use' : wholeImage ? 'Critique reference' : 'Unused')
+        : (custom ? '已取用' : wholeImage ? '挑刺参考' : '未取用');
+      const uses = [...roles].map(role => referenceRoleShortLabel(role, locale)).join('/') || fallback;
       return `Ref ${asset.code}(${uses})`;
     });
-    lines.push(`- 参考素材：${referenceLabels.join(', ')}`);
+    lines.push(`${english ? '- Reference assets: ' : '- 参考素材：'}${referenceLabels.join(', ')}`);
   }
-  const details = ['完整语义稿'];
-  if (source?.hasPrompt) details.push('基底提示词');
-  if (source?.parameters.length) details.push('基底生成参数');
-  details.push('高清标注图');
-  if (doc.mode === 'critique' && critique.targetImageName) details.push('已钉住的复原目标图');
-  if (references.length) details.push('多图参考拼版 reference-sheet.png');
-  lines.push('', `请调用 get_board_state 读取${details.join('、')}。`);
+  const details = [english ? 'full semantic context' : '完整语义稿'];
+  if (source?.hasPrompt) details.push(english ? 'base prompt' : '基底提示词');
+  if (source?.parameters.length) details.push(english ? 'generation settings' : '基底生成参数');
+  details.push(english ? 'annotated image' : '高清标注图');
+  if (doc.mode === 'critique' && critique.targetImageName) details.push(english ? 'pinned restoration target' : '已钉住的复原目标图');
+  if (references.length) details.push(english ? 'reference collage (reference-sheet.png)' : '多图参考拼版 reference-sheet.png');
+  lines.push('', english ? `Call get_board_state to read the ${details.join(', ')}.` : `请调用 get_board_state 读取${details.join('、')}。`);
   return lines.join('\n');
 }
 
+export const buildCompactBoardSummary = buildCompactSubmissionSummary;
+
 function appendVectorsSection(lines: string[], doc: AtelierBoardDocument) {
   if (!doc.vectors?.length) return;
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
   const { width, height } = doc.canvas;
-  lines.push('', '### 光影、视线与物体指向（矢量箭头，对应标注图 V1/V2…）');
+  lines.push('', english ? '### Lighting, Gaze, and Direction (Vector Arrows V1, V2, …)' : '### 光影、视线与物体指向（矢量箭头，对应标注图 V1/V2…）');
   doc.vectors.forEach((vector, index) => {
+    const kind = english ? vectorKindLabel(vector.kind, locale) : VECTOR_KIND_LABELS[vector.kind];
     lines.push(
-      `- **V${index + 1} [${VECTOR_KIND_LABELS[vector.kind]}] ${vector.label.trim() || '未命名'}**`,
-      `  - 方向：${describeVectorDirection(vector, width, height)}`,
-      `  - 起止坐标：\`[${vector.from.join(', ')}]\` → \`[${vector.to.join(', ')}]\``,
-      `  - 说明：${vector.comment.trim() || '（未填写）'}`,
+      `- **V${index + 1} [${kind}] ${vector.label.trim() || (english ? 'Untitled' : '未命名')}**`,
+      `${english ? '  - Direction: ' : '  - 方向：'}${describeVectorDirection(vector, width, height, locale)}`,
+      `${english ? '  - Endpoints: ' : '  - 起止坐标：'}\`[${vector.from.join(', ')}]\` → \`[${vector.to.join(', ')}]\``,
+      `${english ? '  - Note: ' : '  - 说明：'}${vector.comment.trim() || (english ? '(none)' : '（未填写）')}`,
     );
   });
 }
@@ -166,85 +200,96 @@ function appendVectorsSection(lines: string[], doc: AtelierBoardDocument) {
 function appendReferencesSection(lines: string[], doc: AtelierBoardDocument) {
   const assets = orderedReferences(doc);
   if (!assets.length) return;
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
   const layers = draftOrder(doc);
   const items = openItems(doc);
   const { width, height } = doc.canvas;
-  lines.push('', '### 多图参考取用清单（对应参考拼版 reference-sheet.png）');
+  lines.push('', english ? '### Reference Collage and Asset Usage (reference-sheet.png)' : '### 多图参考取用清单（对应参考拼版 reference-sheet.png）');
   for (const { id, code, name, naturalWidth, naturalHeight } of assets) {
-    lines.push(`- **Ref ${code} · ${name || '未命名素材'}**`);
+    lines.push(`- **Ref ${code} · ${name || (english ? 'Untitled asset' : '未命名素材')}**`);
     let used = false;
     function appendClip(title: string, reference: ReferenceClipBinding, box: BBoxXYXY, note?: string) {
       used = true;
       const { cropBbox, role, visible } = reference;
       const isFull = cropBbox[0] === 0 && cropBbox[1] === 0 && cropBbox[2] === naturalWidth && cropBbox[3] === naturalHeight;
-      const crop = isFull ? '整图' : `局部区 · ${describeSpatialPosition(cropBbox, naturalWidth, naturalHeight)}`;
-      const position = visible ? describeSpatialPosition(box, width, height) : hiddenReferenceText(reference);
-      const dimension = role === 'none' ? '' : ` · ${REFERENCE_ROLE_LABELS[role]}`;
-      lines.push(`  - ${title}${dimension} · 裁剪区：${crop} · 主画布落位：${position}`);
-      if (note?.trim()) lines.push(`    - 参考说明：${note.trim()}`);
+      const crop = isFull ? (english ? 'Full image' : '整图')
+        : `${english ? 'Partial crop' : '局部区'} · ${describeSpatialPosition(cropBbox, naturalWidth, naturalHeight, locale)}`;
+      const position = visible ? describeSpatialPosition(box, width, height, locale) : hiddenReferenceText(reference, locale);
+      const dimension = role === 'none' ? '' : ` · ${referenceRoleLabel(role, locale)}`;
+      lines.push(english ? `  - ${title}${dimension} · Crop: ${crop} · Canvas placement: ${position}`
+        : `  - ${title}${dimension} · 裁剪区：${crop} · 主画布落位：${position}`);
+      if (note?.trim()) lines.push(`${english ? '    - Reference note: ' : '    - 参考说明：'}${note.trim()}`);
       for (const vector of referenceSourceVectors(reference)) {
-        lines.push(`    - 源图箭头（${VECTOR_KIND_LABELS[vector.kind]}）：${describeVectorDirection(vector, naturalWidth, naturalHeight)}`);
+        const direction = describeVectorDirection(vector, naturalWidth, naturalHeight, locale);
+        lines.push(english ? `    - Source image arrow (${vectorKindLabel(vector.kind, locale)}): ${direction}`
+          : `    - 源图箭头（${VECTOR_KIND_LABELS[vector.kind]}）：${direction}`);
       }
     }
     layers.forEach(({ reference, label, bbox, caption }, index) => {
       if (reference?.assetId === id) {
-        appendClip(`图层 #${index + 1} ${label || '未命名'}`, reference, bbox, doc.mode === 'critique' ? caption : undefined);
+        appendClip(`${english ? 'Layer' : '图层'} #${index + 1} ${label || (english ? 'Untitled' : '未命名')}`, reference, bbox, doc.mode === 'critique' ? caption : undefined);
       }
     });
     items.forEach(({ reference, referenceAssetId, label, op, actualBbox, comment }, index) => {
-      const title = `挑刺项 #${index + 1} ${label || '局部区域'}`;
+      const title = `${english ? 'Critique' : '挑刺项'} #${index + 1} ${label || (english ? 'Local area' : '局部区域')}`;
       if (reference?.assetId === id) {
         appendClip(`${title} [${op.toUpperCase()}]`, reference, actualBbox, doc.mode === 'draft' ? comment : undefined);
       } else if (!reference && referenceAssetId === id) {
         used = true;
-        lines.push(`  - ${title} · 整图参考`);
+        lines.push(`  - ${title} · ${english ? 'Full-image reference' : '整图参考'}`);
       }
     });
-    if (!used) lines.push('  - 尚未关联图层或挑刺项');
+    if (!used) lines.push(english ? '  - No linked layers or critique items' : '  - 尚未关联图层或挑刺项');
   }
 }
 
 /** 1. 前期画面讨论（纯画面空间参考，不强走 JSON） */
 function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
   const { canvas, summary } = doc;
   const sorted = draftOrder(doc);
   const lines: string[] = [
-    '## [Atelier Board · 前期构图草案]',
-    `- **模式**：空间关系与构图讨论（纯画面，请按 prompt-atelier 走自然语言段落/标签，勿强转 JSON）`,
-    `- **目标画幅**：${canvas.width} × ${canvas.height}${summary.meta.length ? `（标签：${summary.meta.join(', ')}）` : ''}`,
+    english ? '## [Atelier Board · Draft Layout]' : '## [Atelier Board · 前期构图草案]',
+    english ? '- **Mode**: Spatial and composition review. Use natural-language paragraphs or tags in prompt-atelier.'
+      : '- **模式**：空间关系与构图讨论（纯画面，请按 prompt-atelier 走自然语言段落/标签，勿强转 JSON）',
+    english ? `- **Target canvas**: ${canvas.width} × ${canvas.height}${summary.meta.length ? ` (tags: ${summary.meta.join(', ')})` : ''}`
+      : `- **目标画幅**：${canvas.width} × ${canvas.height}${summary.meta.length ? `（标签：${summary.meta.join(', ')}）` : ''}`,
   ];
 
   if (summary.visualFocus.trim()) {
-    lines.push(`- **视觉重点**：${summary.visualFocus.trim()}`);
+    lines.push(`${english ? '- **Visual focus**: ' : '- **视觉重点**：'}${summary.visualFocus.trim()}`);
   }
   if (summary.feeling.trim()) {
-    lines.push(`- **体验感受**：${summary.feeling.trim()}`);
+    lines.push(`${english ? '- **Mood**: ' : '- **体验感受**：'}${summary.feeling.trim()}`);
   }
   if (summary.caption.trim()) {
-    lines.push(`- **画面概述**：${summary.caption.trim()}`);
+    lines.push(`${english ? '- **Scene summary**: ' : '- **画面概述**：'}${summary.caption.trim()}`);
   }
 
-  lines.push('', '### 画面元素分布（按由后到前层级排列，对应标注图编号）');
+  lines.push('', english ? '### Layout Elements (Back to Front, Numbered on the Annotated Image)' : '### 画面元素分布（按由后到前层级排列，对应标注图编号）');
 
   if (sorted.length === 0) {
-    lines.push('（当前未绘制元素框）');
+    lines.push(english ? '(No layout boxes drawn)' : '（当前未绘制元素框）');
   } else {
     sorted.forEach((el, idx) => {
-      const posDesc = el.reference?.visible === false ? hiddenReferenceText(el.reference)
-        : `${describeSpatialPosition(el.bbox, canvas.width, canvas.height)}，坐标 \`[${el.bbox.map(Math.round).join(', ')}]\``;
+      const posDesc = el.reference?.visible === false ? hiddenReferenceText(el.reference, locale)
+        : `${describeSpatialPosition(el.bbox, canvas.width, canvas.height, locale)}${english ? ', coordinates ' : '，坐标 '}\`[${el.bbox.map(Math.round).join(', ')}]\``;
       const lockTag = el.locked ? ' [LOCK]' : '';
-      const textPart = el.text?.trim() ? ` ｜ 画面文字："${el.text.trim()}"` : '';
+      const textPart = el.text?.trim() ? `${english ? ' | On-image text: ' : ' ｜ 画面文字：'}"${el.text.trim()}"` : '';
+      const kind = english ? draftKindLabel(el.kind, locale) : KIND_LABELS[el.kind];
       lines.push(
-        `${idx + 1}. **#${idx + 1} [${KIND_LABELS[el.kind]}] ${el.label || '未命名'}${lockTag}${draftReferenceTag(doc, el)}**`,
-        `   - 位置与占比：${posDesc}`,
-        `   - 外观/内容：${el.caption.trim() || '（待与画室共同补充）'}${textPart}`,
+        `${idx + 1}. **#${idx + 1} [${kind}] ${el.label || (english ? 'Untitled' : '未命名')}${lockTag}${draftReferenceTag(doc, el)}**`,
+        `${english ? '   - Position and coverage: ' : '   - 位置与占比：'}${posDesc}`,
+        `${english ? '   - Appearance/content: ' : '   - 外观/内容：'}${el.caption.trim() || (english ? '(To refine in Studio)' : '（待与画室共同补充）')}${textPart}`,
       );
     });
   }
 
   const locked = sorted.filter((e) => e.locked);
   if (locked.length > 0) {
-    lines.push('', `### 用户锁定项 (LOCK)`);
+    lines.push('', english ? '### Locked Elements (LOCK)' : '### 用户锁定项 (LOCK)');
     lines.push(locked.map((e) => `- ${e.label || e.id}`).join('\n'));
   }
 
@@ -253,7 +298,8 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
   appendSourceContextSection(lines, doc);
   lines.push(
     '',
-    '> 提示：请结合附带的构图草图与以上空间分布，按 `prompt-atelier` 流程继续讨论或成稿。',
+    english ? '> Use the attached composition sketch and layout details to continue discussing or drafting in `prompt-atelier`.'
+      : '> 提示：请结合附带的构图草图与以上空间分布，按 `prompt-atelier` 流程继续讨论或成稿。',
   );
 
   return lines.join('\n');
@@ -261,29 +307,32 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
 
 /** 2. 前期版式稿（MOSS JSON 布局模式） */
 function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
   const compiled = compileMossLayout(doc);
   const lines: string[] = [
-    '## [Atelier Board · MOSS JSON 布局草案]',
-    `- **模式**：结构化版式稿（对齐 \`prompt-atelier/references/json-layout.md\`）`,
-    `- **工作流画幅**：${doc.canvas.width} × ${doc.canvas.height}`,
-    `- **校验状态**：${compiled.valid ? '通过' : '存在错误，需修正后使用'}`,
+    english ? '## [Atelier Board · MOSS JSON Layout Draft]' : '## [Atelier Board · MOSS JSON 布局草案]',
+    english ? '- **Mode**: Structured layout following `prompt-atelier/references/json-layout.md`.'
+      : '- **模式**：结构化版式稿（对齐 `prompt-atelier/references/json-layout.md`）',
+    `${english ? '- **Workflow canvas**: ' : '- **工作流画幅**：'}${doc.canvas.width} × ${doc.canvas.height}`,
+    validationStatus(compiled.valid, locale),
   ];
 
   if (compiled.issues.length > 0) {
-    lines.push('', '### 校验提示');
+    lines.push('', english ? '### Validation Issues' : '### 校验提示');
     for (const issue of compiled.issues) {
       lines.push(`- [${issue.level.toUpperCase()}] ${issue.message}`);
     }
   }
 
-  lines.push('', '### 各块说明（与标注图编号对应）');
+  lines.push('', english ? '### Layout Blocks (Numbered on the Annotated Image)' : '### 各块说明（与标注图编号对应）');
   const sorted = draftOrder(doc);
   sorted.forEach((el, idx) => {
-    const posDesc = el.reference?.visible === false ? hiddenReferenceText(el.reference)
-      : describeSpatialPosition(el.bbox, doc.canvas.width, doc.canvas.height);
-    const textPart = el.text?.trim() ? ` ｜ 渲染文字：\`${el.text}\`` : '';
+    const posDesc = el.reference?.visible === false ? hiddenReferenceText(el.reference, locale)
+      : describeSpatialPosition(el.bbox, doc.canvas.width, doc.canvas.height, locale);
+    const textPart = el.text?.trim() ? `${english ? ' | Text to render: ' : ' ｜ 渲染文字：'}\`${el.text}\`` : '';
     lines.push(
-      `${idx + 1}. **#${idx + 1} ${el.label || el.kind}${el.locked ? ' [LOCK]' : ''}${draftReferenceTag(doc, el)}**：${posDesc} — ${el.caption.trim() || '（待补英文 caption）'}${textPart}`,
+      `${idx + 1}. **#${idx + 1} ${el.label || el.kind}${el.locked ? ' [LOCK]' : ''}${draftReferenceTag(doc, el)}**${english ? ': ' : '：'}${posDesc} — ${el.caption.trim() || (english ? '(English caption needed)' : '（待补英文 caption）')}${textPart}`,
     );
   });
 
@@ -291,7 +340,7 @@ function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
   appendReferencesSection(lines, doc);
   lines.push(
     '',
-    '### 当前编译出的 MOSS 模型单行 JSON（abs_centralized / yxyx）',
+    english ? '### Compiled Single-Line MOSS JSON (abs_centralized / yxyx)' : '### 当前编译出的 MOSS 模型单行 JSON（abs_centralized / yxyx）',
     '```json',
     compiled.finalSingleLineJson,
     '```',
@@ -299,49 +348,57 @@ function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
   appendSourceContextSection(lines, doc);
   lines.push(
     '',
-    '> 提示：请协助润色英文 `caption`（保留 `text` 原文），并保持坐标符合上述版式布局。',
+    english ? '> Refine the English `caption`, preserve the original `text`, and keep the coordinates aligned with this layout.'
+      : '> 提示：请协助润色英文 `caption`（保留 `text` 原文），并保持坐标符合上述版式布局。',
   );
 
   return lines.join('\n');
 }
 
+function validationStatus(valid: boolean, locale: BoardLocale): string {
+  if (locale === 'en') return `- **Validation**: ${valid ? 'Passed' : 'Fix the errors before using this layout'}`;
+  return `- **校验状态**：${valid ? '通过' : '存在错误，需修正后使用'}`;
+}
+
 /** 通用区域布局及其在标注图上的位置。 */
 function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
   const { width, height } = doc.canvas;
   const compiled = compileRegionalLayout(doc);
   const lines = [
-    '## [Atelier Board · 通用区域布局（ComfyUI Area）]',
-    `- **工作流画幅**：${width} × ${height}`,
-    `- **校验状态**：${compiled.valid ? '通过' : '存在错误，需修正后使用'}`,
+    english ? '## [Atelier Board · Regional Area / ComfyUI]' : '## [Atelier Board · 通用区域布局（ComfyUI Area）]',
+    `${english ? '- **Workflow canvas**: ' : '- **工作流画幅**：'}${width} × ${height}`,
+    validationStatus(compiled.valid, locale),
   ];
 
   if (compiled.issues.length) {
-    lines.push('', '### 校验提示');
+    lines.push('', english ? '### Validation Issues' : '### 校验提示');
     for (const issue of compiled.issues) {
       lines.push(`- [${issue.level.toUpperCase()}] ${issue.message}`);
     }
   }
 
-  lines.push('', '### 区域说明（与标注图编号对应）');
+  lines.push('', english ? '### Regions (Numbered on the Annotated Image)' : '### 区域说明（与标注图编号对应）');
   const regionsByNumber = new Map(compiled.payload?.regions.map(region => [region.index, region]));
   const sorted = draftOrder(doc);
-  if (!sorted.length) lines.push('（当前未绘制区域框）');
+  if (!sorted.length) lines.push(english ? '(No region boxes drawn)' : '（当前未绘制区域框）');
   sorted.forEach((element, index) => {
-    const position = element.reference?.visible === false ? hiddenReferenceText(element.reference)
-      : describeSpatialPosition(element.bbox, width, height);
-    const label = element.label.trim() || KIND_LABELS[element.kind];
+    const position = element.reference?.visible === false ? hiddenReferenceText(element.reference, locale)
+      : describeSpatialPosition(element.bbox, width, height, locale);
+    const label = element.label.trim() || (english ? draftKindLabel(element.kind, locale) : KIND_LABELS[element.kind]);
     const lockTag = element.locked ? ' [LOCK]' : '';
-    const text = element.text?.trim() ? ` ｜ 渲染文字：${element.text}` : '';
+    const text = element.text?.trim() ? `${english ? ' | Text to render: ' : ' ｜ 渲染文字：'}${element.text}` : '';
     lines.push(
-      `${index + 1}. **#${index + 1} ${label}${lockTag}${draftReferenceTag(doc, element)}**：${position}`,
-      `   - 外观/内容：${element.caption.trim() || '（未填写）'}${text}`,
+      `${index + 1}. **#${index + 1} ${label}${lockTag}${draftReferenceTag(doc, element)}**${english ? ': ' : '：'}${position}`,
+      `${english ? '   - Appearance/content: ' : '   - 外观/内容：'}${element.caption.trim() || (english ? '(none)' : '（未填写）')}${text}`,
     );
     const region = regionsByNumber.get(index + 1);
     if (region) {
       const { area_px_8: px, bbox_xyxy_norm: bbox } = region;
       lines.push(
-        `   - ConditioningSetArea（8 像素对齐）：x=${px.x}, y=${px.y}, width=${px.width}, height=${px.height}`,
-        `   - 归一化 [x1, y1, x2, y2]：\`[${bbox.join(', ')}]\``,
+        `${english ? '   - ConditioningSetArea (8-pixel alignment): ' : '   - ConditioningSetArea（8 像素对齐）：'}x=${px.x}, y=${px.y}, width=${px.width}, height=${px.height}`,
+        `${english ? '   - Normalized [x1, y1, x2, y2]: ' : '   - 归一化 [x1, y1, x2, y2]：'}\`[${bbox.join(', ')}]\``,
       );
     }
   });
@@ -349,27 +406,31 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
   appendVectorsSection(lines, doc);
   appendReferencesSection(lines, doc);
   if (compiled.valid) {
-    lines.push('', '### 通用区域 JSON（atelier-regional-area/v1）', '```json', compiled.formattedJson, '```');
+    lines.push('', english ? '### Regional Area JSON (atelier-regional-area/v1)' : '### 通用区域 JSON（atelier-regional-area/v1）', '```json', compiled.formattedJson, '```');
   }
   appendSourceContextSection(lines, doc);
+  if (english) lines.push('', '> Use the annotated image and region coordinates to refine the regional prompts and retain locked elements.');
   return lines.join('\n');
 }
 
-export function sourceParameterLabels(context: CritiqueSourceContext): string[] {
+export function sourceParameterLabels(context: CritiqueSourceContext, locale: BoardLocale = 'zh'): string[] {
+  const english = locale === 'en';
   const loras = context.loras?.filter(lora => lora.name.trim()).map(lora => {
     const weights = [
-      lora.strengthModel !== undefined && ('模型 ' + lora.strengthModel),
+      lora.strengthModel !== undefined && ((english ? 'Model ' : '模型 ') + lora.strengthModel),
       lora.strengthClip !== undefined && ('CLIP ' + lora.strengthClip),
     ].filter(Boolean);
-    return lora.name + (weights.length ? '（' + weights.join('，') + '）' : '');
+    if (!weights.length) return lora.name;
+    return lora.name + (english ? ' (' + weights.join(', ') + ')' : '（' + weights.join('，') + '）');
   });
   const size = context.width !== undefined && context.height !== undefined
     ? context.width + ' × ' + context.height
-    : context.width !== undefined ? '宽 ' + context.width : context.height !== undefined ? '高 ' + context.height : undefined;
+    : context.width !== undefined ? (english ? 'width ' : '宽 ') + context.width
+      : context.height !== undefined ? (english ? 'height ' : '高 ') + context.height : undefined;
   const fields: [string, string | number | undefined][] = [
-    ['模型', context.model], ['LoRA', loras?.join('、')], ['Sampler', context.sampler],
+    [english ? 'Model' : '模型', context.model], ['LoRA', loras?.join(english ? ', ' : '、')], ['Sampler', context.sampler],
     ['Scheduler', context.scheduler], ['Steps', context.steps], ['CFG', context.cfg],
-    ['Guidance', context.guidance], ['Shift', context.shift], ['Seed', context.seed], ['尺寸', size],
+    ['Guidance', context.guidance], ['Shift', context.shift], ['Seed', context.seed], [english ? 'Size' : '尺寸', size],
   ];
   return fields.filter(([, value]) => typeof value === 'number' || value?.trim())
     .map(([label, value]) => label + ' ' + value);
@@ -385,7 +446,7 @@ function promptBlock(label: string, prompt: string, language = ''): string[] {
 function readSourceContext(doc: AtelierBoardDocument) {
   const context = doc.critique.sourceContext;
   if (!context) return;
-  const parameters = sourceParameterLabels(context);
+  const parameters = sourceParameterLabels(context, resolveBoardLocale(doc.locale));
   const hasPrompt = Boolean(context.positivePrompt.trim() || context.negativePrompt?.trim());
   if (hasPrompt || parameters.length) return { context, parameters, hasPrompt };
 }
@@ -394,25 +455,28 @@ function appendSourceContextSection(lines: string[], doc: AtelierBoardDocument) 
   const source = readSourceContext(doc);
   if (!source) return false;
 
+  const english = resolveBoardLocale(doc.locale) === 'en';
   const { context, parameters } = source;
-  const label = SOURCE_LABELS[context.source];
+  const label = (english ? SOURCE_EN : SOURCE_LABELS)[context.source];
   lines.push('', doc.mode === 'draft'
-    ? `### 关联基底上下文（来源：${label}，供延续原图设定参考）`
-    : `### 原图基底上下文（来源：${label}）`);
+    ? (english ? `### Linked Base Prompt Context (Source: ${label})` : `### 关联基底上下文（来源：${label}，供延续原图设定参考）`)
+    : (english ? `### Original Image Context (Source: ${label})` : `### 原图基底上下文（来源：${label}）`));
   if (doc.mode === 'draft' && doc.critique.imageName?.trim()) {
-    lines.push(`- **关联底图**：${doc.critique.imageName.trim()}`);
+    lines.push(`${english ? '- **Linked base image**: ' : '- **关联底图**：'}${doc.critique.imageName.trim()}`);
   }
-  if (parameters.length) lines.push('- **生成参数**：' + parameters.join(' ｜ '));
+  if (parameters.length) lines.push((english ? '- **Generation settings**: ' : '- **生成参数**：') + parameters.join(english ? ' | ' : ' ｜ '));
   if (context.positivePrompt.trim()) {
     const isMoss = context.hasMossLayout ?? Boolean(parseSourceMossDraft(context, doc.canvas));
-    lines.push(...promptBlock('原正向提示词', context.positivePrompt, isMoss ? 'json' : ''));
+    lines.push(...promptBlock(english ? 'Original Positive Prompt' : '原正向提示词', context.positivePrompt, isMoss ? 'json' : ''));
   }
-  if (context.negativePrompt?.trim()) lines.push(...promptBlock('原反向提示词', context.negativePrompt));
+  if (context.negativePrompt?.trim()) lines.push(...promptBlock(english ? 'Original Negative Prompt' : '原反向提示词', context.negativePrompt));
   return true;
 }
 
 /** 出图后差异反馈（Critique / Diff 模式）。 */
 function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
   const { canvas, critique } = doc;
   const { width, height } = canvas;
   const imgW = critique.imageNaturalWidth || width;
@@ -422,40 +486,44 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
   const strategy = effectiveCritiqueStrategy(critique);
 
   const lines: string[] = [
-    `## [Atelier Board · 第 ${critique.round} 轮出图差异反馈]`,
-    `- **改稿策略**：${CRITIQUE_STRATEGY_LABELS[strategy]}`,
-    `- **底图信息**：${critique.imageName || '未命名产出图'}（${imgW} × ${imgH}）`,
-    `- **反馈统计**：待处理 ${items.length} 项${resolvedCount > 0 ? `（已解决 ${resolvedCount} 项）` : ''}`,
+    english ? `## [Atelier Board · Critique & Diff · Round ${critique.round}]` : `## [Atelier Board · 第 ${critique.round} 轮出图差异反馈]`,
+    `${english ? '- **Edit strategy**: ' : '- **改稿策略**：'}${critiqueStrategyLabel(strategy, locale)}`,
+    english ? `- **Base image**: ${critique.imageName || 'Untitled render'} (${imgW} × ${imgH})`
+      : `- **底图信息**：${critique.imageName || '未命名产出图'}（${imgW} × ${imgH}）`,
+    english ? `- **Feedback**: ${items.length} open${resolvedCount > 0 ? ` (${resolvedCount} resolved)` : ''}`
+      : `- **反馈统计**：待处理 ${items.length} 项${resolvedCount > 0 ? `（已解决 ${resolvedCount} 项）` : ''}`,
   ];
   if (strategy === 'iterative-restore' && critique.targetImageName) {
-    lines.push(`- **复原目标图**：${critique.targetImageName}`);
+    lines.push(`${english ? '- **Restoration target**: ' : '- **复原目标图**：'}${critique.targetImageName}`);
   }
   if (imgW !== width || imgH !== height) {
-    lines.push(`- **标注坐标参考**：${width} × ${height} 的画板（底图等比居中）`);
+    lines.push(english ? `- **Annotation coordinates**: ${width} × ${height} board (base image centered and scaled proportionally)`
+      : `- **标注坐标参考**：${width} × ${height} 的画板（底图等比居中）`);
   }
 
   if (critique.globalNote.trim()) {
-    lines.push(`- **整体感受与偏差**：${critique.globalNote.trim()}`);
+    lines.push(`${english ? '- **Overall feedback**: ' : '- **整体感受与偏差**：'}${critique.globalNote.trim()}`);
   }
 
   const context = critique.sourceContext;
   if (!appendSourceContextSection(lines, doc)) {
-    lines.push('- **原图基底稿**：未提供（无 PNG 元数据且未手动填入）');
+    lines.push(english ? '- **Original prompt**: Unavailable (no PNG metadata or manual entry)' : '- **原图基底稿**：未提供（无 PNG 元数据且未手动填入）');
   }
 
-  lines.push('', '### 局部差异清单（与附带标注图 `annotated.png` 上的编号徽章一一对应）');
+  lines.push('', english ? '### Local Edits (Numbered on `annotated.png`)' : '### 局部差异清单（与附带标注图 `annotated.png` 上的编号徽章一一对应）');
 
   if (items.length === 0) {
-    lines.push('（当前未标注局部差异框）');
+    lines.push(english ? '(No local edits marked)' : '（当前未标注局部差异框）');
   } else {
     items.forEach((item, idx) => {
-      const actualDesc = describeSpatialPosition(item.actualBbox, width, height);
-      const header = `${idx + 1}. **#${idx + 1} [${CRITIQUE_OP_LABELS[item.op]}] ${item.label || '局部区域'}${critiqueReferenceTag(doc, item)}**`;
+      const actualDesc = describeSpatialPosition(item.actualBbox, width, height, locale);
+      const opLabel = (english ? CRITIQUE_OP_EN : CRITIQUE_OP_LABELS)[item.op];
+      const header = `${idx + 1}. **#${idx + 1} [${opLabel}] ${item.label || (english ? 'Local area' : '局部区域')}${critiqueReferenceTag(doc, item)}**`;
       lines.push(header);
-      lines.push(`   - 当前位置：${actualDesc}，坐标 \`[${item.actualBbox.map(Math.round).join(', ')}]\``);
+      lines.push(`${english ? '   - Actual position: ' : '   - 当前位置：'}${actualDesc}${english ? ', coordinates ' : '，坐标 '}\`[${item.actualBbox.map(Math.round).join(', ')}]\``);
 
       if (item.op === 'move' && item.targetBbox) {
-        const targetDesc = describeSpatialPosition(item.targetBbox, width, height);
+        const targetDesc = describeSpatialPosition(item.targetBbox, width, height, locale);
         const a = normalizeBBox(item.actualBbox);
         const t = normalizeBBox(item.targetBbox);
         const dx = Math.round((t[0] + t[2]) / 2 - (a[0] + a[2]) / 2);
@@ -464,23 +532,24 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
         const newArea = getAreaRatio(t, width, height);
         const scaleRatio = oldArea > 0 ? (newArea / oldArea).toFixed(2) : '1.00';
 
-        const dxText = dx === 0 ? '水平不动' : dx > 0 ? `向右移 ${dx}px` : `向左移 ${Math.abs(dx)}px`;
-        const dyText = dy === 0 ? '垂直不动' : dy > 0 ? `向下移 ${dy}px` : `向上移 ${Math.abs(dy)}px`;
-
         lines.push(
-          `   - 期望目标：${targetDesc}，坐标 \`[${t.map(Math.round).join(', ')}]\``,
-          `   - 几何变化：${dxText}、${dyText}，面积比例约 ${scaleRatio}×`,
+          `${english ? '   - Target position: ' : '   - 期望目标：'}${targetDesc}${english ? ', coordinates ' : '，坐标 '}\`[${t.map(Math.round).join(', ')}]\``,
+          describeDisplacement(dx, dy, scaleRatio, locale),
         );
       }
 
       if (item.comment.trim()) {
-        lines.push(`   - 修改意图：${item.comment.trim()}`);
+        lines.push(`${english ? '   - Intended edit: ' : '   - 修改意图：'}${item.comment.trim()}`);
       }
     });
   }
 
   appendVectorsSection(lines, doc);
   appendReferencesSection(lines, doc);
+  if (english) {
+    appendEnglishCritiqueGuidance(lines, critique, strategy);
+    return lines.join('\n');
+  }
   lines.push('', '### prompt-atelier 行动指引');
   if (strategy === 'reference-remix') {
     lines.push(context?.positivePrompt.trim() ? '> 用户选择以当前图片作为**构图与氛围参考**。'
@@ -502,4 +571,39 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
   }
 
   return lines.join('\n');
+}
+
+function describeDisplacement(dx: number, dy: number, scaleRatio: string, locale: BoardLocale): string {
+  if (locale === 'en') {
+    const horizontal = dx === 0 ? 'no horizontal shift' : `${Math.abs(dx)} px ${dx > 0 ? 'right' : 'left'}`;
+    const vertical = dy === 0 ? 'no vertical shift' : `${Math.abs(dy)} px ${dy > 0 ? 'down' : 'up'}`;
+    return `   - Geometry change: ${horizontal}, ${vertical}, area ratio ~${scaleRatio}×`;
+  }
+  const horizontal = dx === 0 ? '水平不动' : dx > 0 ? `向右移 ${dx}px` : `向左移 ${Math.abs(dx)}px`;
+  const vertical = dy === 0 ? '垂直不动' : dy > 0 ? `向下移 ${dy}px` : `向上移 ${Math.abs(dy)}px`;
+  return `   - 几何变化：${horizontal}、${vertical}，面积比例约 ${scaleRatio}×`;
+}
+
+function appendEnglishCritiqueGuidance(
+  lines: string[], critique: AtelierBoardDocument['critique'], strategy: ReturnType<typeof effectiveCritiqueStrategy>,
+) {
+  const hasPrompt = Boolean(critique.sourceContext?.positivePrompt.trim());
+  lines.push('', '### Next Steps in prompt-atelier');
+  if (strategy === 'reference-remix') {
+    lines.push(hasPrompt
+      ? '> Use the current image as a **composition and mood reference**.'
+      : '> The original prompt is unavailable. Use the current image as a **composition and mood reference**.');
+    lines.push('> Preserve the overall composition and all `LOCK` regions. Apply the `FIX / MOVE / ADD` notes in a complete new prompt. Details in unlocked areas may vary. Use `sync_prompt_to_board` to save the complete prompt for the next round.');
+  } else if (strategy === 'iterative-restore') {
+    lines.push(`> The user is **iteratively restoring a target image** (round ${critique.round}).`);
+    if (hasRestoreComparison(critique)) {
+      lines.push('> Call `get_board_state` to compare the **original target** with **this round’s annotated render**. Check the remaining differences in composition, lighting, color, texture, and local detail.');
+    }
+    lines.push(hasPrompt
+      ? '> Revise the previous base prompt using the edit list, preserve all `LOCK` regions, and deliver a complete new prompt.'
+      : '> Analyze the target’s composition, subjects, poses, lighting, color, and materials. Apply the edit list to produce the first restoration prompt.');
+    lines.push('> Call `sync_prompt_to_board` to save the new prompt for the next round.');
+  } else {
+    lines.push('> Use the annotated image and edit list to revise the base prompt. Identify the visible differences, apply the requested edits and any adjustments they require, and preserve all `LOCK` regions and other settings. Deliver the complete revised prompt and use `sync_prompt_to_board` to save it for the next round.');
+  }
 }

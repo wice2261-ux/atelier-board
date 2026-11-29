@@ -1,12 +1,13 @@
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { referenceSheetInputs } from '../core/reference-sheet';
-import { draftOrder, openItems, REFERENCE_ROLE_SHORT_LABELS, type AtelierBoardDocument, type BBoxXYXY,
-  CANVAS_SIZE_ERROR, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
+import { draftOrder, openItems, draftKindLabel, referenceRoleShortLabel, resolveBoardLocale, vectorKindLabel,
+  type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, canvasSizeError, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
 import { badgeMetrics, boxRect, colors, draftKinds, GRID, moveArrow, placeBadge,
   vectorAppearance, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from './geometry';
 
 export interface SnapshotOptions {
+  locale?: BoardLocale;
   viewScale?: number;
   showGrid?: boolean;
   ghostOpacity?: number;
@@ -79,22 +80,24 @@ async function decodeReference(asset: ReferenceAsset): Promise<HTMLImageElement 
   }
 }
 
-async function exportPng(canvas: HTMLCanvasElement) {
+async function exportPng(canvas: HTMLCanvasElement, locale: BoardLocale) {
   const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(result => result ? resolve(result) : reject(new Error('无法生成标注 PNG')), 'image/png');
+    canvas.toBlob(result => result ? resolve(result) : reject(new Error(locale === 'en' ? 'Could not export the annotated PNG.' : '无法生成标注 PNG')), 'image/png');
   });
   return { blob, dataUrl: canvas.toDataURL('image/png') };
 }
 
 export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options: SnapshotOptions = {}): Promise<{ blob: Blob; dataUrl: string }> {
+  const locale = resolveBoardLocale(options.locale ?? doc.locale);
+  const english = locale === 'en';
   const { width, height } = doc.canvas;
-  if (!isValidCanvasSize(width, height)) throw new Error(CANVAS_SIZE_ERROR);
+  if (!isValidCanvasSize(width, height)) throw new Error(canvasSizeError(locale));
   const exportUnit = Math.max(1, Math.min(width, height) / 720);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法创建 Canvas 2D');
+  if (!ctx) throw new Error(english ? 'Could not create a 2D canvas.' : '无法创建 Canvas 2D');
   const size = Math.max(14, Math.round(Math.min(width, height) / 44));
   const draft = doc.mode === 'draft';
   ctx.fillStyle = '#171820';
@@ -129,7 +132,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       ctx.font = `${size}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('底图解码失败', width / 2, height / 2, width);
+      ctx.fillText(english ? 'Base image decode failed' : '底图解码失败', width / 2, height / 2, width);
     } finally {
       ctx.restore();
     }
@@ -218,8 +221,8 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     ctx.restore();
   }
 
-  const issues = draft && doc.outputIntent === 'regional-area' ? validateForRegionalLayout(doc)
-    : draft && doc.outputIntent === 'moss-layout-json' ? validateForMossLayout(doc) : [];
+  const issues = draft && doc.outputIntent === 'regional-area' ? validateForRegionalLayout(doc, locale)
+    : draft && doc.outputIntent === 'moss-layout-json' ? validateForMossLayout(doc, locale) : [];
   const errors = new Set(issues.filter(issue => issue.level === 'error').map(issue => issue.elementId));
   if (draft) {
     layers.forEach(({ layer }) => frame(layer.bbox, errors.has(layer.id) ? colors.fix : colors[layer.kind], errors.has(layer.id), !layer.reference));
@@ -255,7 +258,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#181921';
         ctx.fillStyle = '#f5f5f8';
-        const label = `#${number} ${layer.label || draftKinds[layer.kind]}`;
+        const label = `#${number} ${layer.label || (english ? draftKindLabel(layer.kind, locale) : draftKinds[layer.kind])}`;
         ctx.strokeText(label, x + 4 * exportUnit, y + 14 * exportUnit);
         ctx.fillText(label, x + 4 * exportUnit, y + 14 * exportUnit);
         ctx.restore();
@@ -288,7 +291,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     layers.forEach(({ layer, number }) => {
       const color = errors.has(layer.id) ? colors.fix : colors[layer.kind];
       const asset = layer.reference && assetMap.get(layer.reference.assetId);
-      const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || draftKinds[layer.kind]}${layer.locked ? ' · LOCK' : ''}`;
+      const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || (english ? draftKindLabel(layer.kind, locale) : draftKinds[layer.kind])}${layer.locked ? ' · LOCK' : ''}`;
       badge(layer.bbox, `#${number}`, label, color);
     });
   } else {
@@ -299,12 +302,16 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       badge(item.actualBbox, `#${index + 1} ${item.op.toUpperCase()}`, label, colors[item.op]);
     });
   }
-  vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, vectorKinds[vector.kind], vectorColors[vector.kind]));
-  return exportPng(canvas);
+  vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, english ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorColors[vector.kind]));
+  return exportPng(canvas, locale);
 }
 
-export async function renderReferenceSheet(doc: AtelierBoardDocument): Promise<{ blob: Blob; dataUrl: string } | null> {
+export const renderBoardSnapshot = renderAnnotatedSnapshot;
+
+export async function renderReferenceSheet(doc: AtelierBoardDocument, options: Pick<SnapshotOptions, 'locale'> = {}): Promise<{ blob: Blob; dataUrl: string } | null> {
   if (!doc.references?.length) return null;
+  const locale = resolveBoardLocale(options.locale ?? doc.locale);
+  const english = locale === 'en';
   const { assets, clips, critiqueAssetIds } = referenceSheetInputs(doc);
   const columns = assets.length === 1 ? 1 : assets.length <= 4 ? 2 : 3;
   const cellWidth = 480;
@@ -316,7 +323,7 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument): Promise<{
   canvas.width = columns * cellWidth;
   canvas.height = Math.ceil(assets.length / columns) * cellHeight;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法创建参考拼版');
+  if (!ctx) throw new Error(english ? 'Could not create the reference collage.' : '无法创建参考拼版');
   ctx.fillStyle = '#171820';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const images = await Promise.all(assets.map(decodeReference));
@@ -324,12 +331,12 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument): Promise<{
   assets.forEach((asset, index) => {
     const bindings = clips.filter(clip => clip.reference.assetId === asset.id);
     const usedRoles = new Set(bindings.flatMap(({ reference }) =>
-      reference.role === 'none' ? [] : [REFERENCE_ROLE_SHORT_LABELS[reference.role]]));
-    if (critiqueAssetIds.includes(asset.id)) usedRoles.add('挑刺参考');
+      reference.role === 'none' ? [] : [referenceRoleShortLabel(reference.role, locale)]));
+    if (critiqueAssetIds.includes(asset.id)) usedRoles.add(english ? 'Critique reference' : '挑刺参考');
     const hidden = bindings.length > 0 && bindings.every(({ reference }) => !reference.visible);
     const prefix = `Ref ${asset.code} · `;
-    const details = [...usedRoles].join(' / ') || (bindings.length === 0 ? '素材' : '');
-    const suffix = `${details ? ` · ${details}` : ''}${hidden ? ' · 画布已隐藏' : ''}`;
+    const details = [...usedRoles].join(' / ') || (bindings.length === 0 ? (english ? 'Asset' : '素材') : '');
+    const suffix = `${details ? ` · ${details}` : ''}${hidden ? (english ? ' · Hidden on canvas' : ' · 画布已隐藏') : ''}`;
 
     ctx.save();
     ctx.translate(index % columns * cellWidth, Math.floor(index / columns) * cellHeight);
@@ -351,7 +358,7 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument): Promise<{
     const image = images[index];
     if (!image) {
       ctx.fillStyle = '#b8bac8';
-      ctx.fillText('源图解码失败', padding, bodyHeight / 2);
+      ctx.fillText(english ? 'Source decode failed' : '源图解码失败', padding, bodyHeight / 2);
       ctx.restore();
       return;
     }
@@ -379,8 +386,8 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument): Promise<{
       const [x1, y1, x2, y2] = reference.cropBbox;
       const box: BBoxXYXY = [...project([x1, y1]), ...project([x2, y2])];
       const vectors = reference.sourceVectors.map(vector => ({ ...vector, from: project(vector.from), to: project(vector.to) }));
-      const prefix = scope === 'draft' ? '#' : 'C#';
-      const dimension = reference.role === 'none' ? '' : ` ${REFERENCE_ROLE_SHORT_LABELS[reference.role]}`;
+      const prefix = scope === 'draft' ? '#' : english ? 'Critique #' : 'C#';
+      const dimension = reference.role === 'none' ? '' : ` ${referenceRoleShortLabel(reference.role, locale)}`;
       const cropColor = scope === 'draft' ? '#71ead0' : '#ffac83';
       return { box, vectors, cropColor, title: `${prefix}${number}${dimension}` };
     });
@@ -398,10 +405,10 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument): Promise<{
     }
     for (const { title, box, cropColor, vectors } of annotations) {
       label(title, box, cropColor);
-      for (const vector of vectors) label(vectorKinds[vector.kind], vectorBadgeAnchor(vector), vectorColors[vector.kind]);
+      for (const vector of vectors) label(english ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorBadgeAnchor(vector), vectorColors[vector.kind]);
     }
     ctx.restore();
   });
-  return exportPng(canvas);
+  return exportPng(canvas, locale);
 }
 

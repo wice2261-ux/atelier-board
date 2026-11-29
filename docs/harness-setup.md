@@ -1,63 +1,62 @@
-# 5 大 Agent Harness 接入指南
+> **Language**: **English** | [简体中文](./harness-setup.zh-CN.md)
 
-Atelier Board 的后端（`server/dist/mcp-server.mjs`）是一个**零外部运行时依赖**的单文件 ESM MCP Server，同时内建两套通道：
-- **MCP App 原生 UI 资源**（`ui://atelier-board/app.html`）：在支持 MCP Apps 的宿主（如 Google Antigravity）中直接在侧边栏嵌入画板；
-- **Local Bridge 本地 HTTP + SSE 服务**（默认 `http://127.0.0.1:4173`，端口被占用时自动顺延尝试 `4173–4182`）：可在浏览器中与 Claude Desktop、Claude Code、Codex CLI 等宿主实时双向同步。
+# Multi-Harness Setup Guide
 
-DeepSeek Harness 的 Cordis 插件直接在宿主 Web 服务挂载 Local Bridge，并在左侧栏提供画板入口。
+Atelier Board's server (`server/dist/mcp-server.mjs`) is a **zero-runtime-dependency** single-file ESM MCP server with two built-in channels:
+- **MCP Apps Embedded UI (`ui://atelier-board/app.html`)**: Renders the board natively inside MCP Apps hosts such as Google Antigravity and Codex Desktop.
+- **Local Bridge (HTTP + SSE, default `http://127.0.0.1:4173`, auto-probing `4173–4182`)**: Opens in any browser for real-time bidirectional sync with Claude Desktop, Claude Code, Codex CLI, or manual DSH MCP setups.
+
+For **DeepSeek Harness (DSH)**, the dedicated Cordis plugin mounts Local Bridge directly inside DSH's web server and adds a permanent **Atelier Board** icon in the left sidebar—no agent call required to open the canvas.
 
 ---
 
-## 前置构建
+## Building from Source (or Using Release Bundles)
 
-若你从源码拉取仓库，先构建单文件前端、MCP 服务端和 DSH 插件（Node.js 20+）：
+Skip this step if you downloaded a prebuilt bundle from GitHub Releases. Otherwise (Node.js 20+):
 
 ```bash
 npm install
 npm run build:all
 ```
 
-源码构建会生成以下产物。下载对应的 Release 包即可跳过构建。
-- `dist-singlefile/index.html`：单文件离线/内嵌画板前端
-- `server/dist/mcp-server.mjs`：MCP Server + Local Bridge 服务端
-- `plugins/dsh-atelier-board/`：包含内核、画板与工作流技能的 Cordis 插件目录
+To assemble all 6 prebuilt release bundles and `release/SHA256SUMS.txt`:
 
-运行 `npm run pack:release` 会先清空旧目录并在 `release/` 生成六个唯一分发产物及校验文件 `SHA256SUMS.txt`：
+```bash
+npm run pack:release
+```
 
-1. `atelier-board-v0.1.0.zip`（通用免构建包）
-2. `dsh-atelier-board-v0.1.0.zip`（DSH 原生侧栏插件包）
-3. `atelier-board-antigravity-plugin-v0.1.0.zip`（Antigravity 插件包）
-4. `atelier-board-codex-plugin-v0.1.0.zip`（Codex 桌面端插件包）
-5. `atelier-board-claude-code-plugin-v0.1.0.zip`（Claude Code 插件包）
-6. `atelier-board-standalone-v0.1.0.html`（纯离线单文件 HTML）
-7. `SHA256SUMS.txt`（以上 6 个产物的 SHA-256 校验清单）
+Generated artifacts in `release/`:
+1. `atelier-board-v0.1.1.zip` — universal prebuilt bundle (all docs & harness templates)
+2. `dsh-atelier-board-v0.1.1.zip` — DeepSeek Harness native sidebar plugin
+3. `atelier-board-antigravity-plugin-v0.1.1.zip` — Google Antigravity standalone plugin
+4. `atelier-board-codex-plugin-v0.1.1.zip` — Codex Desktop standalone plugin
+5. `atelier-board-claude-code-plugin-v0.1.1.zip` — Claude Code standalone plugin
+6. `atelier-board-standalone-v0.1.1.html` — pure offline single-file HTML
+7. `SHA256SUMS.txt` — SHA-256 checksums for all 6 artifacts
 
-> **路径自动发现**：当 `server/dist/mcp-server.mjs` 与 `dist-singlefile/index.html` 保持仓库默认相对目录时，服务端会自动定位前端 HTML，无需手动指定 `ATELIER_BOARD_HTML`。如需把单文件放到自定义位置，可通过环境变量 `ATELIER_BOARD_HTML=/path/to/index.html` 或参数 `--html=/path/to/index.html` 指定。
+> **Automatic HTML discovery**: When `server/dist/mcp-server.mjs` and `dist-singlefile/index.html` keep their default relative layout, the server locates the frontend automatically. Override anytime via `ATELIER_BOARD_HTML=/path/to/index.html` or `--html=/path/to/index.html`.
 
-### 常用启动参数
+### Server CLI Flags
 
-| 参数 / 环境变量 | 默认值 | 说明 |
+| Flag / Env Var | Default | Description |
 | --- | --- | --- |
-| `--data-dir=<dir>` | 系统临时/默认数据目录 | 指定画板状态、语义稿、MOSS/区域 JSON、标注图与参考拼版的落盘目录 |
-| `--http-port=<port>` | `4173`（冲突自动试至 `4182`） | 指定 Local Bridge 监听端口；传 `0` 可关闭 Local Bridge 仅保留 MCP App |
-| `--html=<path>` / `ATELIER_BOARD_HTML` | 自动相对定位 `dist-singlefile/index.html` | 指定画板前端 HTML 路径 |
-| `--no-app-tools` | 关闭 | 仅注册 4 个业务工具，不注册 MCP Apps 内部同步工具（`app_get_state` / `app_sync_state`）与 `ui://` 资源；推荐用于纯 `stdio` + Local Bridge 宿主 |
-| `--bridge-only` | 关闭 | 不走 stdio MCP，仅独立启动本地 HTTP + SSE 画板服务（适合浏览器调试或离线目录同步） |
+| `--data-dir=<dir>` | Default temp/data directory | Persistence directory for state JSON, semantic brief, MOSS/regional JSON, annotated PNG, and reference sheet |
+| `--http-port=<port>` | `4173` (auto-probes up to `4182`) | Local Bridge port; pass `0` to disable Local Bridge and keep MCP App only |
+| `--html=<path>` / `ATELIER_BOARD_HTML` | Auto-resolved `dist-singlefile/index.html` | Custom frontend HTML path |
+| `--no-app-tools` | Off | Registers **only the 4 business tools** (omits `app_get_state`, `app_sync_state`, and `ui://` resource); recommended for pure `stdio` + Local Bridge hosts |
+| `--bridge-only` | Off | Starts Local Bridge HTTP + SSE only without stdio MCP |
 
 ---
 
-## 1. Google Antigravity（原生侧边栏 MCP App）
+## 1. Google Antigravity (Native Sidebar MCP App)
 
-Antigravity 原生支持 MCP Apps 侧边栏（`aux_pane`）与全页入口（`global`），推荐以插件目录方式安装，使用 `${PLUGIN_ROOT}` 与 `${PLUGIN_DATA}` 变量消除任何绝对路径硬编码。
+Antigravity natively renders MCP Apps in `aux_pane` and `global` slots using `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` (zero hardcoded paths).
 
-### 安装步骤
-1. 创建插件目录 `~/.gemini/config/plugins/atelier-board/`；
-2. 将构建产物复制到插件目录：
-   - `dist-singlefile/index.html` → `~/.gemini/config/plugins/atelier-board/dist-singlefile/index.html`
-   - `server/dist/mcp-server.mjs` → `~/.gemini/config/plugins/atelier-board/server/dist/mcp-server.mjs`
-3. 复制 [插件模板](../examples/antigravity-plugin/)内的 `plugin.json`、`mcp_config.json` 和 `assets/` 到该目录。若需要通用工作流技能，将 [技能模板](./SKILL_TEMPLATE.md) 复制为 `skills/atelier-board-workflow/SKILL.md`。
+### Option A: Prebuilt Release Zip
+Extract `atelier-board-antigravity-plugin-v0.1.1.zip` directly into `~/.gemini/config/plugins/atelier-board/`.
 
-核心 `mcp_config.json` 示例：
+### Option B: Manual Assembly from Source
+Copy `dist-singlefile/index.html`, `server/dist/mcp-server.mjs`, [examples/antigravity-plugin/](../examples/antigravity-plugin/) (`plugin.json`, `mcp_config.json`, `assets/`), and optionally copy [SKILL_TEMPLATE.md](./SKILL_TEMPLATE.md) to `skills/atelier-board-workflow/SKILL.md`.
 
 ```json
 {
@@ -77,17 +76,15 @@ Antigravity 原生支持 MCP Apps 侧边栏（`aux_pane`）与全页入口（`gl
 }
 ```
 
-配置完成后在 Antigravity 对话中直接说「打开 Atelier Board 画板」，Agent 调用 `open_atelier_board` 即可在右侧栏直接拉起画板。
+Ask Antigravity to *"Open Atelier Board"*—`open_atelier_board` launches the canvas in the side pane.
 
 ---
 
 ## 2. Claude Desktop
 
-编辑 Claude Desktop 配置文件：
-- **macOS**：`~/Library/Application Support/Claude/claude_desktop_config.json`
-- **Windows**：`%APPDATA%\Claude\claude_desktop_config.json`
-
-在 `mcpServers` 中添加（将 `/path/to/atelier-board` 替换为你的实际目录）：
+Edit your Claude Desktop config:
+- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
 
 ```json
 {
@@ -104,65 +101,43 @@ Antigravity 原生支持 MCP Apps 侧边栏（`aux_pane`）与全页入口（`gl
 }
 ```
 
-重启 Claude Desktop 后，在对话中让 Claude 调用 `open_atelier_board`，它会返回 `Local Bridge: http://127.0.0.1:4173`；用浏览器打开该地址，点击画板里的「提交给画室」后，通知 Claude 调用 `get_board_state` 即可实时读取你的画布和标注图。（若你的 Claude Desktop 版本启用了 MCP Apps 内嵌渲染，可省略 `--no-app-tools`。）
+Restart Claude Desktop, ask Claude to call `open_atelier_board`, and open the returned `Local Bridge` URL in your browser. *(If your Claude Desktop version supports MCP Apps inline rendering, you may omit `--no-app-tools`.)*
 
 ---
 
 ## 3. Claude Code
 
-解压 `atelier-board-claude-code-plugin-v0.1.0.zip`，通过插件目录加载 MCP 服务和工作流技能（已默认开启 `--no-app-tools` 仅暴露 4 个业务工具）。
+### Option A: Prebuilt Plugin Bundle (Recommended)
+Extract `atelier-board-claude-code-plugin-v0.1.1.zip` (preconfigured with `${CLAUDE_PLUGIN_ROOT}` and `--no-app-tools`):
 
 ```bash
 claude --plugin-dir /path/to/atelier-board-claude-code-plugin
 ```
 
-调用 `open_atelier_board` 后，在浏览器打开工具返回的 Local Bridge 地址。
-
-### 单独注册 MCP 服务
+### Option B: Standalone MCP Registration
 
 ```bash
 claude mcp add atelier-board -- node /path/to/atelier-board/server/dist/mcp-server.mjs --http-port=4173 --no-app-tools
 ```
 
-也可以使用项目级 `.mcp.json`。
-
-在工作区根目录创建或更新 `.mcp.json`：
-
-```json
-{
-  "mcpServers": {
-    "atelier-board": {
-      "command": "node",
-      "args": [
-        "/path/to/atelier-board/server/dist/mcp-server.mjs",
-        "--http-port=4173",
-        "--no-app-tools"
-      ]
-    }
-  }
-}
-```
-
-若需要让 Claude Code 自动遵循画板协同规范，可将 [docs/SKILL_TEMPLATE.md](./SKILL_TEMPLATE.md) 复制到 `.claude/skills/atelier-board-workflow/SKILL.md`。
+Or use a workspace `.mcp.json` (see [examples/claude-code/.mcp.json](../examples/claude-code/.mcp.json)). Copy [SKILL_TEMPLATE.md](./SKILL_TEMPLATE.md) to `.claude/skills/atelier-board-workflow/SKILL.md` to enable the workflow skill.
 
 ---
 
 ## 4. Codex
 
-### 桌面端插件
-
-解压 `atelier-board-codex-plugin-v0.1.0.zip`（内置 `.agents/plugins/marketplace.json` 与 `cwd: "."`），可通过官方 CLI 注册本地市场并安装，也可在桌面端插件市场添加：
+### Codex Desktop Plugin (Recommended)
+Extract `atelier-board-codex-plugin-v0.1.1.zip` (includes `.agents/plugins/marketplace.json`, `.codex-plugin/plugin.json`, `cwd: "."`, and `openai/ui` sidebar/panel metadata), then install via the official CLI:
 
 ```bash
 codex plugin marketplace add /path/to/atelier-board-codex-plugin
 codex plugin add atelier-board@atelier-board
 ```
 
-插件随包提供 MCP 服务和工作流技能，并声明了 `openai/ui` 侧栏与面板入口（入口显示取决于桌面端对 `openai/ui` 的支持），同时也可通过 `open_atelier_board` 获取 Local Bridge 浏览器地址。
+Restart Codex Desktop to activate the plugin and its bundled `atelier-board-workflow` skill.
 
-### 命令行手动配置
-
-编辑 `~/.codex/config.toml`，追加以下段落（Windows 路径建议使用正斜杠 `/` 或单引号原始字符串）：
+### Codex CLI Manual Config
+Append to `~/.codex/config.toml` (use forward slashes `/` on Windows):
 
 ```toml
 [mcp_servers.atelier_board]
@@ -170,33 +145,27 @@ command = "node"
 args = [
   "/path/to/atelier-board/server/dist/mcp-server.mjs",
   "--http-port=4173",
-  "--no-app-tools"
+  "--no-app-tools",
 ]
 ```
-
-启动 Codex 后，调用 `open_atelier_board` 获取 `Local Bridge` 链接并在浏览器中打开画板，即可与 Codex 双向协同（AI 可通过 `push_draft_to_board` 与 `sync_prompt_to_board` 实时推送构图与提示词到浏览器画板）。
 
 ---
 
 ## 5. DeepSeek Harness (DSH)
 
-### 原生侧栏插件（推荐）
-
-解压 `dsh-atelier-board-v0.1.0.zip`，确认插件目录下直接包含 `package.json`。使用 DSH 官方命令（或 `pnpm`）安装到目标 profile：
+### Native Sidebar Plugin (Recommended)
+Extract `dsh-atelier-board-v0.1.1.zip` (ensure the folder directly contains `package.json`) and install it into your target profile:
 
 ```bash
 dsh plugin --profile desktop add /path/to/dsh-atelier-board
 ```
 
-重启 DSH 后点击左侧栏常驻的 **「Atelier Board」** 图标即可独立打开画板，无需先由 AI 启动。点击画板内的「提交给画室」会先保存当前状态与 PNG，再按画板版本去重并串行触发 DSH 对话草稿（保留已有未发送草稿，不会强行覆盖）。
+Restart DeepSeek Harness and click **Atelier Board** in the left sidebar anytime—no agent trigger needed. Clicking **Push to Studio** saves the board + PNGs and queues a draft prompt into DSH without overwriting existing unsent drafts (deduplicated by board revision). The canvas language also syncs automatically with DSH's locale.
 
-已手动配置旧版 MCP 接入的用户请移除旧 `mcp-atelier-board` 条目，避免同一会话出现两套画板工具。
+> If you previously configured manual `mcp-atelier-board` in `cordis.patch.yml`, remove that older entry to avoid duplicate tools.
 
-### 手动 MCP 接入
-
-也可以通过 `@deepseek-ai/dsh-mcp-client` 使用通用包中的 stdio MCP Server，并在浏览器打开 Local Bridge。
-
-编辑对应 profile 的 patch 文件（通常为 `~/.dsh/profiles/desktop/cordis.patch.yml`，也可直接参考 [examples/dsh/cordis.patch.snippet.yml](../examples/dsh/cordis.patch.snippet.yml)），在文件末尾追加：
+### Manual MCP Integration (Alternative)
+Append [examples/dsh/cordis.patch.snippet.yml](../examples/dsh/cordis.patch.snippet.yml) to `~/.dsh/profiles/desktop/cordis.patch.yml`:
 
 ```yaml
 - insert:
@@ -213,33 +182,24 @@ dsh plugin --profile desktop add /path/to/dsh-atelier-board
         toolCallTimeoutMs: 60000
 ```
 
-保存并重启 DeepSeek Harness 后，模型将获得以下 4 个业务工具：
-- `mcp__atelier-board__open_atelier_board`
-- `mcp__atelier-board__get_board_state`
-- `mcp__atelier-board__push_draft_to_board`
-- `mcp__atelier-board__sync_prompt_to_board`
+---
 
-在对话中让 DSH 先调用 `mcp__atelier-board__open_atelier_board`，在浏览器打开返回的 `Local Bridge` 链接即可开始实时交互。
+## 6. Offline / Zero-MCP Mode
+
+Works with any web chat UI (ChatGPT, Gemini, DeepSeek Web, etc.):
+- **Double-click** `atelier-board-standalone-v0.1.1.html` (or run `npm run bridge`);
+- **Clipboard export**: Copy Markdown semantic brief, MOSS single-line JSON, Regional Area JSON, `annotated.png`, or `reference-sheet.png` directly;
+- **Local directory sync**: In Chrome / Edge, click **Sync to Local Folder** (File System Access API) to keep files synced on disk; stale optional exports are cleaned automatically when removed or invalidated.
 
 ---
 
-## 6. 纯离线 / 零 MCP 兜底模式
+## Troubleshooting
 
-即使你的对话环境不支持任何 MCP（例如网页版 ChatGPT / Gemini / DeepSeek 网页端），Atelier Board 依然可以独立运行：
-
-- **双击打开**：直接用浏览器打开单文件 `dist-singlefile/index.html`（或运行 `npm run bridge` 在 `http://127.0.0.1:4173` 打开）；
-- **剪贴板交互**：在画板右侧「手动导出 / 兜底工具」中一键复制语义稿（Markdown）、MOSS 单行 JSON、通用区域 JSON，以及复制/下载 `annotated.png` 与 `reference-sheet.png` 贴给任意 AI；
-- **本地目录同步**：在 Chrome / Edge 中点击「同步到本地目录」（基于 File System Access API），一键将 `atelier-context.md`、`annotated.png`、`reference-sheet.png` 等产物同步到指定目录；当参考图清空或切换输出意图时，画板会自动清理该目录中已失效的托管旧产物。
-
----
-
-## 常见问题排查
-
-1. **浏览器打不开 `http://127.0.0.1:4173`**：
-   - 先调用一次 `open_atelier_board`，查看返回的 `Local Bridge:` 实际端口（当 `4173` 被占用时，服务端会自动顺延监听 `4174–4182`）；
-   - 确认 Node.js 版本为 `20+`，且 `server/dist/mcp-server.mjs` 与 `dist-singlefile/index.html` 均已构建。
-2. **工具数量与模型可见性说明**：
-   - **DSH 原生插件**与**传入 `--no-app-tools` 的纯 `stdio` 模式**仅注册 4 个业务工具（`open_atelier_board`、`get_board_state`、`push_draft_to_board`、`sync_prompt_to_board`）；
-   - **默认 MCP App 模式**（如 Antigravity / Codex 桌面端插件）会额外注册 2 个供内嵌 UI 通信的内部工具（`app_get_state` / `app_sync_state`，标记 `_meta.ui.visibility: ["app"]`），遵循 MCP Apps 规范的宿主会自动对模型隐藏它们；若宿主不支持该过滤，请在配置参数中追加 `--no-app-tools`。
-3. **Antigravity 中想把源码目录直接当开发环境联调**：
-   - 可在本地插件的 `mcp_config.json` 中临时指向你的源码构建产物，并在每次修改源码后执行 `npm run build:all` 重新生成单文件与服务端 bundle。
+1. **Browser cannot reach `http://127.0.0.1:4173`**:
+   - Call `open_atelier_board` and check the returned `Local Bridge:` port (if `4173` is busy, the server probes `4174–4182` automatically).
+   - Verify Node.js `20+` and that `server/dist/mcp-server.mjs` and `dist-singlefile/index.html` exist.
+2. **Tool count & model visibility**:
+   - **Native DSH plugin** and **`--no-app-tools` stdio mode** expose strictly 4 business tools (`open_atelier_board`, `get_board_state`, `push_draft_to_board`, `sync_prompt_to_board`).
+   - **Default MCP App mode** additionally registers 2 internal UI sync tools (`app_get_state`, `app_sync_state`) marked `_meta.ui.visibility: ["app"]`; MCP Apps hosts hide them from the model automatically. If your host does not filter them, add `--no-app-tools`.
+3. **Verifying release checksums**:
+   - Compare downloaded files against `release/SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt` on Linux/macOS or `Get-FileHash` on Windows).

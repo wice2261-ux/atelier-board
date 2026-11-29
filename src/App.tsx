@@ -1,3 +1,4 @@
+import { LocaleProvider, useLocale } from './i18n/react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react';
 import { Aperture, FolderOpen, Grid2X2, Redo2, Save, Undo2 } from 'lucide-react';
 import { ClipboardFileAdapter } from './adapters/clipboard-file';
@@ -12,9 +13,9 @@ import { parseComfyMetadataFromPng, parseSourceMossDraft } from './core/comfy-me
 import { compileMossLayout, parseMossJsonToDraft } from './core/moss-compiler';
 import { compileRegionalLayout } from './core/regional-compiler';
 import { buildSemanticContext } from './core/semantic-lens';
-import { CANVAS_PRESETS, MAX_REFERENCE_ASSETS, VECTOR_KIND_LABELS, clampPoint, createId, createInitialDocument, draftOrder,
+import { CANVAS_PRESETS, MAX_REFERENCE_ASSETS, canvasPresetName, canvasSizeError, draftKindLabel, critiqueOpLabel, vectorKindLabel, clampPoint, createId, createInitialDocument, draftOrder,
   effectiveCritiqueStrategy, nextReferenceCode, resolveOpenItems, scaleBBox, scaleVector, type AtelierBoardDocument,
-  CANVAS_SIZE_ERROR, isValidCanvasSize, MAX_CANVAS_EDGE, type BBoxXYXY, type BoardMode, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
+  isValidCanvasSize, MAX_CANVAS_EDGE, type BBoxXYXY, type BoardMode, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
 import { createPosterExample } from './ui/example';
 import { Inspector, StudioActions, type UpdateDocument } from './ui/Inspector';
 import { ReferenceModal } from './ui/ReferenceModal';
@@ -80,11 +81,11 @@ function applyGhostDraft(doc: AtelierBoardDocument, draft: ReturnType<typeof par
   };
 }
 
-function imageData(file: File): Promise<string> {
+function imageData(file: File, errorMessage: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('无法读取底图'));
+    reader.onerror = () => reject(new Error(errorMessage));
     reader.readAsDataURL(file);
   });
 }
@@ -92,6 +93,7 @@ function imageData(file: File): Promise<string> {
 function Dimension({ label, value, regional, onChange }: {
   label: string; value: number; regional: boolean; onChange: (value: number) => void;
 }) {
+  const { t } = useLocale();
   const [pending, setPending] = useState(String(value));
   const next = Number(pending);
   const valid = isValidCanvasSize(next, 1);
@@ -105,16 +107,39 @@ function Dimension({ label, value, regional, onChange }: {
         setPending(String(value));
       }}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
-    {(!valid || misaligned) && <span className="dimension-warning" role="status">{valid ? `非 ${multiple} 倍数` : '需填 1–' + MAX_CANVAS_EDGE + ' 的整数'}</span>}
+    {(!valid || misaligned) && <span className="dimension-warning" role="status">{valid ? t('notMultiple', multiple) : t('dimensionRange', MAX_CANVAS_EDGE)}</span>}
   </label>;
 }
 
 export default function App() {
-  const [history, dispatch] = useReducer(historyReducer, null, (): History => ({ past: [], present: createInitialDocument(), future: [], coldStart: true }));
-  const doc = history.present;
+  return <LocaleProvider><Board /></LocaleProvider>;
+}
+
+function Board() {
+  const { locale, setLocale, t } = useLocale();
+  const translate = useRef(t);
+  translate.current = t;
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      if (event.origin !== window.location.origin || event.source !== window.parent || window.parent === window) return;
+      const { type, lang } = event.data ?? {};
+      if (type === 'atelier-board:locale' && (lang === 'zh' || lang === 'en')) setLocale(lang);
+    }
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [setLocale]);
+  const [history, dispatch] = useReducer(historyReducer, null, (): History => ({ past: [], present: createInitialDocument(undefined, locale), future: [], coldStart: true }));
+  const doc = useMemo(() => history.present.locale === locale
+    ? history.present : { ...history.present, locale }, [history.present, locale]);
+  const currentDocument = useRef(doc);
   const update: UpdateDocument = useCallback((change, coalesceKey) => dispatch({
-    type: 'edit', change, coalesceKey, editedAt: performance.now(),
-  }), []);
+    type: 'edit', coalesceKey, editedAt: performance.now(),
+    change(current) {
+      const localized = current.locale === locale ? current : { ...current, locale };
+      const next = change(localized);
+      return next === localized ? current : next;
+    },
+  }), [locale]);
   const [selection, select] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [snap, setSnap] = useState(true);
@@ -132,8 +157,8 @@ export default function App() {
   const [mossError, setMossError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<StageHandle>(null);
-  const clipboard = useRef(new ClipboardFileAdapter()).current;
-  const directory = useRef(new LocalDirectoryAdapter()).current;
+  const clipboard = useRef(new ClipboardFileAdapter(() => currentDocument.current.locale ?? 'zh')).current;
+  const directory = useRef(new LocalDirectoryAdapter(() => currentDocument.current.locale ?? 'zh')).current;
   const imageRequest = useRef(0);
   const [referenceEditor, setReferenceEditor] = useState<ReferenceEditor | null>(null);
   const [loadingReferences, setLoadingReferences] = useState(false);
@@ -143,7 +168,6 @@ export default function App() {
     setLoadingReferences(false);
     setReferenceEditor(null);
   }, []);
-  const currentDocument = useRef(doc);
   useEffect(() => {
     if (currentDocument.current.mode === 'critique' && doc.mode === 'draft' && doc.critique.imageDataUrl) {
       setUnderlay(previous => previous ?? true);
@@ -159,7 +183,7 @@ export default function App() {
       setGhostSettings(previous => previous.ghost && previous.opacity > 0 ? previous : { ghost: true, opacity: 0.45 });
     }
     dispatch({ type: 'remote', doc: next });
-    if (meta.overwroteLocalEdits) notify('检测到远端更新，已同步最新画板（可按 Ctrl+Z 撤销回刚才的本地改动）');
+    if (meta.overwroteLocalEdits) notify(translate.current('remoteOverwrite'));
   }, [notify, resetReferenceUi]);
 
   const draft = doc.mode === 'draft';
@@ -187,7 +211,7 @@ export default function App() {
   const realtime = useRealtimeBoard(doc, replaceRemote, renderSnapshot);
   const offline = !realtime.channel;
   const bridgeUrl = realtime.channel?.mode === 'mcp-app' ? realtime.bridgeUrl : undefined;
-  const connection = realtime.channel?.mode === 'mcp-app' ? '实时 · Antigravity' : offline ? '离线模式' : '实时 · Local Bridge';
+  const connection = realtime.channel?.mode === 'mcp-app' ? t('liveAntigravity') : offline ? t('offline') : t('liveBridge');
   const sourceContext = doc.critique.sourceContext;
   const sourceDraft = useMemo(() => sourceContext && parseSourceMossDraft(sourceContext, doc.canvas), [sourceContext, doc.canvas]);
   const compiled = mossMode ? compileMossLayout(doc) : null;
@@ -195,9 +219,9 @@ export default function App() {
   const issues = (compiled ?? regional)?.issues;
   const markdown = buildSemanticContext(doc);
   const showJson = issues !== undefined && previewMode === 'json';
-  const jsonLabel = regionalMode ? '区域 JSON' : 'MOSS JSON';
+  const jsonLabel = regionalMode ? t('regionalJson') : 'MOSS JSON';
   const jsonPreview = compiled?.finalSingleLineJson
-    ?? (regional?.valid ? regional.formattedJson : '请修正校验错误后生成区域 JSON。');
+    ?? (regional?.valid ? regional.formattedJson : t('fixRegional'));
   const preset = CANVAS_PRESETS.find(entry => entry.width === doc.canvas.width && entry.height === doc.canvas.height);
 
   useEffect(() => {
@@ -249,13 +273,13 @@ export default function App() {
     if (!sourceDraft) return;
     update(current => applyGhostDraft(current, sourceDraft, current.critique.imageDataUrl ? current.canvas : sourceDraft.canvas));
     showGhostDraft();
-    notify('已从原图提示词还原 MOSS 幽灵蓝图');
+    notify(t('restoredGhost'));
   }
 
   const loadImage = useCallback(async (file: File) => {
     const request = ++imageRequest.current;
     try {
-      const [imageDataUrl, buffer] = await Promise.all([imageData(file), file.arrayBuffer()]);
+      const [imageDataUrl, buffer] = await Promise.all([imageData(file, t('readBaseFailed')), file.arrayBuffer()]);
       const image = new Image();
       image.src = imageDataUrl;
       await image.decode();
@@ -263,7 +287,7 @@ export default function App() {
       if (request !== imageRequest.current || latest.mode !== 'critique') return;
       const { naturalWidth, naturalHeight } = image;
       if (!isValidCanvasSize(naturalWidth, naturalHeight)) {
-        notify(CANVAS_SIZE_ERROR, true);
+        notify(canvasSizeError(locale), true);
         return;
       }
       const dimensions = { width: naturalWidth, height: naturalHeight };
@@ -290,7 +314,7 @@ export default function App() {
             ...element, bbox: scaleBBox(element.bbox, current.canvas, canvas),
           })) : current.draftElements,
           critique: {
-            ...current.critique, imageDataUrl, imageName: file.name || '粘贴的底图',
+            ...current.critique, imageDataUrl, imageName: file.name || t('pastedBase'),
             round: current.critique.round + (replacesImage(current) ? 1 : 0),
             items: resized ? items.map(item => ({
               ...item,
@@ -305,19 +329,19 @@ export default function App() {
           ? applyGhostDraft(next, ghostDraft, canvas) : next;
       }, imageNotice: (previous, next) => {
         const showGhost = Boolean(ghostDraft && previous.draftElements.length === 0);
-        const message = showGhost ? '已从 ComfyUI PNG 提取提示词，并自动还原 MOSS 幽灵蓝图'
-          : metadata ? '已从 ComfyUI PNG 自动提取原提示词与参数'
-            : '已载入底图（未检测到 ComfyUI 元数据，可在右侧填入原提示词）';
-        const roundMessage = next.critique.round !== previous.critique.round ? `。已进入第 ${next.critique.round} 轮` : '';
-        const archiveMessage = shouldArchive(previous) ? '。已将上一轮旧框归档，可在左侧恢复或按 Ctrl+Z 撤销' : '';
+        const message = showGhost ? t('restoredComfy')
+          : metadata ? t('extractedComfy')
+            : t('loadedBase');
+        const roundMessage = next.critique.round !== previous.critique.round ? t('advancedRound', next.critique.round) : '';
+        const archiveMessage = shouldArchive(previous) ? t('archivedRound') : '';
         return { message: message + roundMessage + archiveMessage, showGhost, resetView: true };
       } });
     } catch {
       if (request === imageRequest.current && currentDocument.current.mode === 'critique') {
-        notify('图片无法解码，请选择浏览器支持的图片', true);
+        notify(t('decodeFailed'), true);
       }
     }
-  }, [notify]);
+  }, [locale, notify, t]);
 
   async function run(operation: () => Promise<string | undefined>) {
     try {
@@ -325,7 +349,7 @@ export default function App() {
       if (result) notify(result);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      notify(error instanceof Error ? error.message : '操作失败', true);
+      notify(error instanceof Error ? error.message : t('operationFailed'), true);
     }
   }
 
@@ -342,10 +366,10 @@ export default function App() {
         canvas.width = image.naturalWidth;
         canvas.height = image.naturalHeight;
         const context = canvas.getContext('2d');
-        if (!context) throw new Error('无法保存复原目标图');
+        if (!context) throw new Error(t('saveTargetFailed'));
         context.drawImage(image, 0, 0);
         targetImageDataUrl = canvas.toDataURL('image/png');
-        if (!targetImageDataUrl.startsWith('data:image/png;base64,')) throw new Error('无法保存复原目标图');
+        if (!targetImageDataUrl.startsWith('data:image/png;base64,')) throw new Error(t('saveTargetFailed'));
       }
       update(current => {
         const { critique } = current;
@@ -353,7 +377,7 @@ export default function App() {
           || effectiveCritiqueStrategy(critique) !== 'iterative-restore') return current;
         return { ...current, critique: {
           ...critique,
-          targetImageName: imageName?.trim() || '复原目标图', targetImageDataUrl,
+          targetImageName: imageName?.trim() || t('restoreTarget'), targetImageDataUrl,
         } };
       });
       return undefined;
@@ -373,26 +397,26 @@ export default function App() {
     if (!files.length || referenceBatch.current) return;
     const available = MAX_REFERENCE_ASSETS - (currentDocument.current.references?.length ?? 0);
     if (available <= 0) {
-      notify(`最多可保留 ${MAX_REFERENCE_ASSETS} 张参考图`, true);
+      notify(t('referenceLimit', MAX_REFERENCE_ASSETS), true);
       return;
     }
     const images = files.filter(file => !file.type || file.type.startsWith('image/'));
     if (!images.length) {
-      notify('请选择图片文件', true);
+      notify(t('chooseImages'), true);
       return;
     }
     const batch = Symbol();
     referenceBatch.current = batch;
     setLoadingReferences(true);
     const results = await Promise.allSettled(images.slice(0, available).map(async file => ({
-      ...await loadCompressedReferenceFile(file), id: createId('ref'),
+      ...await loadCompressedReferenceFile(file, locale), id: createId('ref'),
     })));
     if (referenceBatch.current !== batch) return;
     referenceBatch.current = null;
     setLoadingReferences(false);
     const loaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     if (!loaded.length) {
-      notify('参考图无法解码，请选择浏览器支持的图片', true);
+      notify(t('decodeReferenceFailed'), true);
       return;
     }
     update(current => {
@@ -403,10 +427,10 @@ export default function App() {
       return { ...current, references };
     });
     const note = [
-      `已添加 ${loaded.length} 张参考图`,
-      images.length > available ? `最多可保留 ${MAX_REFERENCE_ASSETS} 张` : '',
-      results.length > loaded.length || files.length > images.length ? '已跳过无法读取的图片或非图片文件' : '',
-    ].filter(Boolean).join('，');
+      t('referencesAdded', loaded.length),
+      images.length > available ? t('referenceLimitShort', MAX_REFERENCE_ASSETS) : '',
+      results.length > loaded.length || files.length > images.length ? t('referencesSkipped') : '',
+    ].filter(Boolean).join(locale === 'en' ? '. ' : '，');
     notify(note);
   }
 
@@ -438,7 +462,7 @@ export default function App() {
   function changeDimension(key: 'width' | 'height', value: number) {
     const proposed = { ...doc.canvas, [key]: value };
     if (!isValidCanvasSize(proposed.width, proposed.height)) {
-      notify(CANVAS_SIZE_ERROR, true);
+      notify(canvasSizeError(locale), true);
       return;
     }
     update(current => {
@@ -476,7 +500,7 @@ export default function App() {
     const kind = activeTool;
     const id = createId('vector');
     update(current => ({ ...current, vectors: [...(current.vectors ?? []), {
-      id, kind, from, to, label: VECTOR_KIND_LABELS[kind], comment: '',
+      id, kind, from, to, label: vectorKindLabel(kind, locale), comment: '',
     }] }));
     select(id);
     setTool('select');
@@ -489,14 +513,14 @@ export default function App() {
       const kind = activeTool as DraftElement['kind'];
       update(current => {
         const zIndex = (draftOrder(current).at(-1)?.zIndex ?? 0) + 1;
-        return { ...current, draftElements: [...current.draftElements, { id, kind, bbox, zIndex, label: draftKinds[kind], caption: '', locked: false }] };
+        return { ...current, draftElements: [...current.draftElements, { id, kind, bbox, zIndex, label: draftKindLabel(kind, locale), caption: '', locked: false }] };
       });
     } else {
       const op = activeTool as CritiqueItem['op'];
       update(current => ({
         ...current,
         critique: { ...current.critique, items: [...current.critique.items, {
-          id, op, label: critiqueOps[op], comment: '', status: 'open', actualBbox: bbox,
+          id, op, label: critiqueOpLabel(op, locale), comment: '', status: 'open', actualBbox: bbox,
           targetBbox: op === 'move' ? initialTarget(bbox) : undefined,
         }] },
       }));
@@ -513,11 +537,11 @@ export default function App() {
   function importMoss(event: FormEvent) {
     event.preventDefault();
     try {
-      const imported = parseMossJsonToDraft(mossText, doc.canvas);
+      const imported = parseMossJsonToDraft(mossText, doc.canvas, locale);
       const { width, height } = imported.canvas;
-      if (!isValidCanvasSize(width, height)) throw new Error(CANVAS_SIZE_ERROR);
+      if (!isValidCanvasSize(width, height)) throw new Error(canvasSizeError(locale));
       if (imported.elements.some(element => !element.bbox.every(Number.isFinite))) {
-        throw new Error('框坐标需为有限数字');
+        throw new Error(t('finiteBox'));
       }
       replace({
         ...doc, mode: 'draft', outputIntent: 'moss-layout-json', canvas: imported.canvas, draftElements: imported.elements,
@@ -525,9 +549,9 @@ export default function App() {
         summary: { ...doc.summary, meta: imported.summaryMeta, caption: imported.summaryCaption },
       });
       dialog.current?.close();
-      notify('MOSS 版式已导入');
+      notify(t('mossImported'));
     } catch (error) {
-      setMossError(error instanceof Error ? error.message : '无法解析 MOSS JSON');
+      setMossError(error instanceof Error && !(error instanceof SyntaxError) ? error.message : t('mossParseFailed'));
     }
   }
 
@@ -539,7 +563,7 @@ export default function App() {
           return clipboard.syncToHarness({ document: doc, markdown, annotatedPng: annotated.blob, referenceSheetPng: sheet?.blob });
         }
         await clipboard.copySemanticMarkdown(markdown);
-        return '离线模式，已复制语义稿';
+        return t('offlineCopied');
       }
       const result = await realtime.submit(snapshot, attach);
       if (result?.deliveryFailed) notify(result.message, true);
@@ -565,8 +589,8 @@ export default function App() {
           mossJson: latestCompiled?.valid ? latestCompiled.finalSingleLineJson : undefined,
           regionalJson: latestRegional?.valid ? latestRegional.formattedJson : undefined,
         });
-        if (latestRegional && !latestRegional.valid) return `${result}，区域校验有错误，已跳过区域 JSON`;
-        return latestCompiled && !latestCompiled.valid ? `${result}，MOSS 校验有错误，已跳过版式文件` : result;
+        if (latestRegional && !latestRegional.valid) return t('regionalSkipped', result);
+        return latestCompiled && !latestCompiled.valid ? t('mossSkipped', result) : result;
       } finally {
         setSyncing(false);
       }
@@ -580,12 +604,12 @@ export default function App() {
         <span className="connection-pill" data-live={!offline}>{connection}</span>
         {!offline && realtime.status && <span className="muted">{realtime.status}</span>}
       </div>
-      <nav className="mode-tabs" aria-label="画板模式">
-        <button aria-pressed={draft} onClick={() => setMode('draft')}><strong>Draft</strong> 构图草案</button>
-        <button aria-pressed={!draft} onClick={() => setMode('critique')}><strong>Critique</strong> 差异评审</button>
+      <nav className="mode-tabs" aria-label={t('boardMode')}>
+        <button aria-pressed={draft} onClick={() => setMode('draft')}><strong>Draft</strong> {t('draftTab')}</button>
+        <button aria-pressed={!draft} onClick={() => setMode('critique')}><strong>Critique</strong> {t('critiqueTab')}</button>
       </nav>
       <div className="top-actions">
-        <select aria-label="画幅预设" value={preset?.id ?? ''} onChange={event => {
+        <select aria-label={t('canvasPreset')} value={preset?.id ?? ''} onChange={event => {
           const next = CANVAS_PRESETS.find(entry => entry.id === event.target.value);
           if (!next) return;
           update(current => {
@@ -594,37 +618,43 @@ export default function App() {
           });
           setViewKey(previous => previous + 1);
         }}>
-          <option value="" disabled>自定义画幅</option>
-          {CANVAS_PRESETS.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+          <option value="" disabled>{t('customCanvas')}</option>
+          {CANVAS_PRESETS.map(entry => <option key={entry.id} value={entry.id}>{canvasPresetName(entry, locale)}</option>)}
         </select>
         <div className="dimensions">
-          <Dimension key={`width-${doc.canvas.width}`} label="宽" value={doc.canvas.width} regional={regionalMode} onChange={value => changeDimension('width', value)} />
+          <Dimension key={`width-${doc.canvas.width}`} label={t('width')} value={doc.canvas.width} regional={regionalMode} onChange={value => changeDimension('width', value)} />
           <span>×</span>
-          <Dimension key={`height-${doc.canvas.height}`} label="高" value={doc.canvas.height} regional={regionalMode} onChange={value => changeDimension('height', value)} />
+          <Dimension key={`height-${doc.canvas.height}`} label={t('height')} value={doc.canvas.height} regional={regionalMode} onChange={value => changeDimension('height', value)} />
         </div>
-        <button className="top-btn" aria-pressed={grid} onClick={() => setGrid(!grid)}><Grid2X2 size={15} /> 网格</button>
-        <select className="guide-select" aria-label="构图参考线" value={guide} onChange={event => setGuide(event.target.value as CompositionGuide)}>
-          <option value="none">无参考线</option>
-          <option value="thirds">三分法</option>
-          <option value="diagonal">对角线</option>
-          <option value="golden">黄金分割</option>
+        <button className="top-btn" aria-pressed={grid} onClick={() => setGrid(!grid)}><Grid2X2 size={15} /> {t('grid')}</button>
+        <select className="guide-select" aria-label={t('guides')} value={guide} onChange={event => setGuide(event.target.value as CompositionGuide)}>
+          <option value="none">{t('noGuide')}</option>
+          <option value="thirds">{t('thirds')}</option>
+          <option value="diagonal">{t('diagonal')}</option>
+          <option value="golden">{t('golden')}</option>
         </select>
-        <button className="top-btn" aria-pressed={snap} onClick={() => setSnap(!snap)}>16px 吸附</button>
+        <button className="top-btn" aria-pressed={snap} onClick={() => setSnap(!snap)}>{t('snap')}</button>
         <div className="history-controls">
-          <button className="icon-btn" title="撤销 Ctrl+Z" aria-label="撤销" disabled={!history.past.length}
+          <button className="icon-btn" title={t('undoTitle')} aria-label={t('undo')} disabled={!history.past.length}
             onMouseDown={event => event.preventDefault()} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={17} /></button>
-          <button className="icon-btn" title="重做 Ctrl+Shift+Z" aria-label="重做" disabled={!history.future.length}
+          <button className="icon-btn" title={t('redoTitle')} aria-label={t('redo')} disabled={!history.future.length}
             onMouseDown={event => event.preventDefault()} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={17} /></button>
         </div>
-        <button className="top-btn" onClick={() => { setMossError(''); dialog.current?.showModal(); }}>导入 MOSS</button>
-        <button className="icon-btn" title="载入工程 JSON" aria-label="载入工程 JSON" onClick={() => void run(async () => {
+        <button className="top-btn" onClick={() => { setMossError(''); dialog.current?.showModal(); }}>{t('importMoss')}</button>
+        <button className="icon-btn" title={t('loadProject')} aria-label={t('loadProject')} onClick={() => void run(async () => {
           const loaded = await clipboard.importDocument();
-          if (loaded) { replace(loaded); return '工程已载入'; }
+          if (loaded) { replace(loaded); return t('projectLoaded'); }
         })}><FolderOpen size={17} /></button>
-        <button className="icon-btn" title="保存工程 JSON" aria-label="保存工程 JSON" onClick={() => void run(async () => {
+        <button className="icon-btn" title={t('saveProject')} aria-label={t('saveProject')} onClick={() => void run(async () => {
           await clipboard.exportDocument(doc, realtime.channel?.downloadFile);
-          return '工程存档已下载';
+          return t('projectDownloaded');
         })}><Save size={17} /></button>
+        <button className="top-btn" aria-label={t('switchLanguage')} title={t('switchLanguage')}
+          onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}>
+          <span lang="zh-CN" aria-current={locale === 'zh' ? 'true' : undefined}>{locale === 'zh' ? <strong>中</strong> : '中'}</span>
+          <span aria-hidden="true"> / </span>
+          <span lang="en" aria-current={locale === 'en' ? 'true' : undefined}>{locale === 'en' ? <strong>EN</strong> : 'EN'}</span>
+        </button>
       </div>
     </header>
 
@@ -638,9 +668,9 @@ export default function App() {
         openReference={assetId => setReferenceEditor({ assetId })} removeReference={removeReference} />
       <div className="canvas-column">
         <div className="canvas-header">
-          <span>{draft ? '构图舞台' : `评审舞台 · Round ${doc.critique.round}`}</span>
-          <div><button onClick={() => { replace(createPosterExample()); notify('已加载「山间来信」示例'); }}>加载示例海报</button>
-            <button onClick={() => { replace({ ...createInitialDocument(preset), mode: doc.mode, canvas: doc.canvas }); notify('画布已清空，可撤销'); }}>清空画布</button></div>
+          <span>{draft ? t('draftStage') : t('critiqueStage', doc.critique.round)}</span>
+          <div><button onClick={() => { replace(createPosterExample(locale)); notify(t('exampleLoaded')); }}>{t('loadExample')}</button>
+            <button onClick={() => { replace({ ...createInitialDocument(preset, locale), mode: doc.mode, canvas: doc.canvas }); notify(t('canvasCleared')); }}>{t('clearCanvas')}</button></div>
         </div>
         <Stage ref={stage} key={viewKey} doc={doc} tool={activeTool} selected={selected} snap={snap} showGrid={grid} guide={guide} ghostOpacity={ghostOpacity}
           underlayOpacity={visibleUnderlayOpacity} onSelect={id => {
@@ -648,9 +678,9 @@ export default function App() {
             if (doc.vectors?.some(entry => entry.id === id)) setTool('select');
           }} onCreate={createBox} onEdit={editBox} onImage={loadImage}
           onCreateVector={createVector} onEditVector={patchVector} />
-        <div className="canvas-footer"><span>{doc.canvas.width} × {doc.canvas.height} px</span><span>滚轮缩放 · 空格 / 中键拖动平移</span></div>
+        <div className="canvas-footer"><span>{doc.canvas.width} × {doc.canvas.height} px</span><span>{t('canvasHelp')}</span></div>
       </div>
-      <aside className="right-panel" aria-label="属性与画室交互">
+      <aside className="right-panel" aria-label={t('propertiesAndStudio')}>
         <Inspector doc={doc} layer={layer} item={item} vector={vector} update={update}
           pinRestoreTarget={pinRestoreTarget} notify={notify}
           recropReference={assetId => {
@@ -663,62 +693,62 @@ export default function App() {
           updateVector={(patch, key) => { if (vector) patchVector(vector.id, patch, key); }} />
         <StudioActions offline={offline} canAttach={!!realtime.channel?.canAttach} submitting={realtime.submitting} onSubmit={submit}>
           {bridgeUrl && <div className="bridge-address">
-            <span>大屏浏览器实时地址：{bridgeUrl}</span>
+            <span>{t('bridgeAddress')} {bridgeUrl}</span>
             <button className="action-btn" onClick={() => void run(async () => {
               await clipboard.copyText(bridgeUrl);
-              return '实时地址已复制';
-            })}>复制地址</button>
+              return t('bridgeCopied');
+            })}>{t('copyAddress')}</button>
           </div>}
           {issues && <div className="preview-tabs">
-            <button aria-pressed={!showJson} onClick={() => setPreviewMode('markdown')}>语义 Markdown</button>
+            <button aria-pressed={!showJson} onClick={() => setPreviewMode('markdown')}>{t('semanticMarkdown')}</button>
             <button aria-pressed={showJson} onClick={() => setPreviewMode('json')}>{jsonLabel}</button>
           </div>}
           {issues && <details className="validation"><summary>
             <span className="error-pill">{issues.filter(issue => issue.level === 'error').length} error</span>
             <span className="warning-pill">{issues.filter(issue => issue.level === 'warning').length} warning</span>
           </summary>
-            {issues.length ? <ul>{issues.map((issue, index) => <li key={index} className={issue.level === 'error' ? 'error-text' : 'warning-text'}>{issue.message}</li>)}</ul> : <p>版式校验通过</p>}
+            {issues.length ? <ul>{issues.map((issue, index) => <li key={index} className={issue.level === 'error' ? 'error-text' : 'warning-text'}>{issue.message}</li>)}</ul> : <p>{t('layoutValid')}</p>}
           </details>}
-          <pre className="preview" aria-label={showJson ? `${jsonLabel} 预览` : '语义稿预览'} tabIndex={0}>{showJson ? jsonPreview : markdown}</pre>
-          <button className="primary-btn" onClick={() => void run(async () => { await clipboard.copySemanticMarkdown(markdown); return '语义稿已复制'; })}>复制给 AI（语义稿）</button>
+          <pre className="preview" aria-label={showJson ? t('jsonPreview', jsonLabel) : t('semanticPreview')} tabIndex={0}>{showJson ? jsonPreview : markdown}</pre>
+          <button className="primary-btn" onClick={() => void run(async () => { await clipboard.copySemanticMarkdown(markdown); return t('semanticCopied'); })}>{t('copyForAI')}</button>
           {compiled && <button className="action-btn" disabled={!compiled.valid} onClick={() => void run(async () => {
             await clipboard.copyMossJson(compiled.finalSingleLineJson);
-            return 'MOSS 单行 JSON 已复制';
-          })}>复制 MOSS 单行 JSON</button>}
+            return t('mossCopied');
+          })}>{t('copyMoss')}</button>}
           {regional && <button className="action-btn" disabled={!regional.valid} onClick={() => void run(async () => {
             await clipboard.copyText(regional.formattedJson);
-            return '区域 JSON 已复制';
-          })}>复制区域 JSON</button>}
+            return t('regionalCopied');
+          })}>{t('copyRegional')}</button>}
           <div className="export-pair">
-            <button className="action-btn" onClick={() => void run(async () => { await clipboard.downloadSnapshot((await snapshot()).blob, realtime.channel?.downloadFile); return 'annotated.png 已下载'; })}>导出标注 PNG</button>
-            <button className="action-btn" onClick={() => void run(() => clipboard.copySnapshot(snapshot().then(result => result.blob), realtime.channel?.downloadFile))}>复制标注图</button>
+            <button className="action-btn" onClick={() => void run(async () => { await clipboard.downloadSnapshot((await snapshot()).blob, realtime.channel?.downloadFile); return t('annotatedDownloaded'); })}>{t('exportAnnotated')}</button>
+            <button className="action-btn" onClick={() => void run(() => clipboard.copySnapshot(snapshot().then(result => result.blob), realtime.channel?.downloadFile))}>{t('copyAnnotated')}</button>
           </div>
           {!!doc.references?.length && <button className="action-btn" onClick={() => void run(async () => {
             const sheet = await renderReferenceSheet(doc);
             if (sheet) {
               await clipboard.downloadReferenceSheet(sheet.blob, realtime.channel?.downloadFile);
-              return 'reference-sheet.png 已下载';
+              return t('sheetDownloaded');
             }
-          })}>下载参考拼版</button>}
-          <button className="action-btn" disabled={syncing} onClick={sync}>{syncing ? '同步中…' : '同步到本地目录'}</button>
+          })}>{t('downloadSheet')}</button>}
+          <button className="action-btn" disabled={syncing} onClick={sync}>{syncing ? t('syncing') : t('syncDirectory')}</button>
           {directoryName && <button className="directory-button" disabled={syncing} onClick={() => void run(async () => {
             const name = await directory.selectDirectory();
             setDirectoryName(name);
-            return `已选择「${name}」`;
-          })}>更换目录 · {directoryName}</button>}
+            return t('directorySelected', name);
+          })}>{t('changeDirectory')} {directoryName}</button>}
         </StudioActions>
       </aside>
     </main>
 
     <dialog ref={dialog} aria-labelledby="moss-dialog-title">
       <form onSubmit={importMoss}>
-        <h2 id="moss-dialog-title">导入 MOSS JSON</h2>
-        <p className="muted">支持可编辑草稿和最终单行 JSON。最终稿按当前画幅还原坐标。</p>
-        <textarea aria-label="MOSS JSON 内容" rows={10} autoFocus value={mossText} onChange={event => { setMossText(event.target.value); setMossError(''); }} />
+        <h2 id="moss-dialog-title">{t('importMossJson')}</h2>
+        <p className="muted">{t('importMossHelp')}</p>
+        <textarea aria-label={t('mossContents')} rows={10} autoFocus value={mossText} onChange={event => { setMossText(event.target.value); setMossError(''); }} />
         {mossError && <p className="error-text" role="alert">{mossError}</p>}
         <div className="dialog-actions">
-          <button type="button" className="action-btn" onClick={() => dialog.current?.close()}>取消</button>
-          <button type="submit" className="primary-btn" disabled={!mossText.trim()}>导入到画布</button>
+          <button type="button" className="action-btn" onClick={() => dialog.current?.close()}>{t('cancel')}</button>
+          <button type="submit" className="primary-btn" disabled={!mossText.trim()}>{t('importToCanvas')}</button>
         </div>
       </form>
     </dialog>

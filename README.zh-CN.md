@@ -1,0 +1,165 @@
+> **Language**: [English](./README.md) | **简体中文**
+
+# Atelier Board
+
+**实时交互式 AI 提示词生成与构图修改辅助画板。**
+
+Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」从纯文字扯皮变成直观的可视化画布，并通过 **MCP App / Local Bridge / 单文件离线 HTML** 三种形态与主流 AI Agent 实时双向协同。
+
+- **面向非科班 AI 创作者**：不懂透视、机位、布光与构图术语也没关系——拖几个框、拉一根主光或物体指向箭头、从几张参考图里截出想要的局部叠在一起，画板自动把你的直觉翻译成高信噪比语义稿和标注图交给 AI。
+- **面向专业美术与资深提示词作者**：提供精确像素与归一化坐标、三分法/对角线/黄金分割参考线、多图叠加参考与隐形光影层、ComfyUI 原图 PNG 元数据自动复活、幽灵蓝图叠加，以及 `FIX / ADD / MOVE / KEEP` 多轮精准差异评审闭环。
+
+---
+
+## 界面演示
+
+<table>
+  <tr>
+    <th width="50%">Draft 构图草案（实时同步侧栏）</th>
+    <th width="50%">Critique 差异评审（元数据复活 + 幽灵蓝图）</th>
+  </tr>
+  <tr>
+    <td><img src="./docs/assets/demo-draft.gif" alt="Draft 构图草案演示" width="100%" /></td>
+    <td><img src="./docs/assets/demo-critique.gif" alt="Critique 差异评审演示" width="100%" /></td>
+  </tr>
+</table>
+
+---
+
+## 核心特性
+
+### 0. 单包中英双语（`EN / 中文` 实时切换）
+- 零外部依赖的运行时双语支持：自动跟随 `?lang=en|zh`、本地偏好、宿主语言（如 DeepSeek Harness）或浏览器语言，顶栏支持一键 **`中 / EN`** 实时切换不丢画布；
+- 界面文案、Markdown 语义稿、编译校验提示、PNG 标注图与参考拼版短标签均自动跟随当前语言，底层工程 JSON 跨中英文 100% 互通。
+
+### 1. 前期构图草案（Draft）
+- **直观空间标注**：支持 `主体 / 区域 / 文字 / 装饰` 4 类元素框、层级排序、锁定（`LOCK`）与 4 种构图参考线（无 / 三分法 / 对角线 / 黄金分割）。
+- **3 种矢量方向箭头**：
+  - **主光方向（`light`）**：表达主光源入射方向与受光面；
+  - **视线朝向（`gaze`）**：表达角色注视方向与人物视线互动；
+  - **物体指向（`direction`）**：配合纵深倾向（`平面 / 冲向镜头 / 远离镜头`），精准表达枪械、道具、动势与前景透视冲击力。
+- **AI 反向铺稿**：在对话里先聊想法，由 AI 调用 `push_draft_to_board` 把初版构图推到画板上，你再拖拽微调。
+
+### 2. 多图叠加参考（Ref A–F，支持 Draft 与 Critique 双模式）
+- 最多加载 6 张参考素材（自动压缩至长边 1024px 保持轻快），点击任意参考图进入**多对象裁选工作台**：
+  - 复用主画布元素框与 3 种矢量箭头工具，可在同一张参考图上自由绘制**多个裁选框**与**多根指示箭头**（支持移动、8 向缩放、端点拖拽与一键「选整张图」）；
+  - 参考维度默认选 **`无`**（完全以你的自定义标签与说明为准），也可快捷标记为背景 / 角色 / 服装 / 打光 / 风格 / 姿势；
+  - 支持将裁剪贴片叠入 **Draft 构图画布** 或直接叠入 **Critique 成品评审画布**，独立调节透明度与 👁️ 显隐（例如把纯打光参考隐藏不挡画面，但仍完整保留在参考拼版与语义稿里）；
+  - 提交给 AI 时自动生成 `annotated.png`（主画布合成标注图）+ `reference-sheet.png`（多图参考拼版），让多模态模型一眼看懂每张图取了哪里、指向哪里。
+
+### 3. 出图差异评审与多轮迭代（Critique）
+- **ComfyUI PNG 元数据复活**：拖入 ComfyUI 导出的原图 PNG，自动解析正向/负向提示词、模型、LoRA、采样器、调度器、步数、CFG、Guidance、Shift 与 Seed（兼容 FLUX.1/2、Qwen-Image、MOSS、SDXL / Pony / Illustrious 及非标准 `[NaN]` JSON）。
+- **三种评审策略**：
+  - **增量改稿（`incremental`）**：基于原图提示词或 AI 回写基底，用 `FIX / ADD / MOVE / KEEP` 精准做最小扰动修改；
+  - **参考改创（`reference-remix`）**：无原提示词或借图重做，直接把底图和叠加参考片作为构图氛围参考重起新稿；
+  - **迭代复原（`iterative-restore`）**：双图对照（按住看原图），同时把目标图与当前出图送给 AI 逐轮逼近。
+- **实时回写基底**：AI 定稿新一轮提示词后，调用 `sync_prompt_to_board` 回写画板并推进评审轮次（若为 MOSS JSON 则自动刷新幽灵蓝图）。
+
+### 4. 三种内置输出方言（零代码适配主流模型）
+- **纯画面空间讨论**：输出面向自然语言模型（FLUX / Qwen-Image / SD 3.5）与标签模型（SDXL / Pony / Illustrious / NovelAI）的高信噪比 Markdown 语义稿；
+- **MOSS JSON 版式**：双向编译 `abs_centralized yxyx` 单行 JSON，内置 16 像素对齐与越界校验，支持粘贴导入；
+- **通用区域 / ComfyUI Area**：编译为 `atelier-regional-area/v1` JSON，同时输出 8 像素对齐 `area_px_8`、`area_pct` 与 4 位小数 `bbox_xyxy_norm`，直接对接 ComfyUI 区域条件节点。
+
+---
+
+## 架构概览
+
+项目严格分离 **结构层** 与 **适配层**，支持三种运行形态无缝复用同一套核心逻辑：
+
+```mermaid
+flowchart LR
+  subgraph Core["结构层 · src/core + src/canvas"]
+    S["统一文档模型<br/>schema.ts"]
+    D["方言注册表<br/>MOSS / 区域 / 语义透镜"]
+    M["ComfyUI PNG<br/>元数据复活"]
+    C["SVG 画布与多图裁选<br/>PNG / 拼版渲染"]
+  end
+
+  subgraph Adapter["适配层 · src/adapters + server"]
+    A1["Antigravity MCP App<br/>原生侧边栏"]
+    A2["Local Bridge<br/>HTTP + SSE 联动"]
+    A3["单文件离线 HTML<br/>剪贴板 / 本地目录"]
+    MCP["MCP Server<br/>4 个模型可见工具"]
+  end
+
+  Core --> Adapter
+  MCP -->|"Antigravity / Claude / Codex / DSH"| AI["AI Agent"]
+```
+
+---
+
+## 3 分钟快速上手
+
+### 环境要求
+- Node.js `20+`
+
+### 1. 安装依赖与构建
+
+```bash
+npm install
+npm run build:all
+```
+
+构建会生成以下产物：
+- `dist-singlefile/index.html`：单文件离线 / 嵌入画板
+- `server/dist/mcp-server.mjs`：MCP Server + Local Bridge 服务端
+- `plugins/dsh-atelier-board/`：可安装的 DSH 原生侧栏插件
+
+### 2. 选择你的接入方式
+
+| 使用场景 | 接入方式 | 详细配置 |
+| --- | --- | --- |
+| **Google Antigravity** | 原生侧边栏 MCP App（`${PLUGIN_ROOT}`） | [指南 §1](./docs/harness-setup.zh-CN.md#1-google-antigravity原生侧边栏-mcp-app) · [模板](./examples/antigravity-plugin/) |
+| **Claude Desktop** | `claude_desktop_config.json` + Bridge | [指南 §2](./docs/harness-setup.zh-CN.md#2-claude-desktop) · [配置](./examples/claude-desktop/claude_desktop_config.json) |
+| **Claude Code** | 标准插件包 / `.mcp.json` | [指南 §3](./docs/harness-setup.zh-CN.md#3-claude-code) · [模板](./examples/claude-code-plugin/) |
+| **Codex 桌面端** | 标准插件包（侧栏与面板入口） | [指南 §4](./docs/harness-setup.zh-CN.md#4-codex) · [模板](./examples/codex-plugin/) |
+| **Codex CLI** | `~/.codex/config.toml` + Bridge | [指南 §4](./docs/harness-setup.zh-CN.md#4-codex) · [配置](./examples/codex/config.toml) |
+| **DeepSeek Harness** | Cordis 原生侧栏插件 | [指南 §5](./docs/harness-setup.zh-CN.md#5-deepseek-harness-dsh) · [源码](./plugins/dsh-atelier-board/) |
+| **纯浏览器 / 离线** | `dist-singlefile/index.html` / Bridge | [指南 §6](./docs/harness-setup.zh-CN.md#6-纯离线--零-mcp-兜底模式) |
+
+安装 DSH 原生插件时，直接执行 `dsh plugin --profile desktop add <解压目录>`（或按 `file:` 依赖加入当前 profile 并合并 `cordis.patch.yml`），重启后点击左侧栏「Atelier Board」即可独立打开画板；Claude Code 可用 `claude --plugin-dir <解压目录>` 加载，Codex 桌面端可用 `codex plugin marketplace add <解压目录> && codex plugin add atelier-board@atelier-board` 一键安装；执行 `npm run pack:release` 会同步生成 6 个免构建分发包与 `release/SHA256SUMS.txt` 校验清单。
+
+### 3. 给你的 AI 装上通用协同工作流
+
+将 [docs/SKILL_TEMPLATE.zh-CN.md](./docs/SKILL_TEMPLATE.zh-CN.md) 复制为你的 Agent Skill 或 System Prompt，AI 即可掌握 Draft / 多图叠加参考 / Critique 三策略与 4 个 MCP 工具的标准协作节奏。
+
+---
+
+## 文档导航
+
+- [通用 Agent 协同工作流模板（SKILL_TEMPLATE.zh-CN.md）](./docs/SKILL_TEMPLATE.zh-CN.md)
+- [模型适配与方言扩展手册（model-adaptation.zh-CN.md）](./docs/model-adaptation.zh-CN.md)
+- [5 大 Agent Harness 标准接入指南（harness-setup.zh-CN.md）](./docs/harness-setup.zh-CN.md)
+
+---
+
+## 开发与测试
+
+```bash
+# 启动 Vite 开发服务器
+npm run dev
+
+# 运行全量单元测试
+npm test
+
+# 构建常规前端产物
+npm run build
+
+# 构建单文件前端、MCP 服务端与 DSH 插件
+npm run build:all
+
+# 一键打包 GitHub Release 免构建分发包（输出至 release/）
+npm run pack:release
+
+# 仅启动 Local Bridge 本地服务（默认 http://127.0.0.1:4173）
+npm run bridge
+
+# 运行打包后 MCP Server 的 stdio 端到端冒烟测试
+ATELIER_BOARD_SMOKE_STDIO=1 npm test -- server/__tests__/mcp-server.test.ts -t "打包产物通过 stdio"
+```
+
+---
+
+## License
+
+[MIT](./LICENSE)

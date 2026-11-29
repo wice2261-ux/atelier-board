@@ -3,7 +3,8 @@ import { Eye, EyeOff } from 'lucide-react';
 import { critiqueOps, draftKinds, fitEditedBBox, initialTarget } from '../canvas/geometry';
 import { parseSourceMossDraft } from '../core/comfy-metadata';
 import { sourceParameterLabels } from '../core/semantic-lens';
-import { CRITIQUE_STRATEGY_LABELS, REFERENCE_ROLE_SHORT_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy,
+import { useLocale } from '../i18n/react';
+import { critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy,
   type AtelierBoardDocument, type BoardVector, type CritiqueItem, type CritiqueSourceContext, type CritiqueStrategy,
   type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind } from '../core/schema';
 
@@ -35,23 +36,24 @@ function ReferenceProperties({ reference, asset, recrop, patch, opacityKey }: {
   patch: (reference: ReferenceClipBinding, coalesceKey?: string) => void;
   opacityKey: string;
 }) {
+  const { locale, t } = useLocale();
   return <div className="reference-properties inspector-fields">
     <div className="flex items-center justify-between gap-2">
       <span className="reference-badge" title={asset.name}>Ref {asset.code}</span>
-      <button type="button" className="action-btn" onClick={recrop}>重新裁选</button>
+      <button type="button" className="action-btn" onClick={recrop}>{t('recrop')}</button>
     </div>
-    <Field label="参考维度"><select value={reference.role} onChange={event =>
+    <Field label={t('referenceRole')}><select value={reference.role} onChange={event =>
       patch({ ...reference, role: event.target.value as ReferenceRole })}>
-      {Object.entries(REFERENCE_ROLE_SHORT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      {Object.keys(REFERENCE_ROLE_LABELS).map(value => <option key={value} value={value}>{referenceRoleLabel(value as keyof typeof REFERENCE_ROLE_LABELS, locale)}</option>)}
     </select></Field>
-    <Field label={`贴片透明度 ${Math.round(reference.opacity * 100)}%`}>
+    <Field label={t('overlayOpacity', Math.round(reference.opacity * 100))}>
       <input type="range" min={0} max={100} value={reference.opacity * 100} onChange={event =>
         patch({ ...reference, opacity: event.target.valueAsNumber / 100 }, opacityKey)} />
     </Field>
     <label className="check">
       <input type="checkbox" checked={reference.visible} onChange={event =>
         patch({ ...reference, visible: event.target.checked })} />
-      {reference.visible ? <Eye size={15} /> : <EyeOff size={15} />} 主画布可见
+      {reference.visible ? <Eye size={15} /> : <EyeOff size={15} />} {t('visibleOnCanvas')}
     </label>
   </div>;
 }
@@ -70,6 +72,7 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
   recropReference: (assetId: string) => void;
   notify: (message: string) => void;
 }) {
+  const { locale, t } = useLocale();
   const draft = doc.mode === 'draft';
   const { critique } = doc;
   const references = doc.references ?? [];
@@ -84,7 +87,7 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
   useEffect(() => {
     if (automaticSource && sourcePanel.current) sourcePanel.current.open = true;
   }, [automaticSource]);
-  const parameters = source ? sourceParameterLabels(source) : [];
+  const parameters = source ? sourceParameterLabels(source, locale) : [];
   const supplied = source && (source.positivePrompt.trim() || source.negativePrompt?.trim() || parameters.length);
   const sourceStatus = supplied ? source.source : 'missing';
 
@@ -105,7 +108,7 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
       try {
         editSourcePrompt(key, await navigator.clipboard.readText());
       } catch {
-        notify('请点击输入框后按 Ctrl+V 粘贴');
+        notify(t('pasteHint'));
       }
     }
 
@@ -113,8 +116,8 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
       <div className="flex items-center justify-between gap-2">
         <label className="muted" htmlFor={key}>{label}</label>
         <div className="preview-tabs text-xs">
-          <button type="button" aria-label={`粘贴${label}`} onClick={paste}>粘贴</button>
-          <button type="button" aria-label={`清空${label}`} onClick={() => editSourcePrompt(key, '')}>清空</button>
+          <button type="button" aria-label={t('pasteField', label)} onClick={paste}>{t('paste')}</button>
+          <button type="button" aria-label={t('clearField', label)} onClick={() => editSourcePrompt(key, '')}>{t('clear')}</button>
         </div>
       </div>
       <textarea id={key} rows={rows} value={source?.[key] ?? ''} onChange={event => editSourcePrompt(key, event.target.value, `source:${key}`)} />
@@ -129,79 +132,79 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
     } }));
   }
   return <>
-    {!draft && <section className="panel-section inspector-fields" aria-label="改稿策略">
-      <h2>改稿策略</h2>
-      <div className="preview-tabs flex-wrap" role="group" aria-label="切换改稿策略">
+    {!draft && <section className="panel-section inspector-fields" aria-label={t('critiqueStrategy')}>
+      <h2>{t('critiqueStrategy')}</h2>
+      <div className="preview-tabs flex-wrap" role="group" aria-label={t('switchStrategy')}>
         {strategies.map(value => <button key={value} aria-pressed={strategy === value}
           onClick={() => update(current => ({ ...current, critique: { ...current.critique, strategy: value } }))}>
-          {CRITIQUE_STRATEGY_LABELS[value]}
+          {critiqueStrategyLabel(value, locale)}
         </button>)}
       </div>
       <p className="muted">
-        {strategy === 'reference-remix' ? '保留整体构图和氛围，未锁定的细节可自由改创。'
-          : strategy === 'iterative-restore' ? '高保真复原目标图，多轮出图并通过双图对比收敛。'
-            : '沿用现有提示词，根据差异清单改稿。'}
+        {strategy === 'reference-remix' ? t('remixHelp')
+          : strategy === 'iterative-restore' ? t('restoreHelp')
+            : t('incrementalHelp')}
       </p>
-      {strategy === 'iterative-restore' && <div className="inspector-fields" role="group" aria-label="复原目标图">
+      {strategy === 'iterative-restore' && <div className="inspector-fields" role="group" aria-label={t('restoreTarget')}>
         {critique.targetImageDataUrl ? <>
           <div className="flex items-center gap-2">
-            <img className="h-12 w-12 rounded object-contain" src={critique.targetImageDataUrl} alt="复原目标图" />
-            <span className="break-all">{critique.targetImageName ?? '复原目标图'}</span>
+            <img className="h-12 w-12 rounded object-contain" src={critique.targetImageDataUrl} alt={t('restoreTarget')} />
+            <span className="break-all">{critique.targetImageName ?? t('restoreTarget')}</span>
           </div>
-          <button className="action-btn" onClick={clearTarget}>清除目标</button>
-        </> : <button className="action-btn" disabled={!critique.imageDataUrl} onClick={pinRestoreTarget}>钉住当前图为复原目标</button>}
+          <button className="action-btn" onClick={clearTarget}>{t('clearTarget')}</button>
+        </> : <button className="action-btn" disabled={!critique.imageDataUrl} onClick={pinRestoreTarget}>{t('pinTarget')}</button>}
       </div>}
       {strategy !== 'iterative-restore' && critique.targetImageDataUrl && <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="muted">已保留复原目标图（当前策略不使用）</span>
-        <button className="action-btn" onClick={clearTarget}>清除目标</button>
+        <span className="muted">{t('unusedTarget')}</span>
+        <button className="action-btn" onClick={clearTarget}>{t('clearTarget')}</button>
       </div>}
     </section>}
     {!draft && <details className="panel-section" ref={sourcePanel} open>
-      <summary>原图提示词与参数（基底上下文） <span className="source-badge" data-source={sourceStatus}>
-        {sourceStatus === 'comfyui-png' ? 'ComfyUI PNG' : sourceStatus === 'manual' ? '手动填入' : sourceStatus === 'atelier-ai' ? 'AI 回写' : '未提供'}
+      <summary>{t('sourceContext')} <span className="source-badge" data-source={sourceStatus}>
+        {sourceStatus === 'comfyui-png' ? 'ComfyUI PNG' : sourceStatus === 'manual' ? t('manualSource') : sourceStatus === 'atelier-ai' ? t('aiSource') : t('noSource')}
       </span></summary>
       <div className="inspector-fields pt-3">
         {parameters.length > 0 && <p className="muted source-parameters">{parameters.join(' ｜ ')}</p>}
-        {promptField('positivePrompt', '正向提示词', 4)}
-        {promptField('negativePrompt', '反向提示词', 3)}
+        {promptField('positivePrompt', t('positivePrompt'), 4)}
+        {promptField('negativePrompt', t('negativePrompt'), 3)}
         {restoreSourceDraft && <button className="action-btn" onClick={restoreSourceDraft}>
-          {source?.source === 'comfyui-png' && doc.draftElements.length > 0 ? '从原图 MOSS JSON 还原幽灵蓝图' : '还原为幽灵蓝图'}
+          {source?.source === 'comfyui-png' && doc.draftElements.length > 0 ? t('restoreMossGhost') : t('restoreGhost')}
         </button>}
       </div>
     </details>}
     <section className="panel-section inspector-fields">
-      <h2>属性</h2>
+      <h2>{t('properties')}</h2>
       {vector ? <Fragment key={vector.id}>
-        <Field label="类型"><select value={vector.kind} onChange={event => updateVector({ kind: event.target.value as VectorKind })}>
-          {Object.entries(VECTOR_KIND_LABELS).map(([value, label]) =>
-            <option key={value} value={value}>{value === 'gaze' ? '视线朝向' : label}</option>)}
+        <Field label={t('type')}><select value={vector.kind} onChange={event => updateVector({ kind: event.target.value as VectorKind })}>
+          {Object.keys(VECTOR_KIND_LABELS).map(value =>
+            <option key={value} value={value}>{vectorKindLabel(value as VectorKind, locale)}</option>)}
         </select></Field>
-        <Field label="标签"><input value={vector.label} onChange={event => updateVector({ label: event.target.value }, `vector:${vector.id}:label`)} /></Field>
-        <Field label="纵深倾向"><select value={vector.depthHint ?? 'neutral'} onChange={event => updateVector({ depthHint: event.target.value as VectorDepthHint })}>
-          {Object.entries(VECTOR_DEPTH_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <Field label={t('label')}><input value={vector.label} onChange={event => updateVector({ label: event.target.value }, `vector:${vector.id}:label`)} /></Field>
+        <Field label={t('depth')}><select value={vector.depthHint ?? 'neutral'} onChange={event => updateVector({ depthHint: event.target.value as VectorDepthHint })}>
+          {Object.keys(VECTOR_DEPTH_LABELS).map(value => <option key={value} value={value}>{vectorDepthLabel(value as VectorDepthHint, locale)}</option>)}
         </select></Field>
-        <Field label="说明"><textarea rows={3} value={vector.comment}
+        <Field label={t('notes')}><textarea rows={3} value={vector.comment}
           onChange={event => updateVector({ comment: event.target.value }, `vector:${vector.id}:comment`)} /></Field>
         {(['from', 'to'] as const).map(endpoint => <div className="coords" key={endpoint}>
           {(['X', 'Y'] as const).map((axis, index) => <NumberField key={axis}
-            label={`${endpoint === 'from' ? '起点' : '终点'} ${axis}`} value={vector[endpoint][index]} step="any" onChange={value => {
+            label={`${endpoint === 'from' ? t('start') : t('end')} ${axis}`} value={vector[endpoint][index]} step="any" onChange={value => {
               const point: BoardVector['from'] = [...vector[endpoint]];
               point[index] = value;
               updateVector({ [endpoint]: point });
             }} />)}
         </div>)}
-        <button className="action-btn" onClick={() => updateVector({ from: vector.to, to: vector.from })}>交换方向</button>
+        <button className="action-btn" onClick={() => updateVector({ from: vector.to, to: vector.from })}>{t('reverseVector')}</button>
       </Fragment> : draft && layer ? <Fragment key={layer.id}>
         {reference && referenceAsset && <ReferenceProperties reference={reference} asset={referenceAsset}
           recrop={() => recropReference(referenceAsset.id)}
           patch={(binding, key) => updateLayer({ reference: binding }, key)} opacityKey={`layer:${layer.id}:opacity`} />}
-        <Field label="标签"><input value={layer.label} onChange={event => updateLayer({ label: event.target.value }, `layer:${layer.id}:label`)} /></Field>
-        <Field label="类型"><select value={layer.kind} onChange={event => updateLayer({ kind: event.target.value as DraftElement['kind'] })}>
-          {Object.entries(draftKinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <Field label={t('label')}><input value={layer.label} onChange={event => updateLayer({ label: event.target.value }, `layer:${layer.id}:label`)} /></Field>
+        <Field label={t('type')}><select value={layer.kind} onChange={event => updateLayer({ kind: event.target.value as DraftElement['kind'] })}>
+          {Object.keys(draftKinds).map(value => <option key={value} value={value}>{draftKindLabel(value as DraftElement['kind'], locale)}</option>)}
         </select></Field>
-        <Field label="外观描述"><textarea rows={2} value={layer.caption} onChange={event => updateLayer({ caption: event.target.value }, `layer:${layer.id}:caption`)} /></Field>
-        <Field label="画面文字"><textarea rows={2} value={layer.text ?? ''} onChange={event => updateLayer({ text: event.target.value }, `layer:${layer.id}:text`)} /></Field>
-        <label className="check"><input type="checkbox" checked={layer.locked} onChange={event => updateLayer({ locked: event.target.checked })} /> LOCK 锁定画框</label>
+        <Field label={t('appearance')}><textarea rows={2} value={layer.caption} onChange={event => updateLayer({ caption: event.target.value }, `layer:${layer.id}:caption`)} /></Field>
+        <Field label={t('visibleText')}><textarea rows={2} value={layer.text ?? ''} onChange={event => updateLayer({ text: event.target.value }, `layer:${layer.id}:text`)} /></Field>
+        <label className="check"><input type="checkbox" checked={layer.locked} onChange={event => updateLayer({ locked: event.target.checked })} /> {t('lockBox')}</label>
         <div className="coords">{['X1', 'Y1', 'X2', 'Y2'].map((label, index) =>
           <NumberField key={label} label={label} value={layer.bbox[index]} step="any" onChange={value => {
             const bbox = [...layer.bbox] as DraftElement['bbox'];
@@ -210,52 +213,52 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
             if (fitted) updateLayer({ bbox: fitted });
           }} />)}</div>
       </Fragment> : !draft && item ? <Fragment key={item.id}>
-        <Field label="操作"><select value={item.op} onChange={event => {
+        <Field label={t('operation')}><select value={item.op} onChange={event => {
           const op = event.target.value as CritiqueItem['op'];
           updateItem({ op, targetBbox: op === 'move' ? item.targetBbox ?? initialTarget(item.actualBbox) : undefined });
         }}>
-          {Object.entries(critiqueOps).map(([value, label]) => <option key={value} value={value}>{value.toUpperCase()} · {label}</option>)}
+          {Object.keys(critiqueOps).map(value => <option key={value} value={value}>{value.toUpperCase()} · {critiqueOpLabel(value as CritiqueItem['op'], locale)}</option>)}
         </select></Field>
-        <Field label="标签"><input value={item.label} onChange={event => updateItem({ label: event.target.value }, `item:${item.id}:label`)} /></Field>
-        <Field label="修改意见"><textarea rows={3} value={item.comment} onChange={event => updateItem({ comment: event.target.value }, `item:${item.id}:comment`)} /></Field>
-        {references.length > 0 && <Field label="关联参考图">
+        <Field label={t('label')}><input value={item.label} onChange={event => updateItem({ label: event.target.value }, `item:${item.id}:label`)} /></Field>
+        <Field label={t('revisionNote')}><textarea rows={3} value={item.comment} onChange={event => updateItem({ comment: event.target.value }, `item:${item.id}:comment`)} /></Field>
+        {references.length > 0 && <Field label={t('linkedReference')}>
           <select value={item.reference ? 'clip' : referenceAsset ? `asset:${referenceAsset.id}` : ''} onChange={event => {
             const value = event.target.value;
             updateItem({ reference: undefined, referenceAssetId: value ? value.slice('asset:'.length) : undefined });
           }}>
-            <option value="">无</option>
-            {item.reference && referenceAsset && <option value="clip" disabled>Ref {referenceAsset.code} · 裁剪贴片</option>}
-            {references.map(asset => <option key={asset.id} value={`asset:${asset.id}`}>Ref {asset.code} · {asset.name} · 整图</option>)}
+            <option value="">{t('none')}</option>
+            {item.reference && referenceAsset && <option value="clip" disabled>Ref {referenceAsset.code} {t('cropOption')}</option>}
+            {references.map(asset => <option key={asset.id} value={`asset:${asset.id}`}>Ref {asset.code} · {asset.name} {t('wholeOption')}</option>)}
           </select>
         </Field>}
         {referenceAsset && (item.reference ? <ReferenceProperties reference={item.reference} asset={referenceAsset}
           recrop={() => recropReference(referenceAsset.id)}
           patch={(binding, key) => updateItem({ reference: binding }, key)} opacityKey={`item:${item.id}:opacity`} />
-          : <button type="button" className="action-btn" onClick={() => recropReference(referenceAsset.id)}>裁选贴片</button>)}
-        <Field label="状态"><select value={item.status} onChange={event => updateItem({ status: event.target.value as CritiqueItem['status'] })}>
-          <option value="open">未解决</option><option value="resolved">已解决</option>
+          : <button type="button" className="action-btn" onClick={() => recropReference(referenceAsset.id)}>{t('cropOverlay')}</button>)}
+        <Field label={t('status')}><select value={item.status} onChange={event => updateItem({ status: event.target.value as CritiqueItem['status'] })}>
+          <option value="open">{t('open')}</option><option value="resolved">{t('resolved')}</option>
         </select></Field>
-      </Fragment> : <p className="muted">选择画框或矢量箭头以编辑属性。</p>}
+      </Fragment> : <p className="muted">{t('propertiesHint')}</p>}
     </section>
     <details className="panel-section" open>
-      <summary>整图信息</summary>
+      <summary>{t('imageInfo')}</summary>
       <div className="inspector-fields pt-3">{draft ? <>
-        <Field label="输出意图"><select value={doc.outputIntent} onChange={event => {
+        <Field label={t('outputIntent')}><select value={doc.outputIntent} onChange={event => {
           const outputIntent = event.target.value as AtelierBoardDocument['outputIntent'];
           update(current => ({ ...current, outputIntent }));
         }}>
-          <option value="spatial-discussion">纯画面空间讨论</option>
-          <option value="moss-layout-json">MOSS JSON 版式</option>
-          <option value="regional-area">通用区域 / ComfyUI Area</option>
+          <option value="spatial-discussion">{t('spatialIntent')}</option>
+          <option value="moss-layout-json">{t('mossIntent')}</option>
+          <option value="regional-area">{t('regionalIntent')}</option>
         </select></Field>
-        {summaryField('visualFocus', '视觉重点')}
-        {summaryField('feeling', '体验感受')}
-        {summaryField('caption', '整图摘要')}
-        <Field label="元标签（逗号分隔）"><input value={doc.summary.meta.join(',')} onChange={event => {
+        {summaryField('visualFocus', t('visualFocus'))}
+        {summaryField('feeling', t('feeling'))}
+        {summaryField('caption', t('summary'))}
+        <Field label={t('metaTags')}><input value={doc.summary.meta.join(',')} onChange={event => {
           const meta = event.target.value.split(/[,，]/);
           update(current => ({ ...current, summary: { ...current.summary, meta } }), 'summary:meta');
         }} /></Field>
-      </> : <Field label="总体反馈"><textarea rows={4} value={doc.critique.globalNote} onChange={event => {
+      </> : <Field label={t('globalFeedback')}><textarea rows={4} value={doc.critique.globalNote} onChange={event => {
         const globalNote = event.target.value;
         update(current => ({ ...current, critique: { ...current.critique, globalNote } }), 'critique:globalNote');
       }} /></Field>}</div>
@@ -271,13 +274,14 @@ export function StudioActions({ offline, canAttach, submitting, onSubmit, childr
   onSubmit: (attach: boolean) => void;
   children: ReactNode;
 }) {
-  return <section className="panel-section exports" aria-label="画室交互">
+  const { t } = useLocale();
+  return <section className="panel-section exports" aria-label={t('studioActions')}>
     <button className="primary-btn" disabled={submitting} onClick={() => onSubmit(false)}>
-      {submitting ? '提交中…' : '提交给画室'}
+      {submitting ? t('submitting') : t('pushToStudio')}
     </button>
-    {canAttach && <button className="action-btn" disabled={submitting} onClick={() => onSubmit(true)}>附加到下条消息</button>}
+    {canAttach && <button className="action-btn" disabled={submitting} onClick={() => onSubmit(true)}>{t('attachNext')}</button>}
     <details key={String(offline)} open={offline}>
-      <summary>手动导出 / 兜底工具</summary>
+      <summary>{t('manualExports')}</summary>
       <div className="exports pt-2">{children}</div>
     </details>
   </section>;

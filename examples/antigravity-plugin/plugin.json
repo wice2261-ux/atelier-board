@@ -1,12 +1,12 @@
 {
   "name": "atelier-board",
   "displayName": "Atelier Board",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "description": "Real-time interactive composition & critique board for AI image prompting (multi-reference collage, ComfyUI PNG metadata recovery, MOSS / regional area compilers, bilingual EN/ZH UI & MCP App sync).",
   "logo": "assets/logo.svg",
-  "description": "实时交互式 AI 提示词生成与构图修改辅助画板（支持多图叠加参考、ComfyUI 元数据复活、MOSS / 区域版式编译与双向 MCP App 同步）",
   "suggestedPrompts": [
-    "打开 Atelier Board 画板，帮我规划一张新画面的构图与光影",
-    "把我的想法先推一版构图草案到 Atelier Board，我再拖拽微调",
-    "切到 Critique 评审模式，我上传刚出的 ComfyUI 原图一起挑刺改稿"
+    "Open Atelier Board and help me plan composition and lighting for a new scene",
+    "Push an initial draft layout to Atelier Board so I can refine the framing",
+    "Switch to Critique mode — I'm uploading a ComfyUI output PNG to iterate on"
   ]
 }

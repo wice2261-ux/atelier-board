@@ -4,7 +4,8 @@ import { badgeMetrics, boxRect, colors, critiqueOps, draftKinds, handleCursors, 
   placeBadge, vectorBadgeAnchor, vectorColors, vectorKinds, type Point, type Tool } from '../canvas/geometry';
 import type { ReferenceSelection, ReferenceSelectionBox } from '../canvas/reference-placement';
 import { VectorArrow } from '../canvas/VectorArrow';
-import { clampPoint, REFERENCE_ROLE_SHORT_LABELS, type BBoxXYXY, type BoardMode, type ReferenceAsset, type ReferenceRole,
+import { useLocale } from '../i18n/react';
+import { clampPoint, REFERENCE_ROLE_LABELS, referenceRoleLabel, vectorDepthLabel, vectorKindLabel, type BBoxXYXY, type BoardMode, type ReferenceAsset, type ReferenceRole,
   type VectorDepthHint, type VectorKind } from '../core/schema';
 import { Field } from './Inspector';
 import {
@@ -14,13 +15,6 @@ import {
   type ReferenceGesture, type ReferenceObject,
 } from './reference-selection';
 
-const boxTools = {
-  draft: { subject: '主体', region: '区域', text: '文字', foreground: '装饰' } satisfies Record<keyof typeof draftKinds, string>,
-  critique: { fix: 'FIX', add: 'ADD', move: 'MOVE', lock: 'KEEP' } satisfies Record<keyof typeof critiqueOps, string>,
-};
-const vectorTools = { ...vectorKinds, direction: '物体指向' };
-const depthLabels: Record<VectorDepthHint, string> = { neutral: '平面', 'toward-camera': '冲向镜头', 'away-from-camera': '远离镜头' };
-const modeLabels = { draft: 'Draft 构图', critique: 'Critique 评审' };
 
 type ObjectHit = { box: EditorBox; handle?: number } | { vector: EditorVector; endpoint?: 'from' | 'to' };
 type ActiveGesture = { pointerId: number; gesture: ReferenceGesture };
@@ -32,6 +26,20 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
   onClose: () => void;
   onConfirm: (selection: ReferenceSelection) => void;
 }) {
+  const { locale, t } = useLocale();
+  const boxTools = {
+    draft: { subject: t('subject'), region: t('region'), text: t('text'), foreground: t('accent') } satisfies Record<keyof typeof draftKinds, string>,
+    critique: { fix: 'FIX', add: 'ADD', move: 'MOVE', lock: 'KEEP' } satisfies Record<keyof typeof critiqueOps, string>,
+  };
+  const vectorTools = {
+    light: vectorKindLabel('light', locale), gaze: vectorKindLabel('gaze', locale), direction: vectorKindLabel('direction', locale),
+  } satisfies Record<keyof typeof vectorKinds, string>;
+  const depthLabels: Record<VectorDepthHint, string> = {
+    neutral: vectorDepthLabel('neutral', locale),
+    'toward-camera': vectorDepthLabel('toward-camera', locale),
+    'away-from-camera': vectorDepthLabel('away-from-camera', locale),
+  };
+  const modeLabels = { draft: t('draftTarget'), critique: t('critiqueTarget') };
   const titleId = useId();
   const hintId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -175,35 +183,35 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
     }}>
       <div className="reference-dialog-header">
         <h2 id={titleId}>Ref {asset.code} · {asset.name}</h2>
-        {editing ? <span className="muted">目标画布 · {modeLabels[state.targetMode]}</span>
-          : <div className="mode-tabs reference-targets" role="group" aria-label="目标画布">
+        {editing ? <span className="muted">{t('targetCanvasPrefix')} {modeLabels[state.targetMode]}</span>
+          : <div className="mode-tabs reference-targets" role="group" aria-label={t('targetCanvas')}>
             {(['draft', 'critique'] as const).map(targetMode =>
               <button type="button" key={targetMode} aria-pressed={state.targetMode === targetMode}
                 onClick={() => setState(current => changeReferenceTarget(current, targetMode))}>
-                叠入 {modeLabels[targetMode]}
+                {t('overlayInto')} {modeLabels[targetMode]}
               </button>)}
           </div>}
       </div>
-      <div className="reference-tools" role="toolbar" aria-label="源图裁选工具">
+      <div className="reference-tools" role="toolbar" aria-label={t('cropTools')}>
         <button type="button" className="action-btn" aria-pressed={state.tool === 'select'} aria-keyshortcuts="V" onClick={() => setTool('select')}>
-          <MousePointer2 size={14} />选择 <kbd>V</kbd>
+          <MousePointer2 size={14} />{t('select')} <kbd>V</kbd>
         </button>
-        <div className="reference-tool-group" role="group" aria-label="裁选框工具">
+        <div className="reference-tool-group" role="group" aria-label={t('cropBoxTools')}>
           {boxes.map(([kind, label]) => <button type="button" className="action-btn" key={kind} aria-pressed={state.tool === kind}
             onClick={() => setTool(kind)}>
             <span className="tool-dot" style={{ color: colors[kind] }} />{label}
           </button>)}
         </div>
-        <div className="reference-tool-group" role="group" aria-label="源图箭头工具">
+        <div className="reference-tool-group" role="group" aria-label={t('sourceVectorTools')}>
           {vectors.map(([kind, label]) => <button type="button" className="action-btn" key={kind} aria-pressed={state.tool === kind}
             onClick={() => setTool(kind)}>
             <span className="tool-dot" style={{ color: vectorColors[kind] }} />{label}
           </button>)}
         </div>
-        <div className="reference-tool-group" role="group" aria-label="裁选操作">
-          <button type="button" className="action-btn" onClick={() => setState(current => selectWholeImage(current, asset))}>选整张图</button>
+        <div className="reference-tool-group" role="group" aria-label={t('cropActions')}>
+          <button type="button" className="action-btn" onClick={() => setState(current => selectWholeImage(current, asset))}>{t('selectWhole')}</button>
           <button type="button" className="action-btn" disabled={!canDeleteReferenceSelection(state)} aria-keyshortcuts="Delete Backspace"
-            onClick={() => setState(deleteReferenceSelection)}><Trash2 size={14} />删除选中</button>
+            onClick={() => setState(deleteReferenceSelection)}><Trash2 size={14} />{t('deleteSelected')}</button>
         </div>
       </div>
       <div className="reference-workspace">
@@ -211,7 +219,7 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
           <svg ref={svg} tabIndex={0} className="reference-preview" data-select={state.tool === 'select'}
             viewBox={`0 0 ${width} ${height}`}
             style={{ width: `min(100%, ${50 * width / height}dvh)`, aspectRatio: `${width} / ${height}` }}
-            aria-label="源图裁选画布" onPointerDown={event => start(event)} onPointerMove={move}
+            aria-label={t('cropCanvas')} onPointerDown={event => start(event)} onPointerMove={move}
             onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}>
             <rect width={width} height={height} fill="transparent" />
             <image href={asset.imageDataUrl} width={width} height={height} pointerEvents="none" />
@@ -228,8 +236,8 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
                 x1={vector.from[0]} y1={vector.from[1]} x2={vector.to[0]} y2={vector.to[1]}
                 onPointerDown={event => start(event, { vector })} />
             </g>)}
-            {shown.boxes.map((box, index) => badge(`#${index + 1}`, `选择裁选框 ${index + 1}`, box.cropBbox, colors[box.kind], { box }))}
-            {shown.vectors.map((vector, index) => badge(`V${index + 1}`, `选择箭头 ${index + 1} · ${vectorTools[vector.kind]}`,
+            {shown.boxes.map((box, index) => badge(`#${index + 1}`, t('selectCropNumber', index + 1), box.cropBbox, colors[box.kind], { box }))}
+            {shown.vectors.map((vector, index) => badge(`V${index + 1}`, t('selectArrowNumber', index + 1, vectorTools[vector.kind]),
               vectorBadgeAnchor(vector), vectorColors[vector.kind], { vector }))}
             {shownBox && handleOffsets.map(([hx, hy], handle) => {
               const [x, y, right, bottom] = shownBox.cropBbox;
@@ -246,62 +254,62 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
           </svg>
         </div>
 
-        <section className="reference-selection-properties" aria-label="裁选属性">
+        <section className="reference-selection-properties" aria-label={t('cropProperties')}>
           {selectedBox ? <>
-            <h3>裁选框 #{state.boxes.indexOf(selectedBox) + 1}</h3>
-            <Field label="类型"><select value={selectedBox.kind} onChange={event => {
+            <h3>{t('cropNumber')}{state.boxes.indexOf(selectedBox) + 1}</h3>
+            <Field label={t('type')}><select value={selectedBox.kind} onChange={event => {
               const kind = event.target.value as ReferenceSelectionBox['kind'];
               setState(current => updateReferenceBox(current, selectedBox.id, { kind }));
             }}>
               {boxes.map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
             </select></Field>
-            <Field label="标签"><input value={selectedBox.label} placeholder={asset.name} onChange={event => {
+            <Field label={t('label')}><input value={selectedBox.label} placeholder={asset.name} onChange={event => {
               const label = event.target.value;
               setState(current => updateReferenceBox(current, selectedBox.id, { label }));
             }} /></Field>
-            <Field label="参考维度"><select value={selectedBox.role} onChange={event => {
+            <Field label={t('referenceRole')}><select value={selectedBox.role} onChange={event => {
               const role = event.target.value as ReferenceRole;
               setState(current => setReferenceRole(current, selectedBox.id, role));
             }}>
-              {Object.entries(REFERENCE_ROLE_SHORT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              {Object.keys(REFERENCE_ROLE_LABELS).map(value => <option key={value} value={value}>{referenceRoleLabel(value as ReferenceRole, locale)}</option>)}
             </select></Field>
-            <Field label="参考说明"><textarea rows={2} value={selectedBox.caption} placeholder="例如：参考暖色顶光" onChange={event => {
+            <Field label={t('referenceNotes')}><textarea rows={2} value={selectedBox.caption} placeholder={t('referenceNoteExample')} onChange={event => {
               const caption = event.target.value;
               setState(current => updateReferenceBox(current, selectedBox.id, { caption }));
             }} /></Field>
             <label className="check"><input type="checkbox" checked={!selectedBox.visible} onChange={event => {
               const visible = !event.target.checked;
               setState(current => setReferenceVisibility(current, selectedBox.id, visible));
-            }} />叠入后默认隐藏</label>
+            }} />{t('hideAfterOverlay')}</label>
           </> : selectedVector ? <>
-            <h3>箭头 V{state.vectors.indexOf(selectedVector) + 1}</h3>
-            <Field label="类型"><select value={selectedVector.kind} onChange={event => {
+            <h3>{t('arrowNumber')}{state.vectors.indexOf(selectedVector) + 1}</h3>
+            <Field label={t('type')}><select value={selectedVector.kind} onChange={event => {
               const kind = event.target.value as VectorKind;
               setState(current => updateReferenceVector(current, selectedVector.id, { kind }));
             }}>
               {vectors.map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
             </select></Field>
-            <Field label="纵深倾向"><select value={selectedVector.depthHint ?? 'neutral'} onChange={event => {
+            <Field label={t('depth')}><select value={selectedVector.depthHint ?? 'neutral'} onChange={event => {
               const depthHint = event.target.value as VectorDepthHint;
               setState(current => updateReferenceVector(current, selectedVector.id, { depthHint }));
             }}>
               {Object.entries(depthLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></Field>
-            <button type="button" className="action-btn" onClick={() => setState(deleteReferenceSelection)}>删除此箭头</button>
-          </> : <p className="muted">选中裁选框或箭头以编辑属性</p>}
+            <button type="button" className="action-btn" onClick={() => setState(deleteReferenceSelection)}>{t('deleteThisArrow')}</button>
+          </> : <p className="muted">{t('cropPropertiesHint')}</p>}
           {state.vectors.length > 0 && <label className="check reference-vector-sync">
             <input type="checkbox" checked={state.addCanvasVectors} onChange={event => {
               const addCanvasVectors = event.target.checked;
               setState(current => ({ ...current, addCanvasVectors }));
-            }} />同时在主画布生成对应矢量箭头
+            }} />{t('createMatchingArrows')}
           </label>}
         </section>
       </div>
       <div className="dialog-actions reference-dialog-actions">
-        <button type="button" className="action-btn" onClick={close}>{editing ? '取消' : '仅保留素材'}</button>
-        {!boxCount && <span id={hintId} className="muted">请在图上画框或点击「选整张图」</span>}
+        <button type="button" className="action-btn" onClick={close}>{editing ? t('cancel') : t('keepAssetOnly')}</button>
+        {!boxCount && <span id={hintId} className="muted">{t('cropHint')}</span>}
         <button type="submit" className="primary-btn" disabled={!boxCount} aria-describedby={!boxCount ? hintId : undefined}>
-          {editing ? '应用裁选' : `叠入 ${state.targetMode === 'draft' ? 'Draft' : 'Critique'} 画布（${boxCount} 项）`}
+          {editing ? t('applyCrop') : t('overlayItems', modeLabels[state.targetMode], boxCount)}
         </button>
       </div>
     </form>

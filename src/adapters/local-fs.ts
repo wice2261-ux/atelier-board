@@ -1,4 +1,5 @@
-import type { AtelierBoardDocument } from '../core/schema';
+import { translator } from '../i18n';
+import type { AtelierBoardDocument, BoardLocale } from '../core/schema';
 import { parseDocument } from './clipboard-file';
 import type { HarnessPayload, HarnessPort } from './port';
 
@@ -6,13 +7,16 @@ type DirectoryPicker = (options: { mode: 'readwrite' }) => Promise<FileSystemDir
 
 export class LocalDirectoryAdapter implements HarnessPort {
   readonly id = 'local-fs';
-  readonly name = '本地会话目录';
-  readonly description = '将语义稿、标注图和工程状态写入选定目录';
+  constructor(private readonly getLocale: () => BoardLocale = () => 'zh') {}
+
+  get name() { return this.t('localDirectory'); }
+  get description() { return this.t('localDirectoryDescription'); }
+  private get t() { return translator(this.getLocale()); }
   private directory?: FileSystemDirectoryHandle;
 
   async selectDirectory() {
     const picker = (window as Window & { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
-    if (!picker) throw new Error('当前浏览器不支持选择本地目录，可使用 Chromium 浏览器或下载文件');
+    if (!picker) throw new Error(this.t('directoryUnavailable'));
     const directory = await picker.call(window, { mode: 'readwrite' });
     this.directory = directory;
     return directory.name;
@@ -55,7 +59,7 @@ export class LocalDirectoryAdapter implements HarnessPort {
       }
     }
     await this.write(directory, 'atelier-state.json', JSON.stringify(payload.document, null, 2));
-    return `已同步到「${directory.name}」`;
+    return translator(payload.document.locale ?? this.getLocale())("directorySynced", directory.name);
   }
 
   async exportDocument(doc: AtelierBoardDocument) {
@@ -66,7 +70,7 @@ export class LocalDirectoryAdapter implements HarnessPort {
   async importDocument() {
     const directory = await this.getDirectory();
     const file = await (await directory.getFileHandle('atelier-state.json')).getFile();
-    return parseDocument(await file.text());
+    return parseDocument(await file.text(), this.getLocale());
   }
 
   get hasDirectory() { return this.directory !== undefined; }

@@ -1,9 +1,9 @@
 {
   "name": "atelier-board",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "license": "MIT",
-  "description": "实时交互式 AI 提示词生成与构图修改辅助画板（支持多图叠加参考、ComfyUI 元数据复活、MOSS / 区域版式编译与多 Harness MCP 实时同步）",
+  "description": "Real-time interactive composition & critique board for AI image prompting (bilingual EN/ZH, multi-reference collage, ComfyUI metadata recovery, MOSS / regional area compilers & multi-harness MCP sync).",
   "homepage": "https://github.com/wice2261-ux/atelier-board#readme",
   "bugs": {
     "url": "https://github.com/wice2261-ux/atelier-board/issues"

@@ -1,22 +1,22 @@
 {
   "name": "atelier-board",
-  "version": "0.1.0",
-  "description": "实时构图草案、参考图整理与出图差异评审画板。",
+  "version": "0.1.1",
+  "description": "Real-time interactive composition draft, multi-reference collage, and critique board for AI image generation (bilingual EN/ZH).",
   "license": "MIT",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Atelier Board",
-    "shortDescription": "在画板上讨论构图、提示词和出图修改。",
-    "longDescription": "用元素框和矢量箭头规划画面，叠加多张参考图，或导入 ComfyUI 原图和元数据，在多轮差异评审中同步提示词。",
+    "shortDescription": "Plan compositions, stitch multi-image references, and review AI image diffs.",
+    "longDescription": "Draw element boxes and directional vectors (key light, gaze, object direction), collage cropped regions from up to 6 reference images, or drop ComfyUI output PNGs to recover metadata and iterate in Critique mode.",
     "category": "Productivity",
     "capabilities": ["Interactive", "Read", "Write"],
     "composerIcon": "./assets/logo.svg",
     "logo": "./assets/logo.svg",
     "defaultPrompt": [
-      "打开 Atelier Board，帮我规划新画面的构图与光影。",
-      "根据我的描述推送一版构图草案，我会在画板上微调。",
-      "打开差异评审，我会上传刚生成的 ComfyUI 原图。"
+      "Open Atelier Board and help me plan the framing and lighting for a new scene.",
+      "Push an initial draft layout to Atelier Board based on my idea so I can adjust it visually.",
+      "Switch Atelier Board to Critique mode so I can upload my latest ComfyUI PNG and mark fixes."
     ]
   }
 }

@@ -12,6 +12,12 @@ export type BBoxYXYX = [number, number, number, number];
 /** 画板当前工作阶段 */
 export type BoardMode = 'draft' | 'critique';
 
+export type BoardLocale = 'zh' | 'en';
+
+export function resolveBoardLocale(locale?: unknown): BoardLocale {
+  return locale === 'en' ? 'en' : 'zh';
+}
+
 /** 前期草案的输出意图：空间讨论、MOSS 精确版式或通用区域布局。 */
 export type DraftOutputIntent = 'spatial-discussion' | 'moss-layout-json' | 'regional-area';
 
@@ -239,6 +245,7 @@ export function hasRestoreComparison(critique: CritiqueSession): boolean {
 /** Atelier Board 统一中间表示（Single Source of Truth） */
 export interface AtelierBoardDocument {
   schemaVersion: '0.1';
+  locale?: BoardLocale;
   mode: BoardMode;
   outputIntent: DraftOutputIntent;
   canvas: CanvasSpec;
@@ -267,10 +274,77 @@ export const CANVAS_PRESETS: CanvasPreset[] = [
   { id: 'wide-21-9', name: '超宽 21:9', ratio: '21:9', width: 1536, height: 656, hint: '电影感宽银幕/环境展开' },
 ];
 
+const VECTOR_KIND_EN: Record<VectorKind, string> = { light: 'Key Light', gaze: 'Gaze', direction: 'Direction' };
+const VECTOR_KIND_ZH: Record<VectorKind, string> = { light: '主光', gaze: '视线', direction: '物体指向' };
+const VECTOR_DEPTH_EN: Record<VectorDepthHint, string> = {
+  neutral: 'Flat / Planar', 'toward-camera': 'Toward Camera', 'away-from-camera': 'Away from Camera',
+};
+const VECTOR_DEPTH_ZH: Record<VectorDepthHint, string> = {
+  neutral: '平面', 'toward-camera': '冲向镜头', 'away-from-camera': '远离镜头',
+};
+const REFERENCE_ROLE_EN: Record<ReferenceRole, string> = {
+  none: 'None (Custom)', background: 'Background / Scene', character: 'Character / Subject',
+  outfit: 'Outfit / Props', lighting: 'Lighting / Shadows', style: 'Style / Palette', pose: 'Pose / Framing',
+};
+const REFERENCE_ROLE_SHORT_EN: Record<ReferenceRole, string> = {
+  none: 'None', background: 'Background', character: 'Character', outfit: 'Outfit', lighting: 'Lighting', style: 'Style', pose: 'Pose',
+};
+const CRITIQUE_STRATEGY_EN: Record<CritiqueStrategy, string> = {
+  incremental: 'Incremental Edit', 'reference-remix': 'Reference Remix', 'iterative-restore': 'Iterative Restore',
+};
+const DRAFT_KIND_EN: Record<DraftElementKind, string> = { subject: 'Subject', region: 'Region', text: 'Text', foreground: 'Accent' };
+const DRAFT_KIND_ZH: Record<DraftElementKind, string> = { subject: '主体', region: '区域', text: '文字', foreground: '装饰' };
+const CRITIQUE_OP_EN: Record<CritiqueOp, string> = { fix: 'Fix', add: 'Add', move: 'Move', lock: 'Keep' };
+const CRITIQUE_OP_ZH: Record<CritiqueOp, string> = { fix: '修正', add: '新增', move: '移动', lock: '保留' };
+const CANVAS_PRESET_EN: Record<string, [name: string, hint: string]> = {
+  'portrait-2-3': ['Portrait 2:3', 'Full-body portraits, half-body shots, and close-ups'],
+  'landscape-3-2': ['Landscape 3:2', 'Pairs, environments, and landscape posters'],
+  'square-1-1': ['Square 1:1', 'Balanced compositions and covers'],
+  'slim-9-16': ['Portrait 9:16', 'Tall subjects and posters with space above and below'],
+  'wide-21-9': ['Ultrawide 21:9', 'Cinematic framing and wide environments'],
+};
+
+export function vectorKindLabel(kind: VectorKind, locale: BoardLocale): string {
+  return (locale === 'en' ? VECTOR_KIND_EN : VECTOR_KIND_ZH)[kind];
+}
+
+export function vectorDepthLabel(depth: VectorDepthHint, locale: BoardLocale): string {
+  return (locale === 'en' ? VECTOR_DEPTH_EN : VECTOR_DEPTH_ZH)[depth];
+}
+
+export function referenceRoleLabel(role: ReferenceRole, locale: BoardLocale): string {
+  return (locale === 'en' ? REFERENCE_ROLE_EN : REFERENCE_ROLE_LABELS)[role];
+}
+
+export function referenceRoleShortLabel(role: ReferenceRole, locale: BoardLocale): string {
+  return (locale === 'en' ? REFERENCE_ROLE_SHORT_EN : REFERENCE_ROLE_SHORT_LABELS)[role];
+}
+
+export function critiqueStrategyLabel(strategy: CritiqueStrategy, locale: BoardLocale): string {
+  return (locale === 'en' ? CRITIQUE_STRATEGY_EN : CRITIQUE_STRATEGY_LABELS)[strategy];
+}
+
+export function draftKindLabel(kind: DraftElementKind, locale: BoardLocale): string {
+  return (locale === 'en' ? DRAFT_KIND_EN : DRAFT_KIND_ZH)[kind];
+}
+
+export function critiqueOpLabel(op: CritiqueOp, locale: BoardLocale): string {
+  return (locale === 'en' ? CRITIQUE_OP_EN : CRITIQUE_OP_ZH)[op];
+}
+
+export function canvasPresetName(preset: CanvasPreset, locale: BoardLocale): string {
+  return locale === 'en' ? CANVAS_PRESET_EN[preset.id]?.[0] ?? preset.name : preset.name;
+}
+
+export function canvasPresetHint(preset: CanvasPreset, locale: BoardLocale): string {
+  return locale === 'en' ? CANVAS_PRESET_EN[preset.id]?.[1] ?? preset.hint : preset.hint;
+}
+
 /** 创建空白初始文档 */
-export function createInitialDocument(preset: CanvasPreset = CANVAS_PRESETS[1]): AtelierBoardDocument {
+export function createInitialDocument(preset: CanvasPreset = CANVAS_PRESETS[1], locale?: BoardLocale): AtelierBoardDocument {
   return {
     schemaVersion: '0.1',
+    ...(locale ? { locale } : {}),
     mode: 'draft',
     outputIntent: 'spatial-discussion',
     canvas: {
@@ -383,9 +457,14 @@ export function getAreaRatio(bbox: BBoxXYXY, width: number, height: number): num
   return Math.max(0, (x2 - x1) * (y2 - y1)) / total;
 }
 
-function describePointPosition(point: BoardVector['from'], width: number, height: number): string {
+function describePointPosition(point: BoardVector['from'], width: number, height: number, locale: BoardLocale): string {
   const x = point[0] / Math.max(1, width);
   const y = point[1] / Math.max(1, height);
+  if (locale === 'en') {
+    const horizontal = x < 0.36 ? 'left' : x > 0.64 ? 'right' : '';
+    const vertical = y < 0.36 ? 'top' : y > 0.64 ? 'bottom' : '';
+    return [vertical, horizontal].filter(Boolean).join('-') || 'center';
+  }
   const horizontal = x < 0.36 ? '左' : x > 0.64 ? '右' : '';
   const vertical = y < 0.36 ? '上' : y > 0.64 ? '下' : '';
   if (!horizontal && !vertical) return '中央';
@@ -394,32 +473,39 @@ function describePointPosition(point: BoardVector['from'], width: number, height
 }
 
 /** 将绝对坐标框转为直观的中文方位描述，供纯画面讨论语义透镜使用 */
-export function describeSpatialPosition(bbox: BBoxXYXY, width: number, height: number): string {
+export function describeSpatialPosition(bbox: BBoxXYXY, width: number, height: number, locale: BoardLocale = 'zh'): string {
   const [x1, y1, x2, y2] = normalizeBBox(bbox);
-  const pos = describePointPosition([(x1 + x2) / 2, (y1 + y2) / 2], width, height);
+  const pos = describePointPosition([(x1 + x2) / 2, (y1 + y2) / 2], width, height, locale);
 
   const areaPct = Math.round(getAreaRatio(bbox, width, height) * 100);
   const wPct = Math.round(((x2 - x1) / Math.max(1, width)) * 100);
   const hPct = Math.round(((y2 - y1) / Math.max(1, height)) * 100);
 
-  return `画面${pos}（宽约 ${wPct}% × 高约 ${hPct}%，面积占 ${areaPct}%）`;
+  return locale === 'en' ? `${pos} (~${wPct}% width × ~${hPct}% height, ~${areaPct}% area)`
+    : `画面${pos}（宽约 ${wPct}% × 高约 ${hPct}%，面积占 ${areaPct}%）`;
 }
 
 const VECTOR_DIRECTIONS = ['向右', '斜向右下', '向下', '斜向左下', '向左', '斜向左上', '向上', '斜向右上'];
+const VECTOR_DIRECTIONS_EN = ['right', 'down-right', 'down', 'down-left', 'left', 'up-left', 'up', 'up-right'];
 
 /** 描述箭头两端在画面中的位置、平面方向、跨度与纵深。 */
 export function describeVectorDirection(
-  vector: Pick<BoardVector, 'from' | 'to' | 'depthHint'>, width: number, height: number,
+  vector: Pick<BoardVector, 'from' | 'to' | 'depthHint'>, width: number, height: number, locale: BoardLocale = 'zh',
 ): string {
   const { from, to, depthHint } = vector;
-  const start = describePointPosition(from, width, height);
-  const end = describePointPosition(to, width, height);
+  const start = describePointPosition(from, width, height, locale);
+  const end = describePointPosition(to, width, height, locale);
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
   const length = Math.hypot(dx, dy);
   const octant = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
   const direction = length ? VECTOR_DIRECTIONS[(octant + 8) % 8] : '起止点重合';
   const span = Math.round(length / Math.max(1, Math.hypot(width, height)) * 100);
+  if (locale === 'en') {
+    const direction = length ? VECTOR_DIRECTIONS_EN[(octant + 8) % 8] : 'coincident endpoints';
+    const depth = depthHint && depthHint !== 'neutral' ? ` · ${vectorDepthLabel(depthHint, locale).toLowerCase()}` : '';
+    return `from ${start} to ${end} (${direction}, ~${span}% span)${depth}`;
+  }
   const depth = depthHint && depthHint !== 'neutral' ? `，纵深倾向：${VECTOR_DEPTH_LABELS[depthHint]}` : '';
   return `从画面${start}指向${end}（${direction}，跨度约 ${span}%）${depth}`;
 }
@@ -434,3 +520,9 @@ export function isValidCanvasSize(width: number, height: number): boolean {
 }
 
 export const CANVAS_SIZE_ERROR = '画幅宽高必须为正整数，边长不得超过 8192 像素，总像素不得超过 64 Mi 像素';
+
+export function canvasSizeError(locale: BoardLocale): string {
+  return locale === 'en'
+    ? 'Canvas width and height must be positive integers, each at most 8192 pixels, with at most 64 Mi pixels total.'
+    : CANVAS_SIZE_ERROR;
+}

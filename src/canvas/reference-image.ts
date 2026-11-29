@@ -1,8 +1,10 @@
-import type { ReferenceAsset } from '../core/schema';
+import { translator } from '../i18n';
+import type { BoardLocale, ReferenceAsset } from '../core/schema';
 
 const MAX_REFERENCE_EDGE = 1024;
 
-export async function loadCompressedReferenceFile(file: File): Promise<Omit<ReferenceAsset, 'id' | 'code'>> {
+export async function loadCompressedReferenceFile(file: File, locale: BoardLocale = 'zh'): Promise<Omit<ReferenceAsset, 'id' | 'code'>> {
+  const t = translator(locale);
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
@@ -15,14 +17,14 @@ export async function loadCompressedReferenceFile(file: File): Promise<Omit<Refe
     canvas.width = naturalWidth;
     canvas.height = naturalHeight;
     const context = canvas.getContext('2d');
-    if (!context) throw new Error('无法处理参考图');
+    if (!context) throw new Error(t('referenceProcessingFailed'));
     context.drawImage(image, 0, 0, naturalWidth, naturalHeight);
 
     // 保留抠图的透明区域，不透明图片使用 JPEG 控制存档体积。
     const pixels = file.type === 'image/jpeg' ? undefined : context.getImageData(0, 0, naturalWidth, naturalHeight).data;
     const transparent = pixels?.some((value, index) => index % 4 === 3 && value < 255);
     const imageDataUrl = transparent ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.85);
-    return { name: file.name || '参考图', imageDataUrl, naturalWidth, naturalHeight };
+    return { name: file.name || t('referenceImage'), imageDataUrl, naturalWidth, naturalHeight };
   } finally {
     URL.revokeObjectURL(url);
   }

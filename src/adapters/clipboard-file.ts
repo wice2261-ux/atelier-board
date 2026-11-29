@@ -1,7 +1,8 @@
+import { translator } from '../i18n';
 import { draftKinds, critiqueOps } from '../canvas/geometry';
 import {
-  CANVAS_SIZE_ERROR, isValidCanvasSize, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
-  type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
+  canvasSizeError, isValidCanvasSize, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
+  resolveBoardLocale, type BoardLocale, type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
 } from '../core/schema';
 import type { HarnessPayload, HarnessPort, HostDownload } from './port';
 
@@ -16,8 +17,8 @@ export function downloadFile(blob: Blob, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工程档案结构无效');
+function record(value: unknown, t = translator('zh')): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(t('invalidProject'));
   return value as Record<string, unknown>;
 }
 
@@ -83,19 +84,19 @@ function validImage(value: unknown, pngOnly = false) {
   }
 }
 
-function parseReferences(value: unknown): ReferenceAsset[] {
+function parseReferences(value: unknown, t: ReturnType<typeof translator>): ReferenceAsset[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_REFERENCE_ASSETS) {
-    throw new Error(`参考素材必须为不超过 ${MAX_REFERENCE_ASSETS} 张的数组`);
+    throw new Error(t('invalidReferenceArray', MAX_REFERENCE_ASSETS));
   }
-  const assets = value.map(record);
+  const assets = value.map(entry => record(entry, t));
   if (!uniqueIds(assets) || new Set(assets.map(asset => asset.code)).size !== assets.length
     || assets.some(({ id, code, name, imageDataUrl, naturalWidth, naturalHeight }) =>
       typeof id !== 'string' || typeof name !== 'string'
       || typeof code !== 'string' || code.length !== 1 || !/^[A-F]$/.test(code)
       || !validImage(imageDataUrl)
       || !positiveInteger(naturalWidth) || !positiveInteger(naturalHeight))) {
-    throw new Error('工程档案包含无效或重复的参考素材');
+    throw new Error(t('invalidReferences'));
   }
   return assets as unknown as ReferenceAsset[];
 }
@@ -121,14 +122,20 @@ function validReferenceBinding(value: unknown, assets: Map<string, ReferenceAsse
     && (sourceVectors === undefined || (Array.isArray(sourceVectors) && sourceVectors.every(vector => validSourceVector(vector, asset))));
 }
 
-export function parseDocument(raw: string): AtelierBoardDocument {
-  const value = record(JSON.parse(raw));
-  const canvas = record(value.canvas);
-  const summary = record(value.summary);
-  const critique = record(value.critique);
-  if (value.schemaVersion !== '0.1') throw new Error('不支持此工程版本');
+export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierBoardDocument {
+  const t = translator(locale);
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); }
+  catch (error) { throw new Error(t('invalidJson'), { cause: error }); }
+  const readRecord = (entry: unknown) => record(entry, t);
+  const value = readRecord(parsed);
+  if (value.locale !== undefined && value.locale !== 'zh' && value.locale !== 'en') throw new Error(t('invalidLocale'));
+  const canvas = readRecord(value.canvas);
+  const summary = readRecord(value.summary);
+  const critique = readRecord(value.critique);
+  if (value.schemaVersion !== '0.1') throw new Error(t('unsupportedProject'));
   if (!finite(canvas.width) || !finite(canvas.height) || !isValidCanvasSize(canvas.width, canvas.height)) {
-    throw new Error(CANVAS_SIZE_ERROR);
+    throw new Error(canvasSizeError(locale));
   }
   if ((value.mode !== 'draft' && value.mode !== 'critique')
     || (value.outputIntent !== 'spatial-discussion' && value.outputIntent !== 'moss-layout-json' && value.outputIntent !== 'regional-area')
@@ -144,15 +151,15 @@ export function parseDocument(raw: string): AtelierBoardDocument {
     || (critique.imageNaturalWidth !== undefined && !positiveInteger(critique.imageNaturalWidth))
     || (critique.imageNaturalHeight !== undefined && !positiveInteger(critique.imageNaturalHeight))
     || !Array.isArray(value.draftElements) || !Array.isArray(critique.items)) {
-    throw new Error('工程档案包含无效的画幅、摘要或评审字段');
+    throw new Error(t('invalidProjectFields'));
   }
   if (critique.sourceContext !== undefined && !validSourceContext(critique.sourceContext)) {
-    throw new Error('原图基底上下文格式无效');
+    throw new Error(t('invalidSource'));
   }
-  const references = parseReferences(value.references);
+  const references = parseReferences(value.references, t);
   const assets = new Map(references.map(asset => [asset.id, asset]));
-  const layers = value.draftElements.map(record);
-  const items = critique.items.map(record);
+  const layers = value.draftElements.map(readRecord);
+  const items = critique.items.map(readRecord);
   if (!uniqueIds(layers) || !uniqueIds(items)
     || layers.some(layer => !strings(layer, ['id', 'label', 'caption', 'kind'])
       || !Object.hasOwn(draftKinds, String(layer.kind)) || !bbox(layer.bbox) || !finite(layer.zIndex)
@@ -161,18 +168,18 @@ export function parseDocument(raw: string): AtelierBoardDocument {
       || !Object.hasOwn(critiqueOps, String(item.op)) || !bbox(item.actualBbox)
       || (item.targetBbox !== undefined && !bbox(item.targetBbox))
       || (item.status !== 'open' && item.status !== 'resolved'))) {
-    throw new Error('工程档案包含无效或重复的画框');
+    throw new Error(t('invalidBoxes'));
   }
   if (layers.some(layer => layer.reference !== undefined && !validReferenceBinding(layer.reference, assets))
     || items.some(({ reference, referenceAssetId }) =>
       (referenceAssetId !== undefined && (typeof referenceAssetId !== 'string' || !assets.has(referenceAssetId)))
       || (reference !== undefined && (!validReferenceBinding(reference, assets)
         || (referenceAssetId !== undefined && reference.assetId !== referenceAssetId))))) {
-    throw new Error('工程档案包含无效的参考图关联');
+    throw new Error(t('invalidReferenceLink'));
   }
   const vectorValues = value.vectors === undefined ? [] : value.vectors;
-  if (!Array.isArray(vectorValues)) throw new Error('工程档案的矢量箭头必须为数组');
-  const vectors = vectorValues.map(record);
+  if (!Array.isArray(vectorValues)) throw new Error(t('invalidVectorArray'));
+  const vectors = vectorValues.map(readRecord);
   const boxIds = new Set([...layers, ...items].map(box => box.id));
   if (!uniqueIds(vectors) || vectors.some(vector =>
     boxIds.has(vector.id) || !strings(vector, ['id', 'kind', 'label', 'comment'])
@@ -180,15 +187,18 @@ export function parseDocument(raw: string): AtelierBoardDocument {
     || !point(vector.from) || !point(vector.to)
     || (vector.depthHint !== undefined
       && (typeof vector.depthHint !== 'string' || !Object.hasOwn(VECTOR_DEPTH_LABELS, vector.depthHint))))) {
-    throw new Error('工程档案包含无效或重复的矢量箭头');
+    throw new Error(t('invalidVectors'));
   }
   return { ...value, vectors, references } as unknown as AtelierBoardDocument;
 }
 
 export class ClipboardFileAdapter implements HarnessPort {
   readonly id = 'clipboard-file';
-  readonly name = '剪贴板与文件';
-  readonly description = '通过浏览器剪贴板或工程文件交换画板数据';
+  constructor(private readonly getLocale: () => BoardLocale = () => 'zh') {}
+
+  get name() { return this.t('clipboardName'); }
+  get description() { return this.t('clipboardDescription'); }
+  private get t() { return translator(this.getLocale()); }
 
   async copyText(text: string) {
     try {
@@ -202,7 +212,7 @@ export class ClipboardFileAdapter implements HarnessPort {
       document.body.append(field);
       field.select();
       try {
-        if (!document.execCommand('copy')) throw new Error('剪贴板不可用，可手动选择并复制预览内容');
+        if (!document.execCommand('copy')) throw new Error(this.t('clipboardUnavailable'));
       } finally {
         field.remove();
         if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
@@ -216,10 +226,10 @@ export class ClipboardFileAdapter implements HarnessPort {
   async copySnapshot(blob: Promise<Blob>, hostDownload?: HostDownload) {
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      return '标注图已复制';
+      return this.t('annotatedCopied');
     } catch {
       await this.downloadSnapshot(await blob, hostDownload);
-      return '图片剪贴板不可用，已下载 annotated.png';
+      return this.t('imageClipboardUnavailable');
     }
   }
 
@@ -232,13 +242,14 @@ export class ClipboardFileAdapter implements HarnessPort {
   }
 
   async syncToHarness(payload: HarnessPayload) {
+    const t = translator(resolveBoardLocale(payload.document.locale ?? this.getLocale()));
     await this.copySemanticMarkdown(payload.markdown);
     if (payload.referenceSheetPng) {
       await this.downloadSnapshot(payload.annotatedPng);
       await this.downloadReferenceSheet(payload.referenceSheetPng);
-      return '语义稿已复制，标注图和参考拼版已下载';
+      return t('contextImagesExported');
     }
-    return '语义稿已复制';
+    return t('semanticCopied');
   }
 
   async exportDocument(doc: AtelierBoardDocument, hostDownload?: HostDownload) {
@@ -254,7 +265,7 @@ export class ClipboardFileAdapter implements HarnessPort {
       picker.addEventListener('cancel', () => resolve(null), { once: true });
       picker.click();
     });
-    return file ? parseDocument(await file.text()) : null;
+    return file ? parseDocument(await file.text(), this.getLocale()) : null;
   }
 }
 

@@ -27,7 +27,7 @@ async function expectVectorEndpointSchema(client: Client) {
     const path = `properties.vectors.items.properties.${endpoint}`;
     expect(draft?.inputSchema).toHaveProperty(path, expect.objectContaining({
       type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' },
-      description: expect.stringContaining('左上原点'),
+      description: expect.stringContaining('top-left origin'),
     }));
     expect(draft?.inputSchema).not.toHaveProperty(`${path}.prefixItems`);
   }
@@ -40,7 +40,7 @@ async function expectBusinessToolsOnly(client: Client) {
   expect(tools.map(({ name }) => name).sort()).toEqual(businessTools);
   expect(tools.find(({ name }) => name === 'open_atelier_board')?._meta).toBeUndefined();
   expect(tools.find(({ name }) => name === 'sync_prompt_to_board')?.description)
-    .toBe('将最新完整提示词回写为画板基底，可进入下一轮并更新 MOSS 幽灵蓝图。');
+    .toBe('Save the updated full prompt as the board baseline, with options to advance the round and update the MOSS Ghost Blueprint.');
   expect(client.getServerCapabilities()?.resources).toBeUndefined();
   expect(client.getServerVersion()).toEqual({ name: 'atelier-board', version });
 }
@@ -96,6 +96,21 @@ describe('画板 MCP 下行协议', () => {
     await client?.close();
     await server?.close();
     if (store) rmSync(store.dataDir, { recursive: true, force: true });
+  });
+
+  it('uses the saved English locale for semantic context and file paths', async () => {
+    store.sync({ document: { ...store.state.document, locale: 'en' }, annotatedPngBase64: png }, 'test');
+    const { locale: _locale, ...legacyBoard } = store.state.document;
+    store.sync({ document: legacyBoard }, 'legacy-client');
+    store.pushDraft({ summary: { caption: 'Lighthouse at dusk' } });
+    store.syncPromptFromAgent({ positivePrompt: 'Lighthouse at dusk', note: 'Preserve the light' });
+    expect(new StateStore(store.dataDir).state.document.locale).toBe('en');
+    const result = await client.callTool({ name: 'get_board_state', arguments: { includeImage: false } });
+    expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining('Lighthouse at dusk') }]);
+    expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining(`Semantic context: ${store.contextPath}`) }]);
+    expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining(`Latest annotated image: ${store.pngPath}`) }]);
+    expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining('AI revision note: Preserve the light') }]);
+    expect(JSON.stringify(result.content)).not.toMatch(/\p{Script=Han}/u);
   });
 
   it('禁用应用端工具时只暴露四项业务能力与浏览器地址', async () => {
@@ -350,7 +365,7 @@ describe('画板 MCP 下行协议', () => {
             properties: {
               bbox: {
                 type: 'array', minItems: 4, maxItems: 4,
-                items: { type: 'number' }, description: expect.stringContaining('左上角原点'),
+                items: { type: 'number' }, description: expect.stringContaining('top-left origin'),
               },
             },
           },

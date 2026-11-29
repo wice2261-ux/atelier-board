@@ -6,7 +6,7 @@ import { deflateRawSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const version = pkg.version || '0.1.0';
+const version = pkg.version || '0.1.1';
 const releaseDir = join(root, 'release');
 
 const requiredArtifacts = [
@@ -140,45 +140,80 @@ const htmlPath = 'dist-singlefile/index.html';
 const skillTemplate = 'docs/SKILL_TEMPLATE.md';
 const commonFiles = [htmlPath, 'server/dist/mcp-server.mjs', 'LICENSE'];
 
-function pack(name, entries, instructions) {
+function pack(name, entries, instructions, guideName = 'README.md') {
   const folder = join(releaseDir, name + '-v' + version);
   for (const [source, destination = source] of entries.map(entry => typeof entry === 'string' ? [entry] : entry)) {
     copyPath(source, join(folder, destination));
   }
-  writeFileSync(join(folder, 'README.md'), '# Atelier Board ' + version + '\n\n' + instructions + '\n');
+  writeFileSync(join(folder, guideName), '# Atelier Board ' + version + '\n\n' + instructions + '\n');
   const zip = folder + '.zip';
   createZip(listFiles(folder), zip);
   return zip;
 }
 
-function packMcpPlugin(harness, templateFiles, instructions) {
+function bilingualGuide(english, chinese) {
+  return [
+    '## English Guide',
+    'Requires Node.js 20 or later for host integration. The package includes all build artifacts.',
+    english,
+    '## 简体中文指南',
+    '接入宿主需要 Node.js 20 或更高版本。包内已包含所需构建产物。',
+    chinese,
+  ].join('\n\n');
+}
+
+function packMcpPlugin(harness, templateFiles, english, chinese) {
   const templateDir = 'examples/' + harness + '-plugin';
   return pack('atelier-board-' + harness + '-plugin', [
     ...templateFiles.map(path => [templateDir + '/' + path, path]),
     ...commonFiles,
     [skillTemplate, 'skills/atelier-board-workflow/SKILL.md'],
-  ], '需要 Node.js 20 或更高版本。解压后可直接使用。\n\n' + instructions);
+  ], bilingualGuide(english, chinese));
 }
 
+const releaseDocs = [
+  'docs/SKILL_TEMPLATE.md',
+  'docs/SKILL_TEMPLATE.zh-CN.md',
+  'docs/model-adaptation.md',
+  'docs/model-adaptation.zh-CN.md',
+  'docs/harness-setup.md',
+  'docs/harness-setup.zh-CN.md',
+].filter(path => existsSync(join(root, path)));
+
 const universalZip = pack('atelier-board', [
-  ...commonFiles, 'docs', 'examples',
-], [
-  '解压后双击 dist-singlefile/index.html 即可离线使用，无需构建或安装依赖。',
-  '接入宿主时，需要 Node.js 20 或更高版本。将 examples 中对应模板的路径改为本包内的 server/dist/mcp-server.mjs。',
-  '也可运行 node server/dist/mcp-server.mjs --bridge-only，然后在浏览器打开 http://127.0.0.1:4173。',
-  '接入说明见 docs/harness-setup.md，模型适配说明见 docs/model-adaptation.md。',
-].join('\n\n'));
+  ...commonFiles, 'README.md', ...releaseDocs, 'examples',
+  ...['README.zh-CN.md'].filter(path => existsSync(join(root, path))),
+], bilingualGuide([
+  'Extract the ZIP and open [dist-singlefile/index.html](./dist-singlefile/index.html) in your browser to work offline.',
+  'To connect a host, update its configuration in `examples/` to point to the bundled `server/dist/mcp-server.mjs`.',
+  'To run the Local Bridge on its own, execute `node server/dist/mcp-server.mjs --bridge-only` from the extracted folder and open the URL printed by the server.',
+  'See the [host setup guide](./docs/harness-setup.md) and [model adaptation guide](./docs/model-adaptation.md).',
+].join('\n\n'), [
+  '解压后双击 [dist-singlefile/index.html](./dist-singlefile/index.html) 即可离线使用，无需构建或安装依赖。',
+  '接入宿主时，将 `examples/` 中对应模板的路径改为本包内的 `server/dist/mcp-server.mjs`。',
+  '也可在解压目录中运行 `node server/dist/mcp-server.mjs --bridge-only`，然后在浏览器打开服务端输出的地址。',
+  '详见[宿主接入指南](./docs/harness-setup.zh-CN.md)和[模型适配指南](./docs/model-adaptation.zh-CN.md)。',
+].join('\n\n')), 'INSTALL.md');
 const dshPluginDir = 'plugins/dsh-atelier-board';
 const dshManifest = JSON.parse(readFileSync(join(root, dshPluginDir, 'package.json'), 'utf8'));
 const dshZip = pack('dsh-atelier-board', [
   ...['package.json', ...dshManifest.files.filter(path => path !== 'README.md')].map(path => [dshPluginDir + '/' + path, path]),
-], '将解压目录作为 file: 依赖添加到 DSH 当前使用的 profile，并合并随包的 cordis.patch.yml。重启 DSH 后打开左侧栏「Atelier Board」。');
+], bilingualGuide(
+  'Extract the ZIP and run `dsh plugin --profile desktop add "<extracted-folder>"`. Replace `desktop` if you use a different profile. For manual setup, add the folder as a `file:` dependency and merge the bundled [cordis.patch.yml](./cordis.patch.yml) into the profile patch. Restart DSH and open **Atelier Board** from the left sidebar.',
+  '解压 ZIP 后运行 `dsh plugin --profile desktop add "<解压目录>"`。如果使用其他 profile，请替换 `desktop`。手动安装时，将解压目录作为 `file:` 依赖添加到当前 profile，并合并随包的 [cordis.patch.yml](./cordis.patch.yml)。重启 DSH 后从左侧栏打开 **Atelier Board**。',
+));
 const antigravityZip = packMcpPlugin('antigravity', ['plugin.json', 'mcp_config.json', 'assets/logo.svg'],
-  '将解压目录放到 ~/.gemini/config/plugins/atelier-board，重启 Antigravity 后从侧边栏或全页入口打开「Atelier Board」。');
+  'Extract the ZIP to `~/.gemini/config/plugins/atelier-board` so that [plugin.json](./plugin.json) is directly inside that folder. Restart Antigravity, then open **Atelier Board** from the sidebar or the full-page entry.',
+  '将 ZIP 解压到 `~/.gemini/config/plugins/atelier-board`，确保 [plugin.json](./plugin.json) 位于该目录下。重启 Antigravity 后，从侧边栏或全页入口打开 **Atelier Board**。',
+);
 const codexZip = packMcpPlugin('codex', ['.agents/plugins/marketplace.json', '.codex-plugin/plugin.json', '.mcp.json', 'assets/logo.svg'],
-  '将解压目录加入 Codex 本地插件市场，在桌面端安装「Atelier Board」，再从侧边栏或面板打开画板。也可在浏览器打开 open_atelier_board 返回的地址。');
+  'Extract the ZIP and run `codex plugin marketplace add "<extracted-folder>"`, then `codex plugin add atelier-board@atelier-board`. Open **Atelier Board** from the Codex desktop sidebar or panel. You can also ask Codex to call `open_atelier_board` and open the returned Local Bridge URL in your browser.',
+  '解压 ZIP 后运行 `codex plugin marketplace add "<解压目录>"`，再运行 `codex plugin add atelier-board@atelier-board`。从 Codex 桌面端侧边栏或面板打开 **Atelier Board**，也可让 Codex 调用 `open_atelier_board` 并在浏览器中打开返回的 Local Bridge 地址。',
+);
 const claudeZip = packMcpPlugin('claude-code', ['.claude-plugin/plugin.json', '.mcp.json'],
-  '运行 claude --plugin-dir <解压目录> 加载插件，在浏览器打开 open_atelier_board 返回的 Local Bridge 地址。');
+  'Extract the ZIP and run `claude --plugin-dir "<extracted-folder>"`. Ask Claude to call `open_atelier_board` and open the returned Local Bridge URL in your browser.',
+  '解压 ZIP 后运行 `claude --plugin-dir "<解压目录>"` 加载插件。让 Claude 调用 `open_atelier_board`，并在浏览器打开返回的 Local Bridge 地址。',
+);
 const standaloneHtml = join(releaseDir, `atelier-board-standalone-v${version}.html`);
 copyPath(htmlPath, standaloneHtml);
 

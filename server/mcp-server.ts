@@ -10,7 +10,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { version } from '../package.json';
 import { UNCHANGED_IMAGE_REF } from '../src/adapters/port';
-import { effectiveCritiqueStrategy } from '../src/core/schema';
+import { effectiveCritiqueStrategy, resolveBoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { startLocalBridge } from './local-bridge';
 import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, RevisionConflict, StateStore, syncInput, type BoardState } from './state-store';
@@ -54,8 +54,10 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
   const { mode, canvas, outputIntent, critique, draftElements } = document;
   const context = buildSemanticContext(document);
   const maxLength = 12_000;
+  const more = resolveBoardLocale(document.locale) === 'en'
+    ? '…Call get_board_state for the full semantic context.' : '…完整语义稿可通过 get_board_state 获取。';
   const summary = context.length > maxLength
-    ? `${context.slice(0, maxLength)}\n\n…完整语义稿可通过 get_board_state 获取。`
+    ? `${context.slice(0, maxLength)}\n\n${more}`
     : context;
   return {
     content: [{ type: 'text', text: bridgeUrl ? `${summary}\n\nLocal Bridge: ${bridgeUrl}` : summary }],
@@ -63,6 +65,7 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
       ...statusOf(state), lastUpdatedAt, bridgeUrl,
       document: {
         schemaVersion: document.schemaVersion, mode, canvas, outputIntent,
+        ...(document.locale && { locale: document.locale }),
         draftElementCount: draftElements.length,
         critique: {
           round: critique.round, imageName: critique.imageName?.slice(0, 512),
@@ -104,24 +107,24 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
   }));
 
   mcp.registerTool('open_atelier_board', {
-    description: '打开画板并读取当前构图或差异评审摘要。',
-    inputSchema: z.object({ mode: z.enum(['draft', 'critique']).optional() }),
+    description: 'Open Atelier Board and summarize the current draft layout or critique.',
+    inputSchema: z.object({ mode: z.enum(['draft', 'critique']).optional().describe('Mode to open. Omit to keep the current mode.') }),
     ...(registerAppTools && { _meta: openToolMeta }),
   }, ({ mode }) => boardSummary(store.setMode(mode), bridgeUrl));
 
   mcp.registerTool('push_draft_to_board', {
-    description: '推送构图草案，接受 MOSS JSON 或绝对像素坐标的结构化元素。未提供的字段沿用当前草案。',
+    description: 'Push a draft layout as MOSS JSON or structured elements in absolute pixels. Omitted fields retain their current values.',
     inputSchema: draftInput,
   }, input => boardSummary(store.pushDraft(input), bridgeUrl));
 
   mcp.registerTool('sync_prompt_to_board', {
-    description: '将最新完整提示词回写为画板基底，可进入下一轮并更新 MOSS 幽灵蓝图。',
+    description: 'Save the updated full prompt as the board baseline, with options to advance the round and update the MOSS Ghost Blueprint.',
     inputSchema: agentPromptInput,
   }, input => boardSummary(store.syncPromptFromAgent(input), bridgeUrl));
 
   mcp.registerTool('get_board_state', {
-    description: '读取最新画板语义稿和落盘路径，可附带 PNG 标注图及目标复原原图或多图参考拼版。',
-    inputSchema: z.object({ includeImage: z.boolean().optional() }),
+    description: 'Read the latest semantic context and file paths, with optional PNGs for annotations, the restoration target, and the reference collage.',
+    inputSchema: z.object({ includeImage: z.boolean().optional().describe('Include available PNG images. Defaults to true.') }),
   }, async ({ includeImage }) => {
     let state = store.state;
     if (includeImage === false) return readBoardState(state, false);
@@ -137,28 +140,32 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
   async function readBoardState(state: BoardState, includeImage: boolean): Promise<CallToolResult> {
     const { document, revision, annotatedPngPath, annotatedPngStale, targetImagePath, lastSubmittedAt, agentPromptNote,
       referenceSheetPngPath, referenceSheetStale } = state;
+    const english = resolveBoardLocale(document.locale) === 'en';
+    const t = (zh: string, en: string) => english ? en : zh;
+    const fileLine = (zh: string, en: string, path: string) => english ? `- ${en}: ${path}` : `- ${zh}：${path}`;
     const restoreTargetPath = document.mode === 'critique' && effectiveCritiqueStrategy(document.critique) === 'iterative-restore'
       ? targetImagePath : undefined;
     const referenceSheetPath = document.references?.length ? referenceSheetPngPath : undefined;
     const regionalFile = isRegionalLayout(document)
-      ? `- 通用区域 JSON：${store.regionalPath}${existsSync(store.regionalPath) ? '' : '（尚未落盘，请查看区域校验结果）'}`
+      ? fileLine('通用区域 JSON', 'Regional Area JSON', store.regionalPath)
+        + (existsSync(store.regionalPath) ? '' : t('（尚未落盘，请查看区域校验结果）', ' (not written, see regional validation)'))
       : undefined;
     const files = [
-      `- 工程状态：${store.statePath}`,
-      `- 语义稿：${store.contextPath}`,
-      ...(isMossLayout(document) ? [`- MOSS 单行 JSON：${store.mossPath}`] : []),
+      fileLine('工程状态', 'Board project state', store.statePath),
+      fileLine('语义稿', 'Semantic context', store.contextPath),
+      ...(isMossLayout(document) ? [fileLine('MOSS 单行 JSON', 'MOSS single-line JSON', store.mossPath)] : []),
       ...(regionalFile ? [regionalFile] : []),
-      ...(annotatedPngPath ? [`- 最近导出的标注图：${annotatedPngPath}`] : []),
-      ...(annotatedPngStale ? ['- 注意：最近导出的标注图尚未反映最新坐标变更，请以最新语义坐标文本为准。'] : []),
-      ...(restoreTargetPath ? [`- 复原目标图：${restoreTargetPath}`] : []),
-      ...(referenceSheetPath ? [`- 多图参考拼版：${referenceSheetPath}`] : []),
-      ...(referenceSheetPath && referenceSheetStale ? ['- 注意：最近导出的参考拼版尚未反映最新素材取用，请以参考取用清单为准。'] : []),
-      ...(agentPromptNote ? [`- AI 回写备注：${agentPromptNote}`] : []),
-      ...(lastSubmittedAt ? [`- 最近提交：${lastSubmittedAt}`] : []),
+      ...(annotatedPngPath ? [fileLine('最近导出的标注图', 'Latest annotated image', annotatedPngPath)] : []),
+      ...(annotatedPngStale ? [t('- 注意：最近导出的标注图尚未反映最新坐标变更，请以最新语义坐标文本为准。', '- The latest annotated image is out of date. Use the coordinates in the semantic context.')] : []),
+      ...(restoreTargetPath ? [fileLine('复原目标图', 'Restoration target image', restoreTargetPath)] : []),
+      ...(referenceSheetPath ? [fileLine('多图参考拼版', 'Reference collage', referenceSheetPath)] : []),
+      ...(referenceSheetPath && referenceSheetStale ? [t('- 注意：最近导出的参考拼版尚未反映最新素材取用，请以参考取用清单为准。', '- The reference collage is out of date. Use the current reference checklist.')] : []),
+      ...(agentPromptNote ? [fileLine('AI 回写备注', 'AI revision note', agentPromptNote)] : []),
+      ...(lastSubmittedAt ? [fileLine('最近提交', 'Last submitted', lastSubmittedAt)] : []),
     ];
     const content: CallToolResult['content'] = [{
       type: 'text',
-      text: `${buildSemanticContext(document)}\n\n### 落盘文件（版本 ${revision}）\n${files.join('\n')}`,
+      text: `${buildSemanticContext(document)}\n\n### ${t(`落盘文件（版本 ${revision}）`, `Saved files (revision ${revision})`)}\n${files.join('\n')}`,
     }];
     const maxImageBytes = 3 * 1024 * 1024;
     let remainingBytes = 5 * 1024 * 1024;
@@ -171,18 +178,19 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
           const limit = Math.min(maxImageBytes, remainingBytes);
           const size = (await file.stat()).size;
           if (size > limit) {
-            const reason = size > maxImageBytes ? '单图 3 MiB 上限' : '剩余总字节预算';
-            content.push({ type: 'text', text: label + '超出内联体积限制（' + reason + '），可按需读取磁盘文件：' + path });
+            const reason = size > maxImageBytes ? t('单图 3 MiB 上限', '3 MiB per-image cap') : t('剩余总字节预算', 'remaining total byte budget');
+            content.push({ type: 'text', text: t(`${label}超出内联体积限制（${reason}），可按需读取磁盘文件：${path}`,
+              `${label} exceeds the inline size limit (${reason}). Read the file directly: ${path}`) });
             return;
           }
           bytes = Buffer.alloc(size);
           let offset = 0;
           while (offset < size) {
             const { bytesRead } = await file.read(bytes, offset, size - offset, offset);
-            if (!bytesRead) throw new Error('文件读取期间发生变化');
+            if (!bytesRead) throw new Error(t('文件读取期间发生变化', 'File changed while reading'));
             offset += bytesRead;
           }
-          if (!size || (await file.stat()).size !== size) throw new Error('文件为空或读取期间发生变化');
+          if (!size || (await file.stat()).size !== size) throw new Error(t('文件为空或读取期间发生变化', 'File is empty or changed while reading'));
         } finally {
           await file.close();
         }
@@ -190,21 +198,21 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
         return { type: 'image', mimeType: 'image/png', data: bytes.toString('base64') };
       } catch (error) {
         const detail = (error as NodeJS.ErrnoException).code ?? (error as Error).message;
-        content.push({ type: 'text', text: label + '读取失败（' + detail + '）：' + path });
+        content.push({ type: 'text', text: t(`${label}读取失败（${detail}）：${path}`, `Could not read ${label} (${detail}): ${path}`) });
       }
     }
     if (includeImage) {
-      const target = await imageBlock(restoreTargetPath, '目标图');
-      const annotated = await imageBlock(annotatedPngPath, '标注图');
-      const referenceSheet = await imageBlock(referenceSheetPath, '多图参考拼版');
+      const target = await imageBlock(restoreTargetPath, t('目标图', 'restoration target'));
+      const annotated = await imageBlock(annotatedPngPath, t('标注图', 'annotated image'));
+      const referenceSheet = await imageBlock(referenceSheetPath, t('多图参考拼版', 'reference collage'));
       const images = [
-        { image: target, label: '目标复原原图' },
-        { image: annotated, label: target ? (annotatedPngStale ? '最近导出的带框标注图' : '本轮带框标注图') : '主画布构图/拼贴标注图' },
-        { image: referenceSheet, label: '多图参考拼版' },
+        { image: target, label: t('目标复原原图', 'Original restoration target') },
+        { image: annotated, label: target ? (annotatedPngStale ? t('最近导出的带框标注图', 'Latest exported image with annotations') : t('本轮带框标注图', 'Annotated image for this round')) : t('主画布构图/拼贴标注图', 'Annotated main canvas') },
+        { image: referenceSheet, label: t('多图参考拼版', 'Reference collage') },
       ].flatMap(({ image, label }) => image ? [{ image, label }] : []);
       if (target || referenceSheet) {
         content.push({ type: 'text', text: images.map(({ label }, index) =>
-          (images.length > 1 ? '图 ' + (index + 1) + '：' : '') + label + '。').join('') });
+          (images.length > 1 ? t(`图 ${index + 1}：`, `Image ${index + 1}: `) : '') + label + t('。', '.')).join(english ? ' ' : '') });
       }
       content.push(...images.map(({ image }) => image));
     }

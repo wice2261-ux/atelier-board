@@ -19,14 +19,14 @@ function unzip(bytes: Buffer) {
   return entries;
 }
 
-it('清空旧副本，打包六项产物并核对校验清单与安装说明', () => {
+it.each([false, true])('打包六项产物并核对双语安装说明与校验清单（含中文 README：%s）', (hasChineseReadme) => {
   const workTemp = resolve('work_temp');
   mkdirSync(workTemp, { recursive: true });
   const fixture = mkdtempSync(join(workTemp, 'pack-release-tests-'));
   const release = join(fixture, 'release');
   const dsh = 'plugins/dsh-atelier-board/';
   try {
-    for (const path of ['scripts/pack-release.mjs', 'package.json', 'LICENSE', 'docs', 'examples', dsh + 'package.json',
+    for (const path of ['scripts/pack-release.mjs', 'package.json', 'LICENSE', 'README.md', 'docs', 'examples', dsh + 'package.json',
       dsh + 'cordis.patch.yml', dsh + 'assets', dsh + 'lib/client.js']) {
       const target = join(fixture, path);
       mkdirSync(dirname(target), { recursive: true });
@@ -34,6 +34,7 @@ it('清空旧副本，打包六项产物并核对校验清单与安装说明', (
     }
     for (const path of ['dist-singlefile/index.html', 'server/dist/mcp-server.mjs', dsh + 'lib/runtime.mjs',
       dsh + 'dist-singlefile/index.html', dsh + 'skills/atelier-board-workflow/SKILL.md', dsh + 'LICENSE',
+      'docs/harness-setup.zh-CN.md', ...(hasChineseReadme ? ['README.zh-CN.md'] : []),
       'release/atelier-board-harness-plugins/旧副本.zip', 'release/旧文件.zip']) {
       const target = join(fixture, path);
       mkdirSync(dirname(target), { recursive: true });
@@ -56,18 +57,33 @@ it('清空旧副本，打包六项产物并核对校验清单与安装说明', (
       const entries = unzip(readFileSync(join(release, name + '.zip')));
       const readme = entries.get('README.md')!.toString();
       expect(readme).toBe(readFileSync(join(release, name, 'README.md'), 'utf8'));
-      expect(readme).not.toMatch(/npm install|\]\(\.\/docs\//);
       if (name === zipNames[0]) {
-        expect(readme).toContain('离线使用，无需构建');
-        for (const path of ['docs/harness-setup.md', 'docs/model-adaptation.md', 'docs/SKILL_TEMPLATE.md',
+        expect(entries.get('README.md')).toEqual(readFileSync(join(fixture, 'README.md')));
+        expect(entries.has('README.zh-CN.md')).toBe(hasChineseReadme);
+        if (hasChineseReadme) expect(entries.get('README.zh-CN.md')).toEqual(readFileSync(join(fixture, 'README.zh-CN.md')));
+        expect(entries.get('INSTALL.md')?.toString()).toContain('离线使用，无需构建');
+        for (const path of ['docs/harness-setup.md', 'docs/harness-setup.zh-CN.md', 'docs/model-adaptation.md', 'docs/SKILL_TEMPLATE.md',
           'examples/claude-desktop/claude_desktop_config.json', 'examples/claude-code/.mcp.json',
           'examples/claude-code-plugin/.mcp.json', 'examples/codex/config.toml']) {
           expect(entries.has(path), path).toBe(true);
           if (path.startsWith('examples/')) expect(entries.get(path)?.toString()).toContain('--no-app-tools');
         }
       } else {
+        expect(readme).toMatch(/## English Guide\n[\s\S]+\n## 简体中文指南\n/);
+        expect(readme).not.toMatch(/npm (?:install|run build)/);
         expect(readme).not.toContain('docs/');
-        expect(readme).toMatch(/解压|安装|加载/);
+        const commands = {
+          [zipNames[1]]: 'dsh plugin --profile desktop add',
+          [zipNames[2]]: '~/.gemini/config/plugins/atelier-board',
+          [zipNames[3]]: 'claude --plugin-dir',
+          [zipNames[4]]: 'codex plugin marketplace add',
+        };
+        for (const guide of readme.split(/## (?:English Guide|简体中文指南)\n/).slice(1)) {
+          expect(guide).toContain(commands[name]);
+        }
+        for (const [, link] of readme.matchAll(/\]\(\.\/([^\s)]+)\)/g)) {
+          expect(entries.has(link), link).toBe(true);
+        }
         if (name.includes('antigravity') || name.includes('codex-plugin')) {
           const config = entries.get(name.includes('antigravity') ? 'mcp_config.json' : '.mcp.json');
           expect(config).toBeDefined();

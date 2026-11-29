@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { connectMcpApp } from '../mcp-app';
+import { buildSubmissionContent, connectMcpApp } from '../mcp-app';
 import { ClipboardFileAdapter } from '../clipboard-file';
 import { createInitialDocument } from '../../core/schema';
 
@@ -60,6 +60,17 @@ describe('MCP App 适配器', () => {
       name: 'app_get_state',
       arguments: { knownRevision: 4, ...hashes },
     });
+  });
+
+  it('labels inline submission images in English', () => {
+    const doc = createInitialDocument(undefined, 'en');
+    const result = buildSubmissionContent(doc, 'AQ==', 'Ag==');
+    expect(result.slice(1)).toEqual([
+      { type: 'text', text: 'Image 1: Annotated composition and collage.' },
+      { type: 'image', mimeType: 'image/png', data: 'AQ==' },
+      { type: 'text', text: 'Image 2: Reference Collage (reference-sheet.png).' },
+      { type: 'image', mimeType: 'image/png', data: 'Ag==' },
+    ]);
   });
 
   it('将工程导出交给支持下载的宿主', async () => {

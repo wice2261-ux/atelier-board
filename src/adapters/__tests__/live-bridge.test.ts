@@ -41,6 +41,25 @@ it.each(['/', '/atelier-board/'])('在 %s 下相对解析接口并在保存成�
   unsubscribe();
 });
 
+it.each(['draft', 'critique'] as const)('posts the English %s submission after saving', async mode => {
+  const page = new URL('http://localhost:4173/atelier-board/?lang=en');
+  const postMessage = vi.fn();
+  vi.stubGlobal('location', page);
+  vi.stubGlobal('window', { parent: { location: page, postMessage } });
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ mode: 'local-bridge' }))
+    .mockResolvedValueOnce(Response.json({ revision: 1 })));
+  const channel = (await connectLiveBridge())!;
+  const document = { ...createInitialDocument(undefined, 'en'), mode };
+  await expect(channel.submitToStudio({ document, wireDocument: document }, {})).resolves.toMatchObject({
+    revision: 1, message: 'Submitted to Local Bridge',
+  });
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    type: 'atelier-board:submit',
+    prompt: expect.stringContaining(mode === 'critique' ? 'latest critique' : 'latest draft layout'),
+  }), page.origin);
+});
+
 it('跨域父窗口无法读取时仍返回已保存的提交结果', async () => {
   vi.stubGlobal('location', new URL('http://localhost:4173/atelier-board/'));
   const postMessage = vi.fn();

@@ -1,4 +1,4 @@
-import { clampPoint, draftOrder, normalizeBBox, scalePoint, VECTOR_KIND_LABELS, type AtelierBoardDocument, type BBoxXYXY, type BoardMode,
+import { clampPoint, draftOrder, normalizeBBox, scalePoint, resolveBoardLocale, vectorKindLabel, VECTOR_KIND_LABELS, type AtelierBoardDocument, type BoardLocale, type BBoxXYXY, type BoardMode,
   type BoardVector, type CritiqueItem, type DraftElement, type ReferenceAsset, type ReferenceClipBinding,
   type ReferenceSourceVector } from '../core/schema';
 import { initialTarget, moveBBox, vectorBadgeAnchor, type Point } from './geometry';
@@ -64,7 +64,7 @@ function closestCrop([x, y]: Point, boxes: ReferenceSelectionBox[]) {
 
 function referenceCanvasVector(
   source: ReferenceSourceVector, asset: ReferenceAsset, crop: BBoxXYXY, bbox: BBoxXYXY,
-  { width, height }: AtelierBoardDocument['canvas'], id: string,
+  { width, height }: AtelierBoardDocument['canvas'], id: string, locale: BoardLocale,
 ): BoardVector {
   const [x, y, right, bottom] = normalizeBBox(bbox);
   function map(point: Point, sourceBbox: BBoxXYXY): Point {
@@ -89,7 +89,7 @@ function referenceCanvasVector(
     from = scalePoint(source.from, sourceSize, canvasSize);
     to = scalePoint(source.to, sourceSize, canvasSize);
   }
-  return { ...source, id, label: `Ref ${asset.code} · ${VECTOR_KIND_LABELS[source.kind]}`, comment: '', from, to };
+  return { ...source, id, label: `Ref ${asset.code} · ${locale === 'en' ? vectorKindLabel(source.kind, locale) : VECTOR_KIND_LABELS[source.kind]}`, comment: '', from, to };
 }
 
 export function applyReferenceSelection(
@@ -113,7 +113,7 @@ export function applyReferenceSelection(
     const owner = closestCrop([x, y], boxes);
     buckets[owner].push(source);
     if (addCanvasVectors) {
-      placedVectors.push(referenceCanvasVector(source, asset, boxes[owner].cropBbox, bboxes[owner], doc.canvas, ids.vectors[index]));
+      placedVectors.push(referenceCanvasVector(source, asset, boxes[owner].cropBbox, bboxes[owner], doc.canvas, ids.vectors[index], resolveBoardLocale(doc.locale)));
     }
   });
   const next: AtelierBoardDocument = {

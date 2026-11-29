@@ -1,4 +1,5 @@
-import type { AtelierBoardDocument } from '../core/schema';
+import type { AtelierBoardDocument, BoardLocale } from '../core/schema';
+import { translator } from '../i18n';
 
 export const UNCHANGED_IMAGE_REF = '__UNCHANGED__';
 
@@ -52,8 +53,8 @@ export interface SyncOptions {
 }
 
 export class SyncConflictError extends Error {
-  constructor() {
-    super('画板已有远端更新，已取消本次同步');
+  constructor(locale: BoardLocale = 'zh') {
+    super(translator(locale)('syncConflict'));
   }
 }
 

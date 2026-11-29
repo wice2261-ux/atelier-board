@@ -1,10 +1,12 @@
+import { useLocale } from '../i18n/react';
+import { draftKindLabel, vectorKindLabel } from '../core/schema';
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { clampBBox, clampPoint, draftOrder, effectiveCritiqueStrategy, normalizeBBox, openItems, snapValue,
   type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CompositionGuide, type ReferenceClipBinding } from '../core/schema';
-import { badgeMetrics, boxRect, colors, draftKinds, fitEditedBBox, GRID, handleCursors, handleOffsets, isVectorTool, moveArrow,
-  moveBBox, moveVector, placeBadge, resizeBox, vectorBadgeAnchor, vectorColors, vectorKinds, type Point, type Tool, type VectorEndpoints } from './geometry';
+import { badgeMetrics, boxRect, colors, fitEditedBBox, GRID, handleCursors, handleOffsets, isVectorTool, moveArrow,
+  moveBBox, moveVector, placeBadge, resizeBox, vectorBadgeAnchor, vectorColors, type Point, type Tool, type VectorEndpoints } from './geometry';
 import { VectorArrow } from './VectorArrow';
 
 export type BoxPart = 'actual' | 'target';
@@ -61,6 +63,7 @@ function CompositionGuides({ guide, width, height, unit }: { guide: CompositionG
 
 export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none', ghostOpacity, underlayOpacity = 0,
   onSelect, onCreate, onEdit, onCreateVector, onEditVector, onImage }: StageProps) {
+  const { locale, t } = useLocale();
   const svg = useRef<SVGSVGElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const space = useRef(false);
@@ -355,7 +358,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
   const selectedDraft = visibleDraftFrames.find(({ layer }) => layer.id === selected && !layer.locked);
   const selectedItem = itemFrames.find(({ item }) => item.id === selected);
 
-  return <section className="stage" aria-label="构图画布" onDragOver={event => { if (!isDraft) event.preventDefault(); }}
+  return <section className="stage" aria-label={t('canvas')} onDragOver={event => { if (!isDraft) event.preventDefault(); }}
     onDrop={event => {
       if (isDraft) return;
       event.preventDefault();
@@ -363,7 +366,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
       if (file) onImage(file);
     }}>
     <svg ref={svg} tabIndex={0} className={tool === 'select' ? 'stage-svg' : 'stage-svg cursor-crosshair'}
-      aria-label={isDraft ? '构图草案舞台' : '差异评审舞台'}
+      aria-label={isDraft ? t('draftCanvas') : t('critiqueCanvas')}
       onPointerDown={event => start(event)} onPointerMove={move} onPointerUp={finish}
       onPointerCancel={finish} onLostPointerCapture={() => { gesture.current = null; setPreview(null); }}>
       <defs>
@@ -410,7 +413,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
                   <svg {...rect} overflow="hidden">
                     <text x={4 * unit} y={14 * unit} fontSize={12 * unit} fill="#f5f5f8" stroke="#181921"
                       strokeWidth={2 * unit} strokeLinejoin="round" paintOrder="stroke">
-                      {`#${index + 1} ${layer.label || draftKinds[layer.kind]}`}
+                      {`#${index + 1} ${layer.label || draftKindLabel(layer.kind, locale)}`}
                     </text>
                   </svg>
                 </g>;
@@ -439,7 +442,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
           </g>)}
           {isDraft ? visibleDraftFrames.map(({ layer, index, edit, color }) => {
             const asset = layer.reference && assetMap.get(layer.reference.assetId);
-            const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || draftKinds[layer.kind]}${layer.locked ? ' · LOCK' : ''}`;
+            const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || draftKindLabel(layer.kind, locale)}${layer.locked ? ' · LOCK' : ''}`;
             return <g key={layer.id}>{badge(edit, `#${index + 1}`, label, color, layer.locked)}</g>;
           }) : itemFrames.map(({ item, actual, color }) => {
             const number = numbering.get(item.id);
@@ -450,7 +453,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
             return <g key={item.id}>{badge(actual, `#${number} ${item.op.toUpperCase()}`, label, color)}</g>;
           })}
           {vectors.map((vector, index) => <g key={vector.id}>
-            {badge({ vector }, `V${index + 1}`, vectorKinds[vector.kind], vectorColors[vector.kind])}
+            {badge({ vector }, `V${index + 1}`, vectorKindLabel(vector.kind, locale), vectorColors[vector.kind])}
           </g>)}
           {!showTarget && tool === 'select' && <>
             {isDraft && selectedDraft && grips(selectedDraft.edit, selectedDraft.color)}
@@ -487,14 +490,14 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
         onKeyUp={event => {
           if (event.key === ' ' || event.key === 'Enter') setPeekingTarget(false);
         }}
-        onBlur={() => setPeekingTarget(false)}>按住看原图</button>}
-      {!isDraft && selectedItem?.item.reference?.visible === false && <span role="status">参考贴片已隐藏</span>}
+        onBlur={() => setPeekingTarget(false)}>{t('holdPeek')}</button>}
+      {!isDraft && selectedItem?.item.reference?.visible === false && <span role="status">{t('overlayHidden')}</span>}
       {!isDraft && selectedItem?.target && <>
-        <button aria-pressed={activePart === 'actual'} onClick={() => setActivePart('actual')}>原位框</button>
-        <button aria-pressed={activePart === 'target'} onClick={() => setActivePart('target')}>目标框</button>
+        <button aria-pressed={activePart === 'actual'} onClick={() => setActivePart('actual')}>{t('actualBox')}</button>
+        <button aria-pressed={activePart === 'target'} onClick={() => setActivePart('target')}>{t('targetBox')}</button>
       </>}
       <span>{Math.round(view.scale * 100)}%</span>
-      <button onClick={() => setCustomView(null)}>重置视图</button>
+      <button onClick={() => setCustomView(null)}>{t('resetView')}</button>
     </div>
   </section>;
 }

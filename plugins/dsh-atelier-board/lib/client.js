@@ -19,8 +19,15 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       let lang = /^en\b/i.test(window.navigator.language) ? 'en' : 'zh';
+      const frames = new Set();
+      const postLang = (frame) => frame.contentWindow?.postMessage(
+        { type: 'atelier-board:locale', lang }, window.location.origin,
+      );
       ctx.inject(['locale'], (localeCtx) => {
-        const update = ({ active }) => { lang = active === 'en' ? 'en' : 'zh'; };
+        const update = ({ active }) => {
+          lang = active === 'en' ? 'en' : 'zh';
+          frames.forEach(postLang);
+        };
         update(localeCtx.locale.getSnapshot());
         localeCtx.on('locale/change', update);
       });
@@ -30,7 +37,10 @@ window.__ModuleLoader__.load({
 
       function BoardPanel() {
         const ref = React.useRef(null);
+        const [src] = React.useState(() => `/atelier-board/?lang=${lang}`);
         React.useEffect(() => {
+          const frame = ref.current;
+          if (frame) frames.add(frame);
           function onMessage(event) {
             const frame = ref.current;
             if (!frame || event.origin !== window.location.origin || event.source !== frame.contentWindow) return;
@@ -43,17 +53,21 @@ window.__ModuleLoader__.load({
               await ctx.uiWorkspace.startSession(undefined, { prompt });
               lastHandledRevision = revision;
             }).catch(error => {
-              console.error('Atelier Board 无法打开对话草稿', error);
+              console.error(lang === 'en' ? 'Atelier Board could not open the conversation draft' : 'Atelier Board 无法打开对话草稿', error);
             });
             return pendingPromise;
           }
           window.addEventListener('message', onMessage);
-          return () => window.removeEventListener('message', onMessage);
+          return () => {
+            window.removeEventListener('message', onMessage);
+            frames.delete(frame);
+          };
         }, []);
 
         return h('iframe', {
           ref,
-          src: '/atelier-board/',
+          src,
+          onLoad: (event) => postLang(event.currentTarget),
           title: LABEL[lang],
           allow: 'clipboard-read; clipboard-write; fullscreen',
           style: { width: '100%', height: '100%', border: 0, display: 'block' },
