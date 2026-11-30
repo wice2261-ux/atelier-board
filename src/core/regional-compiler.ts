@@ -1,4 +1,5 @@
 import type { ValidationIssue } from './moss-compiler';
+import { layoutBounds } from './layout-bounds';
 import { draftOrder, resolveBoardLocale, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type DraftElementKind } from './schema';
 
 const LATENT_ALIGNMENT = 8;
@@ -26,6 +27,7 @@ export interface RegionalLayoutPayload {
     area_px_8: Area;
     bbox_xyxy_norm: BBoxXYXY;
     area_pct: Area;
+    rotation_deg?: number;
   }>;
 }
 
@@ -53,16 +55,19 @@ export function validateForRegionalLayout(doc: AtelierBoardDocument, locale?: Bo
 
   for (const element of doc.draftElements) {
     if (element.reference?.visible === false) continue;
-    const [x1, y1, x2, y2] = element.bbox;
+    const { bounds: [x1, y1, x2, y2], rotation } = layoutBounds(element, doc.canvas);
     const elementId = element.id;
     const label = element.label.trim() || elementId;
-    if (!element.bbox.every(Number.isFinite) || x2 <= x1 || y2 <= y1) {
+    if (!element.bbox.every(Number.isFinite) || element.bbox[2] <= element.bbox[0] || element.bbox[3] <= element.bbox[1]) {
       issues.push({ level: 'error', elementId, message: english ? `Region "${label}" needs finite coordinates and a positive width and height.`
         : `区域「${label}」为退化框，须使用有限坐标且宽高大于 0。` });
     }
-    if (Math.min(x1, x2) < 0 || Math.min(y1, y2) < 0 || Math.max(x1, x2) > width || Math.max(y1, y2) > height) {
+    if (rotation ? !(x2 > x1 && y2 > y1) : Math.min(x1, x2) < 0 || Math.min(y1, y2) < 0 || Math.max(x1, x2) > width || Math.max(y1, y2) > height) {
       issues.push({ level: 'error', elementId, message: english ? `Region "${label}" extends outside the canvas [0..${width}, 0..${height}].`
         : `区域「${label}」超出画布边界 [0..${width}, 0..${height}]。` });
+    } else if (rotation) {
+      issues.push({ level: 'warning', elementId, message: english ? `Region "${label}" is rotated ${rotation}°. Regional coordinates use its axis-aligned bounding box. The angle is retained in the semantic description.`
+        : `区域「${label}」旋转了 ${rotation}°，区域坐标已转为外接矩形，倾斜角度已保留在语义说明中。` });
     }
     if (Math.min(width, height) > 0 && Math.min(width, height) < LATENT_ALIGNMENT) {
       issues.push({ level: 'error', elementId, message: english ? `Region "${label}" requires a canvas of at least 8 × 8 pixels for alignment.`
@@ -95,7 +100,7 @@ export function compileRegionalLayout(doc: AtelierBoardDocument, locale?: BoardL
   const { width, height } = doc.canvas;
   const regions = draftOrder(doc).flatMap((element, index): RegionalLayoutPayload['regions'] => {
     if (element.reference?.visible === false) return [];
-    const [x1, y1, x2, y2] = element.bbox;
+    const { bounds: [x1, y1, x2, y2], rotation } = layoutBounds(element, doc.canvas);
     const horizontal = alignAxis(x1, x2, width);
     const vertical = alignAxis(y1, y2, height);
     const bbox: BBoxXYXY = [roundRatio(x1 / width), roundRatio(y1 / height), roundRatio(x2 / width), roundRatio(y2 / height)];
@@ -106,6 +111,7 @@ export function compileRegionalLayout(doc: AtelierBoardDocument, locale?: BoardL
       kind: element.kind,
       prompt: element.caption.trim(),
       ...(element.text?.trim() ? { text: element.text } : {}),
+      ...(rotation ? { rotation_deg: Number(rotation.toFixed(1)) || 0 } : {}),
       locked: element.locked,
       strength: 1,
       area_px_8: { x: horizontal.origin, y: vertical.origin, width: horizontal.size, height: vertical.size },

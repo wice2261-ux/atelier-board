@@ -56,6 +56,7 @@ Selecting **`Regional Area / ComfyUI`** in Draft mode compiles your visible boxe
 - **`area_pct` (`x, y, width, height`)**: 4-decimal normalized ratios (`0..1`)—plug straight into **`ConditioningSetAreaPercentage`** for resolution-independent workflows.
 - **`bbox_xyxy_norm` (`[x1, y1, x2, y2]`)**: Normalized box bounds for **Attention Couple**, **Regional Prompter**, **IP-Adapter Mask**, or custom scripts.
 - **Hidden reference layers excluded automatically**: Hidden lighting/style reference layers will **not** pollute regional masks; they stay in the semantic brief's multi-reference checklist so your agent weaves them into `base_prompt`.
+- **Rotated boxes & off-canvas bleed**: Because MOSS and ComfyUI `ConditioningSetArea` accept axis-aligned rectangles only, rotated elements are compiled using their canvas-clamped axis-aligned bounding box (AABB) with a non-blocking warning, preserving the exact tilt angle in the semantic brief and exposing optional `rotation_deg` in `atelier-regional-area/v1` regions.
 
 ---
 

@@ -61,6 +61,7 @@ Atelier Board 采用 **「统一结构层 + 可插拔输出方言」** 设计：
 - **`area_pct`（`x, y, width, height`）**：4 位小数归一化比例坐标（`0..1`），可直接填入 **`ConditioningSetAreaPercentage`**（分辨率变化时无需重新换算）。
 - **`bbox_xyxy_norm`（`[x1, y1, x2, y2]`）**：归一化左上/右下角坐标，适用于 **Attention Couple**、**Regional Prompter**、**IP-Adapter Mask** 等需要 `[x1, y1, x2, y2]` 区间的工作流节点或自定义脚本。
 - **隐藏参考贴片自动过滤**：在画板中设为「隐藏（仅作光影/风格参考）」的贴片图层**不会**生成区域遮罩框，避免污染 ComfyUI 空间条件；它们仍会保留在语义稿的「多图参考取用清单」中，供 Agent 融入 `base_prompt`。
+- **旋转元素框与出画延伸**：由于 MOSS 与 ComfyUI `ConditioningSetArea` 原生仅接受水平矩形，带旋转的元素框会自动按裁切至画幅内的外接轴对齐矩形（AABB）编译并给出非阻断 `warning`，同时在语义稿中保留倾斜构图描述，并在 `atelier-regional-area/v1` 区域对象中附带可选字段 `rotation_deg`。
 
 ---
 

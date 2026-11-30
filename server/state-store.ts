@@ -55,6 +55,7 @@ export const draftInput = z.object({
     kind: z.enum(['subject', 'text', 'region', 'foreground']).optional(),
     label: z.string(), caption: z.string().optional(), text: z.string().optional(),
     bbox: z.array(z.number()).length(4).describe('Bounding box [x1, y1, x2, y2] in absolute pixels with a top-left origin. Requires x1 < x2 and y1 < y2. Use absolute coordinates here instead of centered MOSS yxyx coordinates.'),
+    rotation: z.number().min(-180).max(180).optional().describe('Optional clockwise rotation in degrees around the box center (-180 to 180).'),
     locked: z.boolean().optional(),
   })).optional().describe('Supply either mossJson or elements. If both are supplied, elements overrides the imported element list.'),
   vectors: z.array(z.object({
@@ -390,8 +391,9 @@ export class StateStore {
         ...(imported && { meta: imported.summaryMeta, caption: imported.summaryCaption }),
         ...input.summary,
       },
-      draftElements: input.elements?.map((element, index) => ({
-        ...element, bbox: element.bbox as DraftElement['bbox'], id: createId('el'), kind: element.kind ?? (element.text ? 'text' : 'subject'),
+      draftElements: input.elements?.map(({ rotation, ...element }, index) => ({
+        ...element, ...(rotation !== undefined && rotation !== 0 ? { rotation } : {}),
+        bbox: element.bbox as DraftElement['bbox'], id: createId('el'), kind: element.kind ?? (element.text ? 'text' : 'subject'),
         caption: element.caption ?? '', locked: element.locked ?? false, zIndex: index + 1,
       })) ?? imported?.elements ?? current.draftElements,
       vectors: input.vectors?.map(vector => ({

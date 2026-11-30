@@ -122,6 +122,33 @@ describe('工程档案输入边界', () => {
   });
 });
 
+describe('工程档案的画框旋转', () => {
+  const doc = createInitialDocument();
+  doc.draftElements = [{
+    id: '草案框', kind: 'subject', label: '', caption: '', bbox: [-20, 0, 40, 80], zIndex: 0, locked: false, rotation: 25,
+  }];
+  doc.critique.items = [{
+    id: '评审框', op: 'move', label: '', comment: '', actualBbox: [0, 0, 16, 16], targetBbox: [8, 8, 24, 24],
+    status: 'open', actualRotation: -180, targetRotation: 180,
+  }];
+
+  it('往返保留草案、评审实际框和评审目标框的旋转角度', () => {
+    expect(parseDocument(JSON.stringify(doc))).toEqual(doc);
+  });
+
+  it.each(['rotation', 'actualRotation', 'targetRotation'] as const)('拒绝非法旋转字段 %s', field => {
+    for (const angle of [-181, 181, NaN, '15']) {
+      const invalid = structuredClone(doc);
+      Object.assign(field === 'rotation' ? invalid.draftElements[0] : invalid.critique.items[0], { [field]: angle });
+      const raw = JSON.stringify(invalid);
+      expect(() => parseDocument(raw)).toThrow('旋转角度');
+      expect(() => parseDocument(raw, 'en')).toThrow('rotation');
+    }
+    const overflow = JSON.stringify(doc).replace(new RegExp('"' + field + '":-?[0-9]+'), '"' + field + '":1e309');
+    expect(() => parseDocument(overflow)).toThrow('旋转角度');
+  });
+});
+
 describe('工程档案的语言', () => {
   it.each(['zh', 'en'] as const)('保留 %s 语言', locale => {
     const doc = createInitialDocument(undefined, locale);

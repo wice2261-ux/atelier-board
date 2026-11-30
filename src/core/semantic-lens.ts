@@ -5,11 +5,14 @@ import {
   effectiveCritiqueStrategy,
   hasRestoreComparison,
   DraftElementKind,
+  clampBBox,
   describeSpatialPosition,
   describeVectorDirection,
   draftOrder,
   getAreaRatio,
   normalizeBBox,
+  normalizeRotation,
+  rotatedBBoxBounds,
   openItems,
   referenceSourceVectors,
   type BBoxXYXY,
@@ -28,6 +31,33 @@ import {
 import { parseSourceMossDraft } from './comfy-metadata';
 import { compileMossLayout } from './moss-compiler';
 import { compileRegionalLayout } from './regional-compiler';
+
+
+export function describeRotation(rotation: number | undefined, locale: BoardLocale): string {
+  const angle = normalizeRotation(rotation);
+  if (!angle) return '';
+  const magnitude = Math.abs(angle);
+  const diagonal = magnitude >= 25 && magnitude <= 65;
+  return locale === 'en'
+    ? `tilted ${angle > 0 ? 'clockwise' : 'counter-clockwise'} ${magnitude}°${diagonal ? ' (diagonal tilt)' : ''}`
+    : `${angle > 0 ? '顺时针' : '逆时针'}倾斜 ${magnitude}°${diagonal ? '（对角斜构图）' : ''}`;
+}
+
+function describePlacement(box: BBoxXYXY, rotation: number | undefined, width: number, height: number, locale: BoardLocale): string {
+  const bounds = rotatedBBoxBounds(box, rotation);
+  const [x1, y1, x2, y2] = bounds;
+  const overflow = x1 < 0 || y1 < 0 || x2 > width || y2 > height;
+  const visible = overflow ? clampBBox(bounds, width, height) : bounds;
+  return [
+    describeSpatialPosition(visible, width, height, locale),
+    describeRotation(rotation, locale),
+    overflow ? (locale === 'en' ? 'extends past canvas edge' : '部分延伸出画幅') : '',
+  ].filter(Boolean).join(locale === 'en' ? ', ' : '，');
+}
+
+function signedDegrees(angle: number): string {
+  return `${angle > 0 ? '+' : ''}${angle}°`;
+}
 
 const KIND_LABELS: Record<DraftElementKind, string> = {
   subject: '主体',
@@ -209,13 +239,13 @@ function appendReferencesSection(lines: string[], doc: AtelierBoardDocument) {
   for (const { id, code, name, naturalWidth, naturalHeight } of assets) {
     lines.push(`- **Ref ${code} · ${name || (english ? 'Untitled asset' : '未命名素材')}**`);
     let used = false;
-    function appendClip(title: string, reference: ReferenceClipBinding, box: BBoxXYXY, note?: string) {
+    function appendClip(title: string, reference: ReferenceClipBinding, box: BBoxXYXY, rotation?: number, note?: string) {
       used = true;
       const { cropBbox, role, visible } = reference;
       const isFull = cropBbox[0] === 0 && cropBbox[1] === 0 && cropBbox[2] === naturalWidth && cropBbox[3] === naturalHeight;
       const crop = isFull ? (english ? 'Full image' : '整图')
         : `${english ? 'Partial crop' : '局部区'} · ${describeSpatialPosition(cropBbox, naturalWidth, naturalHeight, locale)}`;
-      const position = visible ? describeSpatialPosition(box, width, height, locale) : hiddenReferenceText(reference, locale);
+      const position = visible ? describePlacement(box, rotation, width, height, locale) : hiddenReferenceText(reference, locale);
       const dimension = role === 'none' ? '' : ` · ${referenceRoleLabel(role, locale)}`;
       lines.push(english ? `  - ${title}${dimension} · Crop: ${crop} · Canvas placement: ${position}`
         : `  - ${title}${dimension} · 裁剪区：${crop} · 主画布落位：${position}`);
@@ -226,15 +256,15 @@ function appendReferencesSection(lines: string[], doc: AtelierBoardDocument) {
           : `    - 源图箭头（${VECTOR_KIND_LABELS[vector.kind]}）：${direction}`);
       }
     }
-    layers.forEach(({ reference, label, bbox, caption }, index) => {
+    layers.forEach(({ reference, label, bbox, rotation, caption }, index) => {
       if (reference?.assetId === id) {
-        appendClip(`${english ? 'Layer' : '图层'} #${index + 1} ${label || (english ? 'Untitled' : '未命名')}`, reference, bbox, doc.mode === 'critique' ? caption : undefined);
+        appendClip(`${english ? 'Layer' : '图层'} #${index + 1} ${label || (english ? 'Untitled' : '未命名')}`, reference, bbox, rotation, doc.mode === 'critique' ? caption : undefined);
       }
     });
-    items.forEach(({ reference, referenceAssetId, label, op, actualBbox, comment }, index) => {
+    items.forEach(({ reference, referenceAssetId, label, op, actualBbox, actualRotation, comment }, index) => {
       const title = `${english ? 'Critique' : '挑刺项'} #${index + 1} ${label || (english ? 'Local area' : '局部区域')}`;
       if (reference?.assetId === id) {
-        appendClip(`${title} [${op.toUpperCase()}]`, reference, actualBbox, doc.mode === 'draft' ? comment : undefined);
+        appendClip(`${title} [${op.toUpperCase()}]`, reference, actualBbox, actualRotation, doc.mode === 'draft' ? comment : undefined);
       } else if (!reference && referenceAssetId === id) {
         used = true;
         lines.push(`  - ${title} · ${english ? 'Full-image reference' : '整图参考'}`);
@@ -275,7 +305,7 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
   } else {
     sorted.forEach((el, idx) => {
       const posDesc = el.reference?.visible === false ? hiddenReferenceText(el.reference, locale)
-        : `${describeSpatialPosition(el.bbox, canvas.width, canvas.height, locale)}${english ? ', coordinates ' : '，坐标 '}\`[${el.bbox.map(Math.round).join(', ')}]\``;
+        : `${describePlacement(el.bbox, el.rotation, canvas.width, canvas.height, locale)}${english ? ', coordinates ' : '，坐标 '}\`[${el.bbox.map(Math.round).join(', ')}]\``;
       const lockTag = el.locked ? ' [LOCK]' : '';
       const textPart = el.text?.trim() ? `${english ? ' | On-image text: ' : ' ｜ 画面文字：'}"${el.text.trim()}"` : '';
       const kind = english ? draftKindLabel(el.kind, locale) : KIND_LABELS[el.kind];
@@ -329,7 +359,7 @@ function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
   const sorted = draftOrder(doc);
   sorted.forEach((el, idx) => {
     const posDesc = el.reference?.visible === false ? hiddenReferenceText(el.reference, locale)
-      : describeSpatialPosition(el.bbox, doc.canvas.width, doc.canvas.height, locale);
+      : describePlacement(el.bbox, el.rotation, doc.canvas.width, doc.canvas.height, locale);
     const textPart = el.text?.trim() ? `${english ? ' | Text to render: ' : ' ｜ 渲染文字：'}\`${el.text}\`` : '';
     lines.push(
       `${idx + 1}. **#${idx + 1} ${el.label || el.kind}${el.locked ? ' [LOCK]' : ''}${draftReferenceTag(doc, el)}**${english ? ': ' : '：'}${posDesc} — ${el.caption.trim() || (english ? '(English caption needed)' : '（待补英文 caption）')}${textPart}`,
@@ -385,7 +415,7 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
   if (!sorted.length) lines.push(english ? '(No region boxes drawn)' : '（当前未绘制区域框）');
   sorted.forEach((element, index) => {
     const position = element.reference?.visible === false ? hiddenReferenceText(element.reference, locale)
-      : describeSpatialPosition(element.bbox, width, height, locale);
+      : describePlacement(element.bbox, element.rotation, width, height, locale);
     const label = element.label.trim() || (english ? draftKindLabel(element.kind, locale) : KIND_LABELS[element.kind]);
     const lockTag = element.locked ? ' [LOCK]' : '';
     const text = element.text?.trim() ? `${english ? ' | Text to render: ' : ' ｜ 渲染文字：'}${element.text}` : '';
@@ -516,14 +546,14 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
     lines.push(english ? '(No local edits marked)' : '（当前未标注局部差异框）');
   } else {
     items.forEach((item, idx) => {
-      const actualDesc = describeSpatialPosition(item.actualBbox, width, height, locale);
+      const actualDesc = describePlacement(item.actualBbox, item.actualRotation, width, height, locale);
       const opLabel = (english ? CRITIQUE_OP_EN : CRITIQUE_OP_LABELS)[item.op];
       const header = `${idx + 1}. **#${idx + 1} [${opLabel}] ${item.label || (english ? 'Local area' : '局部区域')}${critiqueReferenceTag(doc, item)}**`;
       lines.push(header);
       lines.push(`${english ? '   - Actual position: ' : '   - 当前位置：'}${actualDesc}${english ? ', coordinates ' : '，坐标 '}\`[${item.actualBbox.map(Math.round).join(', ')}]\``);
 
       if (item.op === 'move' && item.targetBbox) {
-        const targetDesc = describeSpatialPosition(item.targetBbox, width, height, locale);
+        const targetDesc = describePlacement(item.targetBbox, item.targetRotation, width, height, locale);
         const a = normalizeBBox(item.actualBbox);
         const t = normalizeBBox(item.targetBbox);
         const dx = Math.round((t[0] + t[2]) / 2 - (a[0] + a[2]) / 2);
@@ -536,6 +566,13 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
           `${english ? '   - Target position: ' : '   - 期望目标：'}${targetDesc}${english ? ', coordinates ' : '，坐标 '}\`[${t.map(Math.round).join(', ')}]\``,
           describeDisplacement(dx, dy, scaleRatio, locale),
         );
+        const actualAngle = normalizeRotation(item.actualRotation);
+        const targetAngle = normalizeRotation(item.targetRotation);
+        if (actualAngle !== targetAngle) {
+          const change = `${signedDegrees(actualAngle)} → ${signedDegrees(targetAngle)}`;
+          lines.push(english ? `   - Rotation: ${change}${targetAngle ? '' : ' (straightened)'}`
+            : `   - 旋转调整：${change}${targetAngle ? '' : '（摆正）'}`);
+        }
       }
 
       if (item.comment.trim()) {

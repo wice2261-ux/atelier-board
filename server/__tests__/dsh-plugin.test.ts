@@ -87,7 +87,7 @@ describe('DeepSeek Harness 原生画板插件', () => {
     ]);
     const draft = {
       summary: { caption: '雾中的海边' },
-      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128] }],
+      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128], rotation: 25 }],
       vectors: [{ label: '光束', from: [0, 0], to: [16, 32] }],
     };
     const prompt = {
@@ -118,9 +118,15 @@ describe('DeepSeek Harness 原生画板插件', () => {
     const shortVector = { vectors: [{ ...draft.vectors[0], to: [0] }] };
     expect(z.fromJSONSchema(push.parameters).safeParse(shortVector).success).toBe(true);
     await expect(push.execute(shortVector)).rejects.toThrow('画板工具参数无效');
+    expect(push.parameters).toMatchObject({ properties: { elements: { items: { properties: {
+      rotation: { type: 'number', description: expect.stringContaining('rotation in degrees') },
+    } } } } });
+    await expect(push.execute({ elements: [{ ...draft.elements[0], rotation: 181 }] }))
+      .rejects.toThrow('elements.0.rotation');
     await expect(push.execute({ extra: true })).rejects.toThrow('画板工具参数无效');
     await expect(sync.execute({ positivePrompt: '  ' })).rejects.toThrow('画板工具参数无效');
     const store = new StateStore(fixture);
+    expect(store.state.document.draftElements[0]).toMatchObject(draft.elements[0]);
     const { note, advanceRound: _advanceRound, clearSourceParams: _clearSourceParams, ...params } = prompt;
     expect(store.state.document.critique.sourceContext).toMatchObject(params);
     expect(store.state.document.critique.round).toBe(2);

@@ -1,4 +1,4 @@
-import { clampBBox, clampPoint, normalizeBBox, type BBoxXYXY, type BoardVector, type VectorKind } from '../core/schema';
+import { clampBBox, clampPoint, normalizeBBox, normalizeRotation, type BBoxXYXY, type BoardVector, type VectorKind } from '../core/schema';
 
 export const draftKinds = { subject: '主体', text: '文字块', region: '区域', foreground: '前景遮挡' } as const;
 export const critiqueOps = { fix: '修正', move: '位移 / 缩放', lock: '保持', add: '新增' } as const;
@@ -50,6 +50,76 @@ export function moveBBox(box: BBoxXYXY, dx: number, dy: number, width: number, h
 export function fitEditedBBox(box: BBoxXYXY, width: number, height: number): BBoxXYXY | undefined {
   const fitted = clampBBox(box, width, height);
   if (fitted[2] > fitted[0] && fitted[3] > fitted[1]) return fitted;
+}
+
+export function boxCenter(box: BBoxXYXY): Point {
+  return [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+}
+
+export function rotatePoint(point: Point, center: Point, degrees: number): Point {
+  const radians = normalizeRotation(degrees) * Math.PI / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const x = point[0] - center[0];
+  const y = point[1] - center[1];
+  return [center[0] + x * cos - y * sin, center[1] + x * sin + y * cos];
+}
+
+function recenterBBox(box: BBoxXYXY, oldCenter: Point, [x, y]: Point): BBoxXYXY {
+  const halfWidth = (box[2] - box[0]) / 2;
+  const halfHeight = (box[3] - box[1]) / 2;
+  return [
+    x === oldCenter[0] ? box[0] : x - halfWidth,
+    y === oldCenter[1] ? box[1] : y - halfHeight,
+    x === oldCenter[0] ? box[2] : x + halfWidth,
+    y === oldCenter[1] ? box[3] : y + halfHeight,
+  ];
+}
+
+export function moveFreeBBox(box: BBoxXYXY, dx: number, dy: number, width: number, height: number): BBoxXYXY {
+  const center = boxCenter(box);
+  const newCenter = clampPoint([center[0] + dx, center[1] + dy], width, height);
+  return recenterBBox(box, center, newCenter);
+}
+
+export function resizeRotatedBox(box: BBoxXYXY, rotation: number, handle: number, dx: number, dy: number,
+  width: number, height: number, align = (value: number) => value): BBoxXYXY {
+  const local = normalizeBBox(box);
+  const center = boxCenter(local);
+  const [hx, hy] = handleOffsets[handle];
+  const [ldx, ldy] = rotatePoint([dx, dy], [0, 0], -rotation);
+  const minSize = 1;
+  const adjusted = (value: number, delta: number) => Math.abs(delta) > 1e-9 ? align(value + delta) : value;
+  if (hx === 0) local[0] = Math.min(local[2] - minSize, adjusted(local[0], ldx));
+  if (hx === 1) local[2] = Math.max(local[0] + minSize, adjusted(local[2], ldx));
+  if (hy === 0) local[1] = Math.min(local[3] - minSize, adjusted(local[1], ldy));
+  if (hy === 1) local[3] = Math.max(local[1] + minSize, adjusted(local[3], ldy));
+  if (hx === 0.5 && local[2] - local[0] < minSize) {
+    local[0] = center[0] - minSize / 2;
+    local[2] = center[0] + minSize / 2;
+  }
+  if (hy === 0.5 && local[3] - local[1] < minSize) {
+    local[1] = center[1] - minSize / 2;
+    local[3] = center[1] + minSize / 2;
+  }
+
+  // Rotate the new center around the old center so the local anchor stays fixed in world space.
+  const localCenter = boxCenter(local);
+  const worldCenter = clampPoint(rotatePoint(localCenter, center, rotation), width, height);
+  return recenterBBox(local, localCenter, worldCenter);
+}
+
+export function computeDragRotation(center: Point, startPoint: Point, currentPoint: Point, initialRotation: number, snap15: boolean): number {
+  const angle = ([x, y]: Point) => Math.atan2(y - center[1], x - center[0]);
+  const step = snap15 ? 15 : 1;
+  const degrees = initialRotation + (angle(currentPoint) - angle(startPoint)) * 180 / Math.PI;
+  return normalizeRotation(Math.round(degrees / step) * step);
+}
+
+export function fitCanvasBBox(box: BBoxXYXY, width: number, height: number): BBoxXYXY | undefined {
+  if (!box.every(Number.isFinite) || box[2] <= box[0] || box[3] <= box[1]) return;
+  const [x, y] = boxCenter(box);
+  if (x >= 0 && x <= width && y >= 0 && y <= height) return box;
 }
 
 export function initialTarget(box: BBoxXYXY): BBoxXYXY {
@@ -120,9 +190,8 @@ export function badgeMetrics(number: string, label: string, unit: number, bounds
 }
 
 export function moveArrow(source: BBoxXYXY, target: BBoxXYXY) {
-  const center = (b: BBoxXYXY): Point => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
-  const start = center(source);
-  const end = center(target);
+  const start = boxCenter(source);
+  const end = boxCenter(target);
   const angle = Math.atan2(end[1] - start[1], end[0] - start[0]);
   return { start, end, angle };
 }

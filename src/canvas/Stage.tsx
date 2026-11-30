@@ -3,24 +3,25 @@ import { draftKindLabel, vectorKindLabel } from '../core/schema';
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
-import { clampBBox, clampPoint, draftOrder, effectiveCritiqueStrategy, normalizeBBox, openItems, snapValue,
+import { clampBBox, clampPoint, draftOrder, effectiveCritiqueStrategy, normalizeBBox, normalizeRotation, openItems, rotatedBBoxBounds, snapValue,
   type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CompositionGuide, type ReferenceClipBinding } from '../core/schema';
-import { badgeMetrics, boxRect, colors, fitEditedBBox, GRID, handleCursors, handleOffsets, isVectorTool, moveArrow,
-  moveBBox, moveVector, placeBadge, resizeBox, vectorBadgeAnchor, vectorColors, type Point, type Tool, type VectorEndpoints } from './geometry';
+import { badgeMetrics, boxCenter, boxRect, colors, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
+  isVectorTool, moveArrow, moveFreeBBox, moveVector, placeBadge, resizeRotatedBox, rotatePoint, vectorBadgeAnchor, vectorColors,
+  type Point, type Tool, type VectorEndpoints } from './geometry';
 import { VectorArrow } from './VectorArrow';
 
 export type BoxPart = 'actual' | 'target';
 type View = { x: number; y: number; scale: number };
-type Edit = { id: string; part: BoxPart; box: BBoxXYXY };
+type Edit = { id: string; part: BoxPart; box: BBoxXYXY; rotation?: number };
 type VectorEdit = { vector: BoardVector; endpoint?: keyof VectorEndpoints };
 type BoxGesture =
   | { type: 'draw'; start: Point }
-  | ({ type: 'edit'; start: Point; handle?: number } & Edit);
+  | ({ type: 'edit'; start: Point; handle?: number | 'rotate'; lastPoint?: Point } & Edit);
 type VectorGesture =
   | { type: 'draw-vector'; start: Point }
   | ({ type: 'edit-vector'; start: Point } & VectorEdit);
 type Gesture = BoxGesture | VectorGesture | { type: 'pan'; start: Point; view: View };
-type Preview = ({ type: 'box' } & Edit) | ({ type: 'vector'; id: string | null } & VectorEndpoints);
+type Preview = ({ type: 'box'; rotating?: boolean } & Edit) | ({ type: 'vector'; id: string | null } & VectorEndpoints);
 
 export type StageHandle = { cancelGesture: () => boolean };
 
@@ -36,10 +37,16 @@ interface StageProps {
   underlayOpacity?: number;
   onSelect: (id: string | null) => void;
   onCreate: (box: BBoxXYXY) => void;
-  onEdit: (id: string, part: BoxPart, box: BBoxXYXY) => void;
+  onEdit: (id: string, part: BoxPart, box: BBoxXYXY, rotation?: number) => void;
   onCreateVector: (from: Point, to: Point) => void;
   onEditVector: (id: string, patch: Partial<BoardVector>) => void;
   onImage: (file: File) => void;
+}
+
+function boxTransform(box: BBoxXYXY, rotation?: number): string | undefined {
+  if (!rotation) return;
+  const [cx, cy] = boxCenter(box);
+  return `rotate(${rotation} ${cx} ${cy})`;
 }
 
 function CompositionGuides({ guide, width, height, unit }: { guide: CompositionGuide; width: number; height: number; unit: number }) {
@@ -133,14 +140,25 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
   }, [view.x, view.y, view.scale, scale]);
 
   useEffect(() => {
+    function updateRotationSnap(event: KeyboardEvent) {
+      const current = gesture.current;
+      if (event.key !== 'Shift' || current?.type !== 'edit' || current.handle !== 'rotate' || !current.lastPoint) return;
+      const { id, part, box, rotation, start, lastPoint } = current;
+      setPreview({ type: 'box', id, part, box, rotating: true,
+        rotation: computeDragRotation(boxCenter(box), start, lastPoint, rotation ?? 0, event.shiftKey) });
+    }
     function keydown(event: KeyboardEvent) {
+      updateRotationSnap(event);
       if (event.code !== 'Space' || (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable]'))) return;
       if (event.target instanceof HTMLButtonElement && !svg.current?.matches(':hover')) return;
       event.preventDefault();
       space.current = true;
     }
     function release() { space.current = false; }
-    function keyup(event: KeyboardEvent) { if (event.code === 'Space') release(); }
+    function keyup(event: KeyboardEvent) {
+      updateRotationSnap(event);
+      if (event.code === 'Space') release();
+    }
     function blur() { release(); setPeekingTarget(false); }
     function paste(event: ClipboardEvent) {
       if (isDraft) return;
@@ -172,7 +190,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     return [(x - view.x) / view.scale, (y - view.y) / view.scale];
   }
 
-  function start(event: ReactPointerEvent, edit?: Edit | VectorEdit, handle?: number, locked = false, fromBadge = false) {
+  function start(event: ReactPointerEvent, edit?: Edit | VectorEdit, handle?: number | 'rotate', locked = false, fromBadge = false) {
     if (gesture.current || (event.button !== 0 && event.button !== 1)) return;
     event.stopPropagation();
     if (event.button === 1 || space.current) {
@@ -201,21 +219,27 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     svg.current!.setPointerCapture(event.pointerId);
   }
 
-  function updatedBox(event: ReactPointerEvent, current: BoxGesture): BBoxXYXY {
+  function updatedBox(event: ReactPointerEvent, current: BoxGesture): Pick<Edit, 'box' | 'rotation'> {
     const [x, y] = world(event);
     const [sx, sy] = current.start;
     const align = (value: number) => snapValue(value, snap ? GRID : 1);
-    const { width, height } = doc.canvas;
     if (current.type === 'draw') {
-      return clampBBox([align(sx), align(sy), align(x), align(y)], width, height);
+      const [startX, startY] = clampPoint([align(sx), align(sy)], width, height);
+      // Keep the starting corner fixed and constrain the midpoint of the draw.
+      const endX = Math.max(-startX, Math.min(align(x), 2 * width - startX));
+      const endY = Math.max(-startY, Math.min(align(y), 2 * height - startY));
+      return { box: normalizeBBox([startX, startY, endX, endY]) };
     }
-    const box = normalizeBBox(current.box);
-    if (current.handle === undefined) {
+    const { box, rotation, handle } = current;
+    if (handle === 'rotate') {
+      return { box, rotation: computeDragRotation(boxCenter(box), current.start, [x, y], rotation ?? 0, event.shiftKey) };
+    }
+    if (handle === undefined) {
       const dx = x === sx ? 0 : align(box[0] + x - sx) - box[0];
       const dy = y === sy ? 0 : align(box[1] + y - sy) - box[1];
-      return moveBBox(box, dx, dy, width, height);
+      return { box: moveFreeBBox(box, dx, dy, width, height), rotation };
     }
-    return resizeBox(box, current.handle, x - sx, y - sy, width, height, align);
+    return { box: resizeRotatedBox(box, rotation ?? 0, handle, x - sx, y - sy, width, height, snap ? align : undefined), rotation };
   }
 
   function updatedVector(event: ReactPointerEvent, current: VectorGesture): VectorEndpoints {
@@ -250,8 +274,9 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     } else if (current.type === 'draw-vector' || current.type === 'edit-vector') {
       setPreview({ type: 'vector', id: current.type === 'edit-vector' ? current.vector.id : null, ...updatedVector(event, current) });
     } else {
+      if (current.type === 'edit' && current.handle === 'rotate') current.lastPoint = world(event);
       setPreview({ type: 'box', id: current.type === 'edit' ? current.id : '',
-        part: current.type === 'edit' ? current.part : 'actual', box: updatedBox(event, current) });
+        part: current.type === 'edit' ? current.part : 'actual', rotating: current.type === 'edit' && current.handle === 'rotate', ...updatedBox(event, current) });
     }
   }
 
@@ -279,17 +304,19 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
       return;
     }
     if (dragDistance * view.scale < 2) return;
-    const box = fitEditedBBox(updatedBox(event, current), doc.canvas.width, doc.canvas.height);
-    if (!box) return;
+    const next = updatedBox(event, current);
+    const box = fitCanvasBBox(next.box, width, height);
     if (current.type === 'draw') {
-      onCreate(box);
-    } else if (box.some((coordinate, index) => coordinate !== current.box[index])) {
-      onEdit(current.id, current.part, box);
+      if (box) onCreate(box);
+    } else if (current.handle === 'rotate') {
+      if (next.rotation !== normalizeRotation(current.rotation)) onEdit(current.id, current.part, next.box, next.rotation);
+    } else if (box && box.some((coordinate, index) => coordinate !== current.box[index])) {
+      onEdit(current.id, current.part, box, next.rotation);
     }
   }
 
-  const displayed = (id: string, part: BoxPart, box: BBoxXYXY) =>
-    preview?.type === 'box' && preview.id === id && preview.part === part ? preview.box : box;
+  const displayed = (id: string, part: BoxPart, box: BBoxXYXY, rotation?: number): Edit =>
+    preview?.type === 'box' && preview.id === id && preview.part === part ? preview : { id, part, box, rotation };
   const vectors = (doc.vectors ?? []).map(vector =>
     preview?.type === 'vector' && preview.id === vector.id ? { ...vector, from: preview.from, to: preview.to } : vector);
   const selectedVector = vectors.find(vector => vector.id === selected);
@@ -307,29 +334,51 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
       onPointerDown={event => start(event, edit, undefined, locked)} />;
   }
 
-  function referencePatch(id: string, box: BBoxXYXY, reference?: ReferenceClipBinding, opacityFactor = 1) {
+  function referencePatch(box: BBoxXYXY, reference?: ReferenceClipBinding, opacityFactor = 1) {
     if (!reference?.visible) return null;
     const asset = assetMap.get(reference.assetId);
     if (!asset) return null;
     const [x1, y1, x2, y2] = reference.cropBbox;
-    return <svg key={id} {...boxRect(box)} viewBox={`${x1} ${y1} ${x2 - x1} ${y2 - y1}`}
+    return <svg {...boxRect(box)} viewBox={`${x1} ${y1} ${x2 - x1} ${y2 - y1}`}
       preserveAspectRatio="none" overflow="hidden" opacity={reference.opacity * opacityFactor} pointerEvents="none">
       <image href={asset.imageDataUrl} width={asset.naturalWidth} height={asset.naturalHeight} preserveAspectRatio="none" />
     </svg>;
   }
 
   function grips(edit: Edit, color: string) {
-    const rect = boxRect(edit.box);
-    return handleOffsets.map(([hx, hy], index) => <rect key={index} width={8 * unit} height={8 * unit} rx={unit}
-      x={rect.x + rect.width * hx - 4 * unit} y={rect.y + rect.height * hy - 4 * unit}
-      fill="#f8fafc" stroke={color} strokeWidth={unit} style={{ cursor: `${handleCursors[index]}-resize` }}
-      onPointerDown={event => start(event, edit, index)} />);
+    const { x, y, width: boxWidth, height: boxHeight } = boxRect(edit.box);
+    const center = boxCenter(edit.box);
+    const cx = center[0];
+    const handleY = y - 22 * unit;
+    const rotation = normalizeRotation(edit.rotation);
+    const rotationSteps = Math.round(rotation / 45);
+    const rotating = preview?.type === 'box' && preview.id === edit.id && preview.part === edit.part && preview.rotating;
+    const [floatX, floatY] = rotatePoint([cx, handleY], center, rotation);
+    const angle = `${rotation > 0 ? '+' : ''}${rotation}\u00b0`;
+    return <>
+      <g transform={boxTransform(edit.box, rotation)}>
+        {handleOffsets.map(([hx, hy], index) => <rect key={index} width={8 * unit} height={8 * unit} rx={unit}
+          x={x + boxWidth * hx - 4 * unit} y={y + boxHeight * hy - 4 * unit}
+          fill="#f8fafc" stroke={color} strokeWidth={unit}
+          style={{ cursor: `${handleCursors[(index + rotationSteps + 8) % handleCursors.length]}-resize` }}
+          onPointerDown={event => start(event, edit, index)} />)}
+        <line x1={cx} y1={y} x2={cx} y2={handleY} stroke={color} strokeWidth={unit} pointerEvents="none" />
+        <circle cx={cx} cy={handleY} r={6 * unit} fill="#f8fafc" stroke={color} strokeWidth={1.5 * unit}
+          aria-label={t('rotationHandle')} style={{ cursor: rotating ? 'grabbing' : 'grab' }}
+          onPointerDown={event => start(event, edit, 'rotate')} />
+      </g>
+      {rotating && <g transform={`translate(${floatX + 10 * unit} ${floatY - 10 * unit}) scale(${unit})`} pointerEvents="none">
+        <rect width="50" height="20" rx="4" fill="#181921" stroke={color} />
+        <text x="25" y="14" textAnchor="middle" fontSize="12" fontWeight="700" fill="#f8fafc">{angle}</text>
+      </g>}
+    </>;
   }
 
   const placedBadges: ReturnType<typeof placeBadge>[] = [];
   function badge(edit: Edit | VectorEdit, number: string, label: string, color: string, locked = false) {
     const { numberWidth: badgeWidth, labelWidth, scale } = badgeMetrics(number, label, unit, doc.canvas);
-    const anchor = 'vector' in edit ? vectorBadgeAnchor(edit.vector) : edit.box;
+    const anchor = 'vector' in edit ? vectorBadgeAnchor(edit.vector)
+      : clampBBox(rotatedBBoxBounds(edit.box, edit.rotation), width, height);
     const badgeRect = placeBadge(anchor, (badgeWidth + labelWidth) * scale, 22 * scale, placedBadges, doc.canvas, 4 * unit);
     return <g transform={`translate(${badgeRect.x} ${badgeRect.y}) scale(${scale})`} fontSize="12" fontWeight="700"
       style={{ cursor: locked ? 'pointer' : 'move' }}
@@ -342,7 +391,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
   }
 
   const draftFrames = layers.map((layer, index) => {
-    const edit: Edit = { id: layer.id, part: 'actual', box: displayed(layer.id, 'actual', layer.bbox) };
+    const edit = displayed(layer.id, 'actual', layer.bbox, layer.rotation);
     const color = errors.has(layer.id) ? colors.fix : colors[layer.kind];
     return { layer, index, edit, color };
   });
@@ -350,9 +399,9 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
   const hiddenSelection = draftFrames.find(({ layer }) => layer.id === selected && layer.reference?.visible === false);
   const shownItems = doc.critique.items.filter(item => item.status === 'open' || item.id === selected);
   const itemFrames = shownItems.map(item => {
-    const actual: Edit = { id: item.id, part: 'actual', box: displayed(item.id, 'actual', item.actualBbox) };
+    const actual = displayed(item.id, 'actual', item.actualBbox, item.actualRotation);
     const target: Edit | null = item.op === 'move' && item.targetBbox
-      ? { id: item.id, part: 'target', box: displayed(item.id, 'target', item.targetBbox) } : null;
+      ? displayed(item.id, 'target', item.targetBbox, item.targetRotation) : null;
     return { item, actual, target, color: colors[item.op] };
   });
   const selectedDraft = visibleDraftFrames.find(({ layer }) => layer.id === selected && !layer.locked);
@@ -377,6 +426,9 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
         <pattern id={uid + 'grid'} width={GRID} height={GRID} patternUnits="userSpaceOnUse">
           <path d={`M${GRID} 0H0V${GRID}`} fill="none" stroke="#ffffff" strokeOpacity=".12" strokeWidth={unit * 0.7} />
         </pattern>
+        <clipPath id={uid + 'canvas'}>
+          <rect width={width} height={height} />
+        </clipPath>
         <marker id={uid + 'arrow'} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
           <path d="M0 0L10 5L0 10z" fill={colors.move} />
         </marker>
@@ -386,21 +438,27 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
         {image && (!isDraft || underlayOpacity > 0) &&
           <image href={image} width={width} height={height} preserveAspectRatio="xMidYMid meet"
             opacity={isDraft ? underlayOpacity : 1} pointerEvents="none" />}
-        {isDraft
-          ? visibleDraftFrames.map(({ layer, edit }) => referencePatch(layer.id, edit.box, layer.reference))
-          : !showTarget && itemFrames.map(({ item, actual }) =>
-            referencePatch(item.id, actual.box, item.reference, item.status === 'resolved' ? 0.45 : 1))}
+        <g clipPath={`url(#${uid}canvas)`}>
+          {isDraft
+            ? visibleDraftFrames.map(({ layer, edit }) => <g key={layer.id} transform={boxTransform(edit.box, edit.rotation)}>
+              {referencePatch(edit.box, layer.reference)}
+            </g>)
+            : !showTarget && itemFrames.map(({ item, actual }) => <g key={item.id} transform={boxTransform(actual.box, actual.rotation)}>
+              {referencePatch(actual.box, item.reference, item.status === 'resolved' ? 0.45 : 1)}
+            </g>)}
+        </g>
         {showGrid && !showTarget && <rect width={width} height={height} fill={`url(#${uid}grid)`} pointerEvents="none" />}
         {!showTarget && <CompositionGuides guide={guide} width={width} height={height} unit={unit} />}
         <g opacity={showTarget ? 0.18 : 1} pointerEvents={showTarget ? 'none' : undefined}>
           {isDraft ? <>
-            {visibleDraftFrames.map(({ layer, edit, color }) => <g key={layer.id}>
+            {visibleDraftFrames.map(({ layer, edit, color }) => <g key={layer.id} transform={boxTransform(edit.box, edit.rotation)}>
               {frame(edit, color, errors.has(layer.id), layer.locked, layer.reference ? 0 : undefined)}
               {layer.kind === 'text' && layer.text && <svg {...boxRect(edit.box)} overflow="hidden" pointerEvents="none">
                 {layer.text.split('\n').map((line, index) => <text key={index} x={6 * unit} y={(18 + index * 16) * unit} fontSize={14 * unit} fill="white">{line}</text>)}
               </svg>}
             </g>)}
-            {hiddenSelection && <rect {...boxRect(hiddenSelection.edit.box)} opacity={0.3} fill="none"
+            {hiddenSelection && <rect {...boxRect(hiddenSelection.edit.box)}
+              transform={boxTransform(hiddenSelection.edit.box, hiddenSelection.edit.rotation)} opacity={0.3} fill="none"
               stroke={hiddenSelection.color} strokeWidth={1.6 * unit} strokeDasharray={`${6 * unit} ${4 * unit}`} pointerEvents="none" />}
           </> : <>
             {!showTarget && ghostOpacity > 0 && <g opacity={ghostOpacity} pointerEvents="none">
@@ -409,8 +467,8 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
                 const rect = boxRect(layer.bbox);
                 return <g key={layer.id}>
                   <rect {...rect} fill={colors[layer.kind]} fillOpacity=".17"
-                    stroke={colors[layer.kind]} strokeWidth={2 * unit} strokeDasharray={`${7 * unit} ${4 * unit}`} />
-                  <svg {...rect} overflow="hidden">
+                    transform={boxTransform(layer.bbox, layer.rotation)} stroke={colors[layer.kind]} strokeWidth={2 * unit} strokeDasharray={`${7 * unit} ${4 * unit}`} />
+                  <svg {...boxRect(clampBBox(rotatedBBoxBounds(layer.bbox, layer.rotation), width, height))} overflow="hidden">
                     <text x={4 * unit} y={14 * unit} fontSize={12 * unit} fill="#f5f5f8" stroke="#181921"
                       strokeWidth={2 * unit} strokeLinejoin="round" paintOrder="stroke">
                       {`#${index + 1} ${layer.label || draftKindLabel(layer.kind, locale)}`}
@@ -424,7 +482,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
               const boxes = target && selected === item.id && activePart === 'actual' ? [target, actual] : [actual, target];
               const hidden = selected === item.id && item.reference?.visible === false;
               return <g key={item.id} opacity={item.status === 'resolved' ? 0.45 : 1}>
-                {boxes.map(edit => edit && <g key={edit.part}>
+                {boxes.map(edit => edit && <g key={edit.part} transform={boxTransform(edit.box, edit.rotation)}>
                   {frame(edit, color, edit.part === 'actual' && (item.op === 'move' || hidden), false,
                     item.reference?.visible ? 0 : undefined)}
                 </g>)}

@@ -18,7 +18,7 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
 - Both UI labels, exported semantic Markdown, compiler diagnostics, and annotated PNG / reference-sheet badges adapt to your selected language, while saved project JSON stays 100% cross-language compatible.
 
 ### 2. Draft Layout Mode
-- **Spatial framing**: 4 element kinds (`Subject / Region / Text / Accent`), z-order controls, `LOCK` pins, and 4 composition guides (`None / Rule of Thirds / Diagonal / Golden Ratio`).
+- **Spatial framing & free rotation**: 4 element kinds (`Subject / Region / Text / Accent`), z-order controls, `LOCK` pins, 4 composition guides (`None / Rule of Thirds / Diagonal / Golden Ratio`), and **free box rotation** (`-180°` to `180°` via canvas rotation handle with `Shift` 15° snapping, local-axis 8-handle resize, and off-canvas bleed support for Dutch angles / tilted typography).
 - **3 directional vector arrows**:
   - **Key Light (`light`)**: primary light direction and highlight side;
   - **Gaze (`gaze`)**: character sightline and visual interaction;

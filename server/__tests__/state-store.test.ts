@@ -47,6 +47,23 @@ describe('画板状态存储', () => {
     expect(store.pushDraft({ canvas: { ...canvas, width: 8192 } }).document.canvas.width).toBe(8192);
   });
 
+  it('校验并落盘草案元素的旋转角度', () => {
+    const store = new StateStore(dataDir);
+    const element = { label: '斜切前景', bbox: [-20, 0, 64, 128] };
+    for (const rotation of [-181, 181, NaN, Infinity]) {
+      const input = { elements: [{ ...element, rotation }] };
+      expect(draftInput.safeParse(input).success).toBe(false);
+      expect(() => store.pushDraft(input)).toThrow('旋转角度');
+    }
+    expect(store.state.revision).toBe(0);
+
+    const input = draftInput.parse({ elements: [{ ...element, rotation: -32.5 }, { ...element, rotation: 0 }] });
+    const state = store.pushDraft(input);
+    expect(state.document.draftElements[0]).toMatchObject({ ...element, rotation: -32.5 });
+    expect(state.document.draftElements[1]).not.toHaveProperty('rotation');
+    expect(new StateStore(dataDir).state.document.draftElements).toEqual(state.document.draftElements);
+  });
+
   it.each(['签名伪装', '截断', '无效尺寸', '损坏块边界', '错误校验值'])('拒绝%s的 PNG 且不写入任何图片或新版本', kind => {
     const store = new StateStore(dataDir);
     const png = Buffer.from(pngBase64, 'base64');

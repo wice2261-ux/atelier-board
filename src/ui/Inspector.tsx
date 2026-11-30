@@ -1,11 +1,11 @@
 import { Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
-import { critiqueOps, draftKinds, fitEditedBBox, initialTarget } from '../canvas/geometry';
+import { critiqueOps, draftKinds, fitCanvasBBox } from '../canvas/geometry';
 import { parseSourceMossDraft } from '../core/comfy-metadata';
 import { sourceParameterLabels } from '../core/semantic-lens';
 import { useLocale } from '../i18n/react';
-import { critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy,
-  type AtelierBoardDocument, type BoardVector, type CritiqueItem, type CritiqueSourceContext, type CritiqueStrategy,
+import { critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds,
+  type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSourceContext, type CritiqueStrategy,
   type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind } from '../core/schema';
 
 export type UpdateDocument = (change: (doc: AtelierBoardDocument) => AtelierBoardDocument, coalesceKey?: string) => void;
@@ -14,11 +14,11 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   return <label className="field"><span>{label}</span>{children}</label>;
 }
 
-export function NumberField({ label, value, onChange, min, step = 1 }: {
-  label: string; value: number; onChange: (value: number) => void; min?: number; step?: number | 'any';
+export function NumberField({ label, value, onChange, min, max, disabled, step = 1 }: {
+  label: string; value: number; onChange: (value: number) => void; min?: number; max?: number; disabled?: boolean; step?: number | 'any';
 }) {
   return <label className="field"><span>{label}</span>
-    <input key={value} type="number" defaultValue={value} min={min} step={step}
+    <input key={value} type="number" defaultValue={value} min={min} max={max} disabled={disabled} step={step}
       onBlur={event => {
         const input = event.currentTarget;
         const next = input.valueAsNumber;
@@ -27,6 +27,40 @@ export function NumberField({ label, value, onChange, min, step = 1 }: {
       }}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
   </label>;
+}
+
+function RotationFields({ label, value, disabled, onChange }: {
+  label: string; value: number; disabled?: boolean; onChange: (angle: number, sliding?: boolean) => void;
+}) {
+  const { t } = useLocale();
+  return <div className="inspector-fields" role="group" aria-label={label}>
+    <NumberField label={label} value={value} min={-180} max={180} step="any" disabled={disabled} onChange={onChange} />
+    <input aria-label={label} type="range" min={-180} max={180} step={1} value={value} disabled={disabled}
+      onChange={event => onChange(event.target.valueAsNumber, true)} />
+    <div className="preview-tabs">
+      <button type="button" disabled={disabled} onClick={() => onChange(normalizeRotation(value - 15))}>−15°</button>
+      <button type="button" disabled={disabled} aria-label={t('resetRotation')} title={t('resetRotation')} onClick={() => onChange(0)}>0°</button>
+      <button type="button" disabled={disabled} onClick={() => onChange(normalizeRotation(value + 15))}>+15°</button>
+    </div>
+  </div>;
+}
+
+function BoxCoordinates({ box, canvas, rotation, onChange }: {
+  box: BBoxXYXY; canvas: AtelierBoardDocument['canvas']; rotation?: number; onChange: (box: BBoxXYXY) => void;
+}) {
+  const { t } = useLocale();
+  const [left, top, right, bottom] = rotatedBBoxBounds(box, rotation);
+  const overflow = left < 0 || top < 0 || right > canvas.width || bottom > canvas.height;
+  return <>
+    <div className="coords">{['X1', 'Y1', 'X2', 'Y2'].map((label, index) =>
+      <NumberField key={label} label={label} value={box[index]} step="any" onChange={value => {
+        const edited: BBoxXYXY = [...box];
+        edited[index] = value;
+        const fitted = fitCanvasBBox(edited, canvas.width, canvas.height);
+        if (fitted) onChange(fitted);
+      }} />)}</div>
+    {overflow && <p className="muted">{t('extendsPastCanvas')}</p>}
+  </>;
 }
 
 function ReferenceProperties({ reference, asset, recrop, patch, opacityKey }: {
@@ -205,17 +239,13 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
         <Field label={t('appearance')}><textarea rows={2} value={layer.caption} onChange={event => updateLayer({ caption: event.target.value }, `layer:${layer.id}:caption`)} /></Field>
         <Field label={t('visibleText')}><textarea rows={2} value={layer.text ?? ''} onChange={event => updateLayer({ text: event.target.value }, `layer:${layer.id}:text`)} /></Field>
         <label className="check"><input type="checkbox" checked={layer.locked} onChange={event => updateLayer({ locked: event.target.checked })} /> {t('lockBox')}</label>
-        <div className="coords">{['X1', 'Y1', 'X2', 'Y2'].map((label, index) =>
-          <NumberField key={label} label={label} value={layer.bbox[index]} step="any" onChange={value => {
-            const bbox = [...layer.bbox] as DraftElement['bbox'];
-            bbox[index] = value;
-            const fitted = fitEditedBBox(bbox, doc.canvas.width, doc.canvas.height);
-            if (fitted) updateLayer({ bbox: fitted });
-          }} />)}</div>
+        <BoxCoordinates box={layer.bbox} canvas={doc.canvas} rotation={layer.rotation} onChange={bbox => updateLayer({ bbox })} />
+        <RotationFields label={t('rotationAngle')} value={layer.rotation ?? 0} disabled={layer.locked}
+          onChange={(rotation, sliding) => updateLayer({ rotation }, sliding ? `layer:${layer.id}:rotation` : undefined)} />
       </Fragment> : !draft && item ? <Fragment key={item.id}>
         <Field label={t('operation')}><select value={item.op} onChange={event => {
           const op = event.target.value as CritiqueItem['op'];
-          updateItem({ op, targetBbox: op === 'move' ? item.targetBbox ?? initialTarget(item.actualBbox) : undefined });
+          updateItem({ op });
         }}>
           {Object.keys(critiqueOps).map(value => <option key={value} value={value}>{value.toUpperCase()} · {critiqueOpLabel(value as CritiqueItem['op'], locale)}</option>)}
         </select></Field>
@@ -235,6 +265,14 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
           recrop={() => recropReference(referenceAsset.id)}
           patch={(binding, key) => updateItem({ reference: binding }, key)} opacityKey={`item:${item.id}:opacity`} />
           : <button type="button" className="action-btn" onClick={() => recropReference(referenceAsset.id)}>{t('cropOverlay')}</button>)}
+        <BoxCoordinates box={item.actualBbox} canvas={doc.canvas} rotation={item.actualRotation} onChange={actualBbox => updateItem({ actualBbox })} />
+        <RotationFields label={t('actualRotation')} value={item.actualRotation ?? 0}
+          onChange={(actualRotation, sliding) => updateItem({ actualRotation }, sliding ? `item:${item.id}:actualRotation` : undefined)} />
+        {item.op === 'move' && item.targetBbox && <>
+          <BoxCoordinates box={item.targetBbox} canvas={doc.canvas} rotation={item.targetRotation} onChange={targetBbox => updateItem({ targetBbox })} />
+          <RotationFields label={t('targetRotation')} value={item.targetRotation ?? 0}
+            onChange={(targetRotation, sliding) => updateItem({ targetRotation }, sliding ? `item:${item.id}:targetRotation` : undefined)} />
+        </>}
         <Field label={t('status')}><select value={item.status} onChange={event => updateItem({ status: event.target.value as CritiqueItem['status'] })}>
           <option value="open">{t('open')}</option><option value="resolved">{t('resolved')}</option>
         </select></Field>

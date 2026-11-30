@@ -152,6 +152,8 @@ export interface DraftElement {
   text?: string;
   /** 左上原点绝对像素坐标 */
   bbox: BBoxXYXY;
+  /** 绕框体中心顺时针旋转的角度（-180 到 180）。 */
+  rotation?: number;
   /** 层级顺序（越大越靠前） */
   zIndex: number;
   /** 是否为 prompt-atelier LOCK 锁定项 */
@@ -181,8 +183,10 @@ export interface CritiqueItem {
   comment: string;
   /** 当前产出图上的实际框位置 */
   actualBbox: BBoxXYXY;
+  actualRotation?: number;
   /** 仅当 op === 'move' 时使用：用户期望移动/缩放后的目标位置 */
   targetBbox?: BBoxXYXY;
+  targetRotation?: number;
   status: CritiqueStatus;
   referenceAssetId?: string;
   reference?: ReferenceClipBinding;
@@ -398,6 +402,35 @@ export function snapValue(value: number, step: number): number {
 export function normalizeBBox(bbox: BBoxXYXY): BBoxXYXY {
   const [x1, y1, x2, y2] = bbox;
   return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+}
+
+export function normalizeRotation(angle = 0): number {
+  if (!Number.isFinite(angle)) return 0;
+  const turn = angle % 360;
+  const normalized = turn <= -180 ? turn + 360 : turn > 180 ? turn - 360 : turn;
+  return Math.abs(normalized) < 1e-6 ? 0 : normalized;
+}
+
+export function isValidRotation(angle: unknown): boolean {
+  return typeof angle === 'number' && Number.isFinite(angle) && angle >= -180 && angle <= 180;
+}
+
+/** 旋转后四个角点的轴对齐外接矩形。 */
+export function rotatedBBoxBounds(bbox: BBoxXYXY, rotation?: number): BBoxXYXY {
+  const bounds = normalizeBBox(bbox);
+  const angle = Math.abs(normalizeRotation(rotation));
+  if (angle === 0 || angle === 180) return bounds;
+  const [x1, y1, x2, y2] = bounds;
+  const halfWidth = (x2 - x1) / 2;
+  const halfHeight = (y2 - y1) / 2;
+  const cx = x1 + halfWidth;
+  const cy = y1 + halfHeight;
+  const rad = angle * Math.PI / 180;
+  const cos = angle === 90 ? 0 : Math.abs(Math.cos(rad));
+  const sin = Math.sin(rad);
+  const dx = cos * halfWidth + sin * halfHeight;
+  const dy = sin * halfWidth + cos * halfHeight;
+  return [cx - dx, cy - dy, cx + dx, cy + dy];
 }
 
 /** 将边界框限制在画布范围内 */

@@ -1,7 +1,7 @@
 {
   "name": "atelier-board",
   "displayName": "Atelier Board",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Real-time interactive composition & critique board for AI image prompting (multi-reference collage, ComfyUI PNG metadata recovery, MOSS / regional area compilers, bilingual EN/ZH UI & MCP App sync).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

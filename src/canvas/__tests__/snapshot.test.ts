@@ -149,6 +149,41 @@ it('评审标注图只在底图上绘制可见的待解决贴片并保留隐藏�
   ]);
 });
 
+it.each(['draft', 'critique'] as const)('在 %s 导出中旋转贴片与框线并保持徽章水平', async mode => {
+  const doc = mode === 'draft' ? referenceFixture() : critiqueReferenceFixture();
+  const { ctx } = stubReferenceCanvas();
+  let angle = 0;
+  const savedAngles: number[] = [];
+  ctx.save.mockImplementation(() => { savedAngles.push(angle); });
+  ctx.restore.mockImplementation(() => { angle = savedAngles.pop() ?? 0; });
+  const rotate = vi.fn((radians: number) => { angle += radians; });
+  Object.assign(ctx, { rotate });
+  const drawnAngles: number[] = [];
+  const badgeAngles: number[] = [];
+  ctx.drawImage.mockImplementation(function (image: { src: string }, ...coordinates: number[]) {
+    drawnAngles.push(angle);
+    return { src: image.src, coordinates, alpha: 1 };
+  });
+  ctx.strokeRect.mockImplementation(() => String(angle));
+  ctx.fillText.mockImplementation(() => { badgeAngles.push(angle); });
+
+  if (mode === 'draft') {
+    doc.draftElements[0].rotation = 45;
+    doc.draftElements[0].kind = 'text';
+    doc.draftElements[0].text = 'Tilt';
+  } else {
+    Object.assign(doc.critique.items[0], { actualRotation: 45, op: 'move', targetBbox: [80, 40, 200, 100], targetRotation: -30 });
+  }
+  await renderAnnotatedSnapshot(doc, { showGrid: false });
+
+  expect(rotate.mock.calls.map(([radians]) => radians)).toEqual(mode === 'draft'
+    ? [Math.PI / 4, Math.PI / 4, Math.PI / 4]
+    : [Math.PI / 4, Math.PI / 4, -Math.PI / 6]);
+  expect(drawnAngles).toContain(Math.PI / 4);
+  expect(ctx.strokeRect.mock.results.map(result => Number(result.value))).toContain(Math.PI / 4);
+  expect(badgeAngles).toEqual(mode === 'draft' ? [Math.PI / 4, 0, 0, 0, 0] : [0, 0, 0, 0]);
+});
+
 it('评审舞台在框线下绘制贴片，按选中状态提示隐藏参考或淡化已解决贴片', () => {
   const doc = critiqueReferenceFixture();
   const onAction = vi.fn();
@@ -170,6 +205,27 @@ it('评审舞台在框线下绘制贴片，按选中状态提示隐藏参考或�
 
   const selectedResolved = render('resolved');
   expect(selectedResolved).toContain('opacity="0.225" pointer-events="none"><image ' + refHref(1));
+});
+
+it.each(['draft', 'critique'] as const)('clips the rotated %s reference and leaves the frame and rotation handle outside the clip', mode => {
+  const doc = mode === 'draft' ? referenceFixture() : critiqueReferenceFixture();
+  const selected = mode === 'draft' ? doc.draftElements[0].id : doc.critique.items[0].id;
+  if (mode === 'draft') doc.draftElements[0].rotation = 45;
+  else doc.critique.items[0].actualRotation = 45;
+  const transform = mode === 'draft' ? 'rotate(45 90 45)' : 'rotate(45 120 62)';
+  const onAction = vi.fn();
+  const markup = renderToStaticMarkup(createElement(Stage, {
+    doc, selected, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
+    onSelect: onAction, onCreate: onAction, onEdit: onAction,
+    onCreateVector: onAction, onEditVector: onAction, onImage: onAction,
+  }));
+
+  const clipId = markup.match(/<clipPath id="([^"]+)"><rect/)?.[1];
+  expect(clipId).toBeTruthy();
+  expect(markup).toContain(`<g clip-path="url(#${clipId})"><g transform="${transform}"><svg`);
+  expect(markup).toContain(`<g transform="${transform}"><rect`);
+  expect(markup).toMatch(/<circle [^>]+aria-label="[^"]+" style="cursor:grab"/);
+  expect(markup).toMatch(/<g transform="translate\([^"]+\) scale\([^"]+\)" font-size="12"/);
 });
 
 it('拼版区分两种画布的裁选编号，省略无维度标签并标出同一贴片的所有箭头', async () => {

@@ -4,7 +4,7 @@ import { Aperture, FolderOpen, Grid2X2, Redo2, Save, Undo2 } from 'lucide-react'
 import { ClipboardFileAdapter } from './adapters/clipboard-file';
 import { LocalDirectoryAdapter } from './adapters/local-fs';
 import { useRealtimeBoard } from './adapters/use-realtime-board';
-import { critiqueOps, draftKinds, initialTarget, isVectorTool, vectorKinds, type Tool } from './canvas/geometry';
+import { critiqueOps, draftKinds, initialTarget, isVectorTool, moveFreeBBox, vectorKinds, type Tool } from './canvas/geometry';
 import { Stage, type BoxPart, type StageHandle } from './canvas/Stage';
 import { applyReferenceSelection, removeReferenceAsset, type ReferenceEditTarget, type ReferenceSelection } from './canvas/reference-placement';
 import { loadCompressedReferenceFile } from './canvas/reference-image';
@@ -478,7 +478,18 @@ function Board() {
   }
 
   function patchItem(id: string, patch: Partial<CritiqueItem>, coalesceKey?: string) {
-    update(current => ({ ...current, critique: { ...current.critique, items: current.critique.items.map(entry => entry.id === id ? { ...entry, ...patch } : entry) } }), coalesceKey);
+    update(current => ({ ...current, critique: { ...current.critique, items: current.critique.items.map(entry => {
+      if (entry.id !== id) return entry;
+      if (patch.op === undefined || patch.op === entry.op) return { ...entry, ...patch };
+      const { width, height } = current.canvas;
+      return {
+        ...entry, ...patch,
+        targetBbox: patch.op === 'move'
+          ? entry.targetBbox ?? moveFreeBBox(initialTarget(entry.actualBbox), 0, 0, width, height)
+          : undefined,
+        targetRotation: patch.op === 'move' ? entry.actualRotation : undefined,
+      };
+    }) } }), coalesceKey);
   }
 
   function patchVector(id: string, patch: Partial<BoardVector>, coalesceKey?: string) {
@@ -521,7 +532,7 @@ function Board() {
         ...current,
         critique: { ...current.critique, items: [...current.critique.items, {
           id, op, label: critiqueOpLabel(op, locale), comment: '', status: 'open', actualBbox: bbox,
-          targetBbox: op === 'move' ? initialTarget(bbox) : undefined,
+          targetBbox: op === 'move' ? moveFreeBBox(initialTarget(bbox), 0, 0, current.canvas.width, current.canvas.height) : undefined,
         }] },
       }));
     }
@@ -529,9 +540,11 @@ function Board() {
     setTool('select');
   }
 
-  function editBox(id: string, part: BoxPart, bbox: BBoxXYXY) {
-    if (draft) patchLayer(id, { bbox });
-    else patchItem(id, part === 'target' ? { targetBbox: bbox } : { actualBbox: bbox });
+  function editBox(id: string, part: BoxPart, bbox: BBoxXYXY, rotation?: number) {
+    if (draft) patchLayer(id, { bbox, ...(rotation === undefined ? {} : { rotation }) });
+    else patchItem(id, part === 'target'
+      ? { targetBbox: bbox, ...(rotation === undefined ? {} : { targetRotation: rotation }) }
+      : { actualBbox: bbox, ...(rotation === undefined ? {} : { actualRotation: rotation }) });
   }
 
   function importMoss(event: FormEvent) {

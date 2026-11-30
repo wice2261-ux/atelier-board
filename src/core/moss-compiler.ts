@@ -9,6 +9,7 @@ import {
   resolveBoardLocale,
   type BoardLocale,
 } from './schema';
+import { layoutBounds } from './layout-bounds';
 
 /** MOSS 校验诊断信息 */
 export interface ValidationIssue {
@@ -133,10 +134,7 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
   }
 
   for (const el of visibleElements) {
-    const x1 = Math.floor(el.bbox[0]);
-    const y1 = Math.floor(el.bbox[1]);
-    const x2 = Math.ceil(el.bbox[2]);
-    const y2 = Math.ceil(el.bbox[3]);
+    const { bounds: [x1, y1, x2, y2], rotation } = layoutBounds(el, doc.canvas);
 
     if (el.bbox[0] >= el.bbox[2] || el.bbox[1] >= el.bbox[3]) {
       issues.push({
@@ -147,12 +145,19 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
       });
     }
 
-    if (x1 < 0 || y1 < 0 || x2 > width || y2 > height) {
+    if (rotation ? !(x2 > x1 && y2 > y1) : Math.floor(x1) < 0 || Math.floor(y1) < 0 || Math.ceil(x2) > width || Math.ceil(y2) > height) {
       issues.push({
         level: 'error',
         elementId: el.id,
         message: english ? `Element "${el.label || el.id}" extends outside the canvas [0..${width}, 0..${height}].`
           : `元素「${el.label || el.id}」超出画布边界 [0..${width}, 0..${height}]。`,
+      });
+    } else if (rotation) {
+      issues.push({
+        level: 'warning',
+        elementId: el.id,
+        message: english ? `Element "${el.label || el.id}" is rotated ${rotation}°. MOSS uses its axis-aligned bounding box. The angle is retained in the semantic description.`
+          : `元素「${el.label || el.id}」旋转了 ${rotation}°，MOSS 坐标已转为外接矩形，倾斜角度已保留在语义说明中。`,
       });
     }
 
@@ -184,11 +189,12 @@ export function compileMossLayout(doc: AtelierBoardDocument, locale?: BoardLocal
   const sortedElements = draftOrder(doc).filter(element => element.reference?.visible !== false);
 
   const draftItems = sortedElements.map((el) => {
+    const { bounds } = layoutBounds(el, doc.canvas);
     const bbox: BBoxXYXY = [
-      Math.floor(el.bbox[0]),
-      Math.floor(el.bbox[1]),
-      Math.ceil(el.bbox[2]),
-      Math.ceil(el.bbox[3]),
+      Math.floor(bounds[0]),
+      Math.floor(bounds[1]),
+      Math.ceil(bounds[2]),
+      Math.ceil(bounds[3]),
     ];
     const base: MossDraftPayload['items'][number] = {
       label: el.label.trim() || el.kind,

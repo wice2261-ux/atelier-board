@@ -1,7 +1,7 @@
 import { translator } from '../i18n';
 import { draftKinds, critiqueOps } from '../canvas/geometry';
 import {
-  canvasSizeError, isValidCanvasSize, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
+  canvasSizeError, isValidCanvasSize, isValidRotation, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
   resolveBoardLocale, type BoardLocale, type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
 } from '../core/schema';
 import type { HarnessPayload, HarnessPort, HostDownload } from './port';
@@ -169,6 +169,11 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
       || (item.targetBbox !== undefined && !bbox(item.targetBbox))
       || (item.status !== 'open' && item.status !== 'resolved'))) {
     throw new Error(t('invalidBoxes'));
+  }
+  const invalidRotation = (angle: unknown) => angle !== undefined && !isValidRotation(angle);
+  if (layers.some(layer => invalidRotation(layer.rotation))
+    || items.some(item => invalidRotation(item.actualRotation) || invalidRotation(item.targetRotation))) {
+    throw new Error(t('invalidRotation'));
   }
   if (layers.some(layer => layer.reference !== undefined && !validReferenceBinding(layer.reference, assets))
     || items.some(({ reference, referenceAssetId }) =>

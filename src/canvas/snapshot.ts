@@ -2,7 +2,7 @@ import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { referenceSheetInputs } from '../core/reference-sheet';
 import { draftOrder, openItems, draftKindLabel, referenceRoleShortLabel, resolveBoardLocale, vectorKindLabel,
-  type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, canvasSizeError, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
+  clampBBox, normalizeRotation, rotatedBBoxBounds, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, canvasSizeError, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
 import { badgeMetrics, boxRect, colors, draftKinds, GRID, moveArrow, placeBadge,
   vectorAppearance, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from './geometry';
 
@@ -67,6 +67,16 @@ function drawVector(ctx: CanvasRenderingContext2D, vector: ReferenceSourceVector
     ctx.stroke();
   }
   ctx.restore();
+}
+
+function rotateAroundBox(ctx: CanvasRenderingContext2D, box: BBoxXYXY, rotation?: number) {
+  const angle = normalizeRotation(rotation);
+  if (!angle) return;
+  const cx = (box[0] + box[2]) / 2;
+  const cy = (box[1] + box[3]) / 2;
+  ctx.translate(cx, cy);
+  ctx.rotate(angle * Math.PI / 180);
+  ctx.translate(-cx, -cy);
 }
 
 async function decodeReference(asset: ReferenceAsset): Promise<HTMLImageElement | undefined> {
@@ -142,20 +152,21 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   const items = draft ? [] : openItems(doc);
   const assetMap = new Map((doc.references ?? []).map(asset => [asset.id, asset]));
   const clips = (draft
-    ? layers.map(({ layer }) => ({ box: layer.bbox, reference: layer.reference }))
-    : items.map(item => ({ box: item.actualBbox, reference: item.reference })))
-    .flatMap(({ box, reference }) => reference?.visible ? [{ box, reference }] : []);
+    ? layers.map(({ layer }) => ({ box: layer.bbox, rotation: layer.rotation, reference: layer.reference }))
+    : items.map(item => ({ box: item.actualBbox, rotation: item.actualRotation, reference: item.reference })))
+    .flatMap(({ box, rotation, reference }) => reference?.visible ? [{ box, rotation, reference }] : []);
   const assetIds = new Set(clips.map(({ reference }) => reference.assetId));
   const images = new Map(await Promise.all([...assetIds].map(async id => {
     const asset = assetMap.get(id);
     return [id, asset && await decodeReference(asset)] as const;
   })));
-  for (const { box, reference } of clips) {
+  for (const { box, rotation, reference } of clips) {
     const image = images.get(reference.assetId);
     if (!image) continue;
     const [x1, y1, x2, y2] = reference.cropBbox;
     const rect = boxRect(box);
     ctx.save();
+    rotateAroundBox(ctx, box, rotation);
     ctx.globalAlpha = reference.opacity;
     ctx.drawImage(image, x1, y1, x2 - x1, y2 - y1, rect.x, rect.y, rect.width, rect.height);
     ctx.restore();
@@ -182,7 +193,11 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     }
   }
 
-  function frame(box: BBoxXYXY, color: string, dashed = false, fill = true) {
+  function frame(box: BBoxXYXY, color: string, dashed = false, fill = true, rotation?: number) {
+    if (normalizeRotation(rotation)) {
+      ctx!.save();
+      rotateAroundBox(ctx!, box, rotation);
+    }
     const { x, y, width, height } = boxRect(box);
     if (fill) {
       ctx!.fillStyle = color + '20';
@@ -193,6 +208,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     ctx!.setLineDash(dashed ? [size / 2, size / 3] : []);
     ctx!.strokeRect(x, y, width, height);
     ctx!.setLineDash([]);
+    if (normalizeRotation(rotation)) ctx!.restore();
   }
 
   const placedBadges: ReturnType<typeof placeBadge>[] = [];
@@ -225,11 +241,12 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     : draft && doc.outputIntent === 'moss-layout-json' ? validateForMossLayout(doc, locale) : [];
   const errors = new Set(issues.filter(issue => issue.level === 'error').map(issue => issue.elementId));
   if (draft) {
-    layers.forEach(({ layer }) => frame(layer.bbox, errors.has(layer.id) ? colors.fix : colors[layer.kind], errors.has(layer.id), !layer.reference));
+    layers.forEach(({ layer }) => frame(layer.bbox, errors.has(layer.id) ? colors.fix : colors[layer.kind], errors.has(layer.id), !layer.reference, layer.rotation));
     layers.forEach(({ layer }) => {
       if (layer.kind === 'text' && layer.text) {
         const rect = boxRect(layer.bbox);
         ctx.save();
+        rotateAroundBox(ctx, layer.bbox, layer.rotation);
         ctx.beginPath();
         ctx.rect(rect.x, rect.y, rect.width, rect.height);
         ctx.clip();
@@ -248,8 +265,8 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       layers.forEach(({ layer, number }) => {
         ctx.save();
         ctx.globalAlpha = ghostOpacity;
-        frame(layer.bbox, colors[layer.kind], true);
-        const { x, y, width, height } = boxRect(layer.bbox);
+        frame(layer.bbox, colors[layer.kind], true, true, layer.rotation);
+        const { x, y, width, height } = boxRect(clampBBox(rotatedBBoxBounds(layer.bbox, layer.rotation), doc.canvas.width, doc.canvas.height));
         ctx.beginPath();
         ctx.rect(x, y, width, height);
         ctx.clip();
@@ -266,14 +283,16 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     }
     items.forEach(item => {
       const color = colors[item.op];
-      frame(item.actualBbox, color, item.op === 'move', !item.reference?.visible);
+      frame(item.actualBbox, color, item.op === 'move', !item.reference?.visible, item.actualRotation);
       if (item.op !== 'move' || !item.targetBbox) return;
-      frame(item.targetBbox, color, false, !item.reference?.visible);
+      frame(item.targetBbox, color, false, !item.reference?.visible, item.targetRotation);
       const { start, end, angle } = moveArrow(item.actualBbox, item.targetBbox);
       if (start[0] === end[0] && start[1] === end[1]) return;
       ctx.beginPath();
       ctx.moveTo(...start);
       ctx.lineTo(...end);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(2, size / 7);
       ctx.stroke();
       ctx.beginPath();
       ctx.moveTo(...end);
@@ -292,14 +311,14 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       const color = errors.has(layer.id) ? colors.fix : colors[layer.kind];
       const asset = layer.reference && assetMap.get(layer.reference.assetId);
       const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || (english ? draftKindLabel(layer.kind, locale) : draftKinds[layer.kind])}${layer.locked ? ' · LOCK' : ''}`;
-      badge(layer.bbox, `#${number}`, label, color);
+      badge(clampBBox(rotatedBBoxBounds(layer.bbox, layer.rotation), width, height), `#${number}`, label, color);
     });
   } else {
     items.forEach((item, index) => {
       const assetId = item.reference?.assetId ?? item.referenceAssetId;
       const asset = assetId && assetMap.get(assetId);
       const label = asset ? `[Ref ${asset.code}] ${item.label}` : item.label;
-      badge(item.actualBbox, `#${index + 1} ${item.op.toUpperCase()}`, label, colors[item.op]);
+      badge(clampBBox(rotatedBBoxBounds(item.actualBbox, item.actualRotation), width, height), `#${index + 1} ${item.op.toUpperCase()}`, label, colors[item.op]);
     });
   }
   vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, english ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorColors[vector.kind]));
