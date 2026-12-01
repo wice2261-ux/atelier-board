@@ -1,10 +1,10 @@
 import { clampBBox, clampPoint, normalizeBBox, normalizeRotation, type BBoxXYXY, type BoardVector, type VectorKind } from '../core/schema';
 
 export const draftKinds = { subject: '主体', text: '文字块', region: '区域', foreground: '前景遮挡' } as const;
-export const critiqueOps = { fix: '修正', move: '位移 / 缩放', lock: '保持', add: '新增' } as const;
+export const critiqueOps = { fix: '修正', move: '位移 / 缩放', lock: '保持', add: '新增', remove: '移除' } as const;
 export const colors = {
   subject: '#a5b4fc', text: '#e9a8f9', region: '#65dcca', foreground: '#fbbf91',
-  fix: '#ff727e', move: '#fbbf48', lock: '#64df9a', add: '#71bbff',
+  fix: '#ff727e', move: '#fbbf48', lock: '#64df9a', add: '#71bbff', remove: '#c084fc',
 };
 export const vectorKinds = { light: '主光', gaze: '视线', direction: '指向' } as const satisfies Record<VectorKind, string>;
 export const vectorColors = { light: '#fde047', gaze: '#38bdf8', direction: '#fb923c' } as const satisfies Record<VectorKind, string>;
@@ -238,4 +238,16 @@ export function vectorAppearance(vector: VectorEndpoints & Pick<BoardVector, 'ki
     sourceRingRadius: away ? 7 * unit : 0,
     tipRingRadii: toward ? [7 * unit, 11 * unit] : [],
   };
+}
+
+export function critiqueOpShortLabel(op: keyof typeof critiqueOps): string {
+  return op === 'remove' ? 'DEL' : op.toUpperCase();
+}
+
+export function boardBoxTools(draft: boolean) {
+  return Object.keys(draft ? draftKinds : critiqueOps) as (keyof typeof draftKinds | keyof typeof critiqueOps)[];
+}
+
+export function boardTools(draft: boolean) {
+  return [...boardBoxTools(draft), ...Object.keys(vectorKinds) as VectorKind[]];
 }

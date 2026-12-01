@@ -84,4 +84,11 @@ describe('board locale', () => {
     expect(translator('en')('cropReference', 'A', 'Ridge')).toBe('Crop Ref A · Ridge');
     expect(translator('zh')('round', 3)).toBe('第 3 轮');
   });
+
+  it('translates the duplicate snapshot toast in both languages', () => {
+    expect(messages).toHaveProperty('promptSnapshotDuplicate', {
+      zh: '当前提示词已在最新快照中',
+      en: 'Current prompt is already the latest snapshot',
+    });
+  });
 });

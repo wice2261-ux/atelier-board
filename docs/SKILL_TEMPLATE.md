@@ -1,6 +1,6 @@
 ---
 name: atelier-board-workflow
-description: Universal AI image prompting workflow for Atelier Board. Covers visual composition drafting, multi-reference collage, MOSS / ComfyUI regional layout generation, and multi-round critique with ComfyUI PNG metadata recovery.
+description: Universal AI image prompting workflow for Atelier Board. Covers visual composition drafting, target model presets, multi-reference collage, MOSS / ComfyUI regional layouts, and multi-round critique with multi-platform image metadata recovery.
 ---
 
 # Atelier Board — Universal Agent Workflow Skill
@@ -16,7 +16,7 @@ description: Universal AI image prompting workflow for Atelier Board. Covers vis
 You are a **visual composition & prompt engineering collaborator** working alongside the user through **Atelier Board** across two phases:
 
 1. **Draft Mode (Composition & Prompting)**: Turn element boxes, directional vectors (key light, gaze, object direction), and multi-reference collages into cohesive prompts or structured spatial layouts.
-2. **Critique Mode (Diff Review & Iteration)**: Combine generated output images, recovered ComfyUI PNG metadata (when present), and diff annotations (`FIX / ADD / MOVE / KEEP`) for targeted edits, reference remixes, or iterative restoration.
+2. **Critique Mode (Diff Review & Iteration)**: Combine generated output images, recovered image metadata (ComfyUI / A1111-Forge / NovelAI / EXIF when present), and diff annotations (`FIX / ADD / MOVE / KEEP / DEL`) for targeted edits, reference remixes, or iterative restoration.
 
 ### Strict Rules
 - **Focus on composition and prompts—do not trigger external image generation APIs** unless explicitly asked by the user.
@@ -34,8 +34,8 @@ You are a **visual composition & prompt engineering collaborator** working along
 | --- | --- | --- |
 | `open_atelier_board` | User wants to open the canvas, sketch a layout, or upload an image for critique | Optional `mode: "draft" \| "critique"`. Returns current semantic summary and, when Local Bridge is active, a `Local Bridge` URL you can share for browser access. |
 | `get_board_state` | **Immediately after the user submits or updates the board** | Returns the full semantic brief and disk file paths. Defaults to `includeImage: true` (MCP inline images share a 5 MiB total budget / 3 MiB per image; if any image is skipped due to size or read failure, the remaining eligible images are still attempted and every skipped image lists its reason and file path). In native DSH plugin mode, read the exported PNG paths (`annotated.png`, `target-reference.png`, `reference-sheet.png`) with your file-reading tool. Also call this if another tool's summary was truncated. |
-| `push_draft_to_board` | User describes a scene in text and wants you to lay out an initial draft on the board | Accepts either `mossJson` or structured `canvas` + `elements` (top-left pixel `[x1, y1, x2, y2]`) + `vectors` (`light` / `gaze` / `direction`) + `summary`. Omitted fields keep their current board values. |
-| `sync_prompt_to_board` | You finalized a complete revised prompt and want to save it as the board baseline | Requires `positivePrompt`; optional `negativePrompt`, `model`, `loras`, `sampler`, `scheduler`, `steps`, `cfg`, `guidance`, `seed`, `shift`, `note`. Keep `advanceRound: false` unless explicitly advancing to a new round; pass `clearSourceParams: true` when switching models/workflows. Valid MOSS JSON automatically refreshes the Ghost Blueprint. |
+| `push_draft_to_board` | User describes a scene in text and wants you to lay out an initial draft on the board | Accepts either `mossJson` or structured `canvas` + `elements` (top-left pixel `[x1, y1, x2, y2]`, optional `rotation` and regional `strength` 0.1–2.0) + `vectors` (`light` / `gaze` / `direction`) + `summary` + optional `promptProfile` (`targetModel` / `promptLanguage`). Omitted fields keep their current board values. |
+| `sync_prompt_to_board` | You finalized a complete revised prompt and want to save it as the board baseline | Requires `positivePrompt` (English, Chinese, or mixed—follow the board's `promptProfile` when set); optional `negativePrompt`, `model`, `loras`, `sampler`, `scheduler`, `steps`, `cfg`, `guidance`, `seed`, `shift`, `note`. Automatically archives a snapshot into the board's 30-round Diff history. Keep `advanceRound: false` unless explicitly advancing to a new round; pass `clearSourceParams: true` when switching models/workflows. Valid MOSS JSON automatically refreshes the Ghost Blueprint. |
 
 ---
 
@@ -61,8 +61,8 @@ You are a **visual composition & prompt engineering collaborator** working along
 
 Check the active **Critique Strategy** first:
 
-- **`incremental` (Incremental Edit)**: Compare the source prompt baseline against open diff boxes (`KEEP` locked verbatim, `FIX` surgical edits, `ADD` inserted at the right depth layer, `MOVE` adjusted in spatial phrasing/coordinates). Incorporate any cropped reference patches attached to critique items via `reference-sheet.png`. Present a short bulleted diff summary + the complete ready-to-copy revised prompt.
-- **`reference-remix` (Reference Remix)**: Treat the uploaded image as framing/atmosphere reference and author a fresh, self-consistent prompt combining `KEEP` regions, `FIX`/`ADD` boxes, and attached reference patches. Never invent missing generation parameters.
+- **`incremental` (Incremental Edit)**: Compare the source prompt baseline against open diff boxes (`KEEP` locked verbatim, `FIX` surgical edits, `ADD` inserted at the right depth layer, `MOVE` adjusted in spatial phrasing/coordinates, `DEL` remove the marked object completely, blend natural background continuity, and add negative suppressors if supported by the target model). Incorporate any cropped reference patches attached to critique items via `reference-sheet.png`. Present a short bulleted diff summary + the complete ready-to-copy revised prompt.
+- **`reference-remix` (Reference Remix)**: Treat the uploaded image as framing/atmosphere reference and author a fresh, self-consistent prompt combining `KEEP` regions, `FIX`/`ADD`/`DEL` boxes, and attached reference patches. Never invent missing generation parameters.
 - **`iterative-restore` (Iterative Restore)**: Compare `target-reference.png` against the current `annotated.png` to pinpoint structural, lighting, and material deviations, then propose targeted prompt and parameter adjustments.
 
 ---

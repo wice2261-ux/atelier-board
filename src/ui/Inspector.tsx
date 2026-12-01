@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
-import { critiqueOps, draftKinds, fitCanvasBBox } from '../canvas/geometry';
+import { critiqueOpShortLabel, critiqueOps, draftKinds, fitCanvasBBox } from '../canvas/geometry';
 import { parseSourceMossDraft } from '../core/comfy-metadata';
+import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from '../core/prompt-history';
+import { promptSourceMessage } from './prompt-baseline';
 import { sourceParameterLabels } from '../core/semantic-lens';
 import { useLocale } from '../i18n/react';
-import { critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds,
-  type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSourceContext, type CritiqueStrategy,
+import { TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, targetModelLabel, promptLanguageLabel, critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds,
+  type PromptProfile, type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSourceContext, type CritiqueStrategy,
   type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind } from '../core/schema';
 
 export type UpdateDocument = (change: (doc: AtelierBoardDocument) => AtelierBoardDocument, coalesceKey?: string) => void;
@@ -92,7 +94,7 @@ function ReferenceProperties({ reference, asset, recrop, patch, opacityKey }: {
   </div>;
 }
 
-export function Inspector({ doc, layer, item, vector, update, updateLayer, updateItem, updateVector, restoreSourceDraft, pinRestoreTarget, recropReference, notify }: {
+export function Inspector({ doc, layer, item, vector, update, updateLayer, updateItem, updateVector, restoreSourceDraft, pinRestoreTarget, recropReference, notify, copyPrompt, openHistory }: {
   doc: AtelierBoardDocument;
   layer?: DraftElement;
   item?: CritiqueItem;
@@ -105,6 +107,8 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
   pinRestoreTarget: () => void;
   recropReference: (assetId: string) => void;
   notify: (message: string) => void;
+  copyPrompt: (text: string) => void;
+  openHistory: () => void;
 }) {
   const { locale, t } = useLocale();
   const draft = doc.mode === 'draft';
@@ -113,17 +117,47 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
   const reference = layer?.reference ?? item?.reference;
   const referenceAsset = references.find(asset => asset.id === (reference?.assetId ?? item?.referenceAssetId));
   const source = critique.sourceContext;
-  const hasPrompt = Boolean(source?.positivePrompt.trim());
+  const hasPositivePrompt = Boolean(source?.positivePrompt.trim());
+  const hasPrompt = hasPositivePrompt || Boolean(source?.negativePrompt?.trim());
   const strategy = effectiveCritiqueStrategy(critique);
-  const strategies: CritiqueStrategy[] = hasPrompt ? ['incremental', 'reference-remix', 'iterative-restore'] : ['reference-remix', 'iterative-restore'];
+  const strategies: CritiqueStrategy[] = hasPositivePrompt ? ['incremental', 'reference-remix', 'iterative-restore'] : ['reference-remix', 'iterative-restore'];
   const sourcePanel = useRef<HTMLDetailsElement>(null);
-  const automaticSource = source?.source === 'comfyui-png' || source?.source === 'atelier-ai' ? source : undefined;
+  const automaticSource = source && source.source !== 'manual' ? source : undefined;
   useEffect(() => {
     if (automaticSource && sourcePanel.current) sourcePanel.current.open = true;
-  }, [automaticSource]);
+  }, [automaticSource, draft]);
   const parameters = source ? sourceParameterLabels(source, locale) : [];
   const supplied = source && (source.positivePrompt.trim() || source.negativePrompt?.trim() || parameters.length);
   const sourceStatus = supplied ? source.source : 'missing';
+
+  const promptProfile = doc.promptProfile ?? { targetModel: 'auto', promptLanguage: 'auto' };
+
+  function changeProfile(patch: Partial<PromptProfile>, coalesceKey?: string) {
+    update(current => {
+      const next: PromptProfile = { targetModel: 'auto', promptLanguage: 'auto', ...current.promptProfile, ...patch };
+      if (next.targetModel !== 'custom') next.customModel = undefined;
+      return { ...current, promptProfile: next.targetModel === 'auto' && next.promptLanguage === 'auto' ? undefined : next };
+    }, coalesceKey);
+  }
+
+  function savePromptSnapshot() {
+    if (!source || !hasPrompt) return;
+    if (!fitsPromptHistoryEntry(source)) {
+      notify(t('promptSnapshotTooLarge'));
+      return;
+    }
+    const entry = createPromptHistoryEntry(source, { round: critique.round, imageName: critique.imageName });
+    if (appendPromptHistory(critique.history, entry) === critique.history) {
+      notify(t('promptSnapshotDuplicate'));
+      return;
+    }
+    update(current => {
+      const { critique } = current;
+      const history = appendPromptHistory(critique.history, entry);
+      return history === critique.history ? current : { ...current, critique: { ...critique, history } };
+    });
+    notify(t('promptSnapshotSaved'));
+  }
 
   function editSourcePrompt(key: 'positivePrompt' | 'negativePrompt', value: string, coalesceKey?: string) {
     update(current => {
@@ -150,6 +184,8 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
       <div className="flex items-center justify-between gap-2">
         <label className="muted" htmlFor={key}>{label}</label>
         <div className="preview-tabs text-xs">
+          <button type="button" aria-label={t('copyField', label)} disabled={!source?.[key]?.trim()}
+            onClick={() => copyPrompt(source?.[key] ?? '')}>{t('copy')}</button>
           <button type="button" aria-label={t('pasteField', label)} onClick={paste}>{t('paste')}</button>
           <button type="button" aria-label={t('clearField', label)} onClick={() => editSourcePrompt(key, '')}>{t('clear')}</button>
         </div>
@@ -193,11 +229,15 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
         <button className="action-btn" onClick={clearTarget}>{t('clearTarget')}</button>
       </div>}
     </section>}
-    {!draft && <details className="panel-section" ref={sourcePanel} open>
-      <summary>{t('sourceContext')} <span className="source-badge" data-source={sourceStatus}>
-        {sourceStatus === 'comfyui-png' ? 'ComfyUI PNG' : sourceStatus === 'manual' ? t('manualSource') : sourceStatus === 'atelier-ai' ? t('aiSource') : t('noSource')}
+    <details key={doc.mode} className="panel-section" ref={sourcePanel} open={!draft || hasPrompt}>
+      <summary>{t(draft ? 'promptBaseline' : 'sourceContext')} <span className="source-badge" data-source={sourceStatus}>
+        {t(promptSourceMessage[sourceStatus])}
       </span></summary>
       <div className="inspector-fields pt-3">
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="action-btn" disabled={!hasPrompt} onClick={savePromptSnapshot}>{t('savePromptSnapshot')}</button>
+          <button type="button" className="action-btn" onClick={openHistory}>{t('promptHistoryCount', critique.history?.length ?? 0)}</button>
+        </div>
         {parameters.length > 0 && <p className="muted source-parameters">{parameters.join(' ｜ ')}</p>}
         {promptField('positivePrompt', t('positivePrompt'), 4)}
         {promptField('negativePrompt', t('negativePrompt'), 3)}
@@ -205,7 +245,7 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
           {source?.source === 'comfyui-png' && doc.draftElements.length > 0 ? t('restoreMossGhost') : t('restoreGhost')}
         </button>}
       </div>
-    </details>}
+    </details>
     <section className="panel-section inspector-fields">
       <h2>{t('properties')}</h2>
       {vector ? <Fragment key={vector.id}>
@@ -242,12 +282,20 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
         <BoxCoordinates box={layer.bbox} canvas={doc.canvas} rotation={layer.rotation} onChange={bbox => updateLayer({ bbox })} />
         <RotationFields label={t('rotationAngle')} value={layer.rotation ?? 0} disabled={layer.locked}
           onChange={(rotation, sliding) => updateLayer({ rotation }, sliding ? `layer:${layer.id}:rotation` : undefined)} />
+        {doc.outputIntent === 'regional-area' && <div className="inspector-fields">
+          <Field label={t('regionalStrength', (layer.strength ?? 1).toFixed(2))}>
+            <input type="range" min={0.1} max={2} step={0.05} value={layer.strength ?? 1} disabled={layer.locked}
+              onChange={event => updateLayer({ strength: event.target.valueAsNumber }, `layer:${layer.id}:strength`)} />
+          </Field>
+          <button type="button" className="action-btn" disabled={layer.locked || layer.strength === undefined}
+            onClick={() => updateLayer({ strength: undefined })}>{t('resetRegionalStrength')}</button>
+        </div>}
       </Fragment> : !draft && item ? <Fragment key={item.id}>
         <Field label={t('operation')}><select value={item.op} onChange={event => {
           const op = event.target.value as CritiqueItem['op'];
           updateItem({ op });
         }}>
-          {Object.keys(critiqueOps).map(value => <option key={value} value={value}>{value.toUpperCase()} · {critiqueOpLabel(value as CritiqueItem['op'], locale)}</option>)}
+          {Object.keys(critiqueOps).map(value => <option key={value} value={value}>{critiqueOpShortLabel(value as CritiqueItem['op'])} · {critiqueOpLabel(value as CritiqueItem['op'], locale)}</option>)}
         </select></Field>
         <Field label={t('label')}><input value={item.label} onChange={event => updateItem({ label: event.target.value }, `item:${item.id}:label`)} /></Field>
         <Field label={t('revisionNote')}><textarea rows={3} value={item.comment} onChange={event => updateItem({ comment: event.target.value }, `item:${item.id}:comment`)} /></Field>
@@ -261,7 +309,7 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
             {references.map(asset => <option key={asset.id} value={`asset:${asset.id}`}>Ref {asset.code} · {asset.name} {t('wholeOption')}</option>)}
           </select>
         </Field>}
-        {referenceAsset && (item.reference ? <ReferenceProperties reference={item.reference} asset={referenceAsset}
+        {item.op !== 'remove' && referenceAsset && (item.reference ? <ReferenceProperties reference={item.reference} asset={referenceAsset}
           recrop={() => recropReference(referenceAsset.id)}
           patch={(binding, key) => updateItem({ reference: binding }, key)} opacityKey={`item:${item.id}:opacity`} />
           : <button type="button" className="action-btn" onClick={() => recropReference(referenceAsset.id)}>{t('cropOverlay')}</button>)}
@@ -280,7 +328,20 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
     </section>
     <details className="panel-section" open>
       <summary>{t('imageInfo')}</summary>
-      <div className="inspector-fields pt-3">{draft ? <>
+      <div className="inspector-fields pt-3">
+        <Field label={t('targetModel')}><select value={promptProfile.targetModel}
+          onChange={event => changeProfile({ targetModel: event.target.value as PromptProfile['targetModel'] })}>
+          {TARGET_MODEL_KEYS.map(value => <option key={value} value={value}>{targetModelLabel(value, locale)}</option>)}
+        </select></Field>
+        {promptProfile.targetModel === 'custom' && <Field label={t('customModel')}>
+          <input maxLength={120} value={promptProfile.customModel ?? ''}
+            onChange={event => changeProfile({ customModel: event.target.value }, 'promptProfile:customModel')} />
+        </Field>}
+        <Field label={t('promptLanguage')}><select value={promptProfile.promptLanguage}
+          onChange={event => changeProfile({ promptLanguage: event.target.value as PromptProfile['promptLanguage'] })}>
+          {PROMPT_LANGUAGE_KEYS.map(value => <option key={value} value={value}>{promptLanguageLabel(value, locale)}</option>)}
+        </select></Field>
+        {draft ? <>
         <Field label={t('outputIntent')}><select value={doc.outputIntent} onChange={event => {
           const outputIntent = event.target.value as AtelierBoardDocument['outputIntent'];
           update(current => ({ ...current, outputIntent }));

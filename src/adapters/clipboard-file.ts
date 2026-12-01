@@ -1,8 +1,12 @@
 import { translator } from '../i18n';
-import { draftKinds, critiqueOps } from '../canvas/geometry';
+import { draftKinds } from '../canvas/geometry';
+import { fitsPromptHistoryEntry } from '../core/prompt-history';
 import {
+  CRITIQUE_OP_KEYS, CRITIQUE_SOURCE_ORIGINS, TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, isValidRegionStrength,
   canvasSizeError, isValidCanvasSize, isValidRotation, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
+  countPromptCharacters, MAX_PROMPT_HISTORY_CHARS, MAX_PROMPT_LORAS,
   resolveBoardLocale, type BoardLocale, type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
+  type CritiqueSourceContext, type PromptHistoryEntry,
 } from '../core/schema';
 import type { HarnessPayload, HarnessPort, HostDownload } from './port';
 
@@ -30,19 +34,77 @@ function positiveInteger(value: unknown) {
   return finite(value) && Number.isSafeInteger(value) && value > 0;
 }
 
-function validSourceContext(value: unknown) {
-  const context = record(value);
-  return (context.source === 'comfyui-png' || context.source === 'manual' || context.source === 'atelier-ai')
+type PromptFields = Omit<CritiqueSourceContext, 'hasMossLayout'>;
+
+const promptKeys = [
+  'source', 'positivePrompt', 'negativePrompt', 'model', 'sampler', 'scheduler',
+  'steps', 'cfg', 'guidance', 'seed', 'shift', 'width', 'height',
+] as const;
+const loraKeys = ['name', 'strengthModel', 'strengthClip'] as const;
+const historyKeys = ['id', 'createdAt', 'round', 'imageName', 'note'] as const;
+
+function pickFields<T extends object, K extends keyof T>(input: T, keys: readonly K[]): Pick<T, K> {
+  return Object.fromEntries(keys.filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])) as Pick<T, K>;
+}
+
+function cleanPromptFields(context: PromptFields): PromptFields {
+  return {
+    ...pickFields(context, promptKeys),
+    ...(context.loras && { loras: context.loras.map(lora => pickFields(lora, loraKeys)) }),
+  };
+}
+
+function validPromptFields(context: Record<string, unknown>): context is Record<string, unknown> & PromptFields {
+  return CRITIQUE_SOURCE_ORIGINS.some(source => source === context.source)
     && typeof context.positivePrompt === 'string'
     && ['negativePrompt', 'model', 'sampler', 'scheduler'].every(key => context[key] === undefined || typeof context[key] === 'string')
     && ['steps', 'cfg', 'guidance', 'seed', 'shift'].every(key => context[key] === undefined || finite(context[key]))
     && ['width', 'height'].every(key => context[key] === undefined || positiveInteger(context[key]))
-    && (context.hasMossLayout === undefined || typeof context.hasMossLayout === 'boolean')
     && (context.loras === undefined || (Array.isArray(context.loras) && context.loras.every(value => {
       const lora = record(value);
       return typeof lora.name === 'string'
         && ['strengthModel', 'strengthClip'].every(key => lora[key] === undefined || finite(lora[key]));
     })));
+}
+
+function parseSourceContext(value: unknown, t: ReturnType<typeof translator>): CritiqueSourceContext {
+  const context = record(value, t);
+  if (!validPromptFields(context) || (context.hasMossLayout !== undefined && typeof context.hasMossLayout !== 'boolean')) {
+    throw new Error(t('invalidSource'));
+  }
+  return {
+    ...cleanPromptFields(context),
+    ...(context.hasMossLayout !== undefined && { hasMossLayout: context.hasMossLayout }),
+  };
+}
+
+function validHistoryEntry(entry: Record<string, unknown>): entry is Record<string, unknown> & PromptHistoryEntry {
+  return (!Array.isArray(entry.loras) || entry.loras.length <= MAX_PROMPT_LORAS)
+    && validPromptFields(entry) && fitsPromptHistoryEntry(entry)
+    && typeof entry.id === 'string' && entry.id.trim().length > 0
+    && typeof entry.createdAt === 'string' && entry.createdAt.trim().length > 0
+    && positiveInteger(entry.round) && !Object.hasOwn(entry, 'imageDataUrl')
+    && ['imageName', 'note'].every(key => entry[key] === undefined || typeof entry[key] === 'string');
+}
+
+function parseHistory(value: unknown, t: ReturnType<typeof translator>): PromptHistoryEntry[] {
+  if (!Array.isArray(value) || value.length > 50) throw new Error(t('invalidProjectFields'));
+  const ids = new Set<string>();
+  let characters = 0;
+  return value.map(raw => {
+    const entry = record(raw, t);
+    if (!validHistoryEntry(entry) || ids.has(entry.id)) throw new Error(t('invalidProjectFields'));
+    ids.add(entry.id);
+    characters += countPromptCharacters(entry);
+    if (characters > MAX_PROMPT_HISTORY_CHARS) throw new Error(t('invalidProjectFields'));
+    return { ...cleanPromptFields(entry), ...pickFields<PromptHistoryEntry, typeof historyKeys[number]>(entry, historyKeys) };
+  });
+}
+
+function validPromptProfile(profile: Record<string, unknown>) {
+  return TARGET_MODEL_KEYS.some(model => model === profile.targetModel)
+    && PROMPT_LANGUAGE_KEYS.some(language => language === profile.promptLanguage)
+    && (profile.customModel === undefined || (typeof profile.customModel === 'string' && profile.customModel.length <= 120));
 }
 
 function strings(value: Record<string, unknown>, keys: string[]) {
@@ -150,12 +212,12 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
     || (critique.imageDataUrl !== undefined && !validImage(critique.imageDataUrl))
     || (critique.imageNaturalWidth !== undefined && !positiveInteger(critique.imageNaturalWidth))
     || (critique.imageNaturalHeight !== undefined && !positiveInteger(critique.imageNaturalHeight))
+    || (value.promptProfile !== undefined && !validPromptProfile(readRecord(value.promptProfile)))
     || !Array.isArray(value.draftElements) || !Array.isArray(critique.items)) {
     throw new Error(t('invalidProjectFields'));
   }
-  if (critique.sourceContext !== undefined && !validSourceContext(critique.sourceContext)) {
-    throw new Error(t('invalidSource'));
-  }
+  const sourceContext = critique.sourceContext === undefined ? undefined : parseSourceContext(critique.sourceContext, t);
+  const history = critique.history === undefined ? undefined : parseHistory(critique.history, t);
   const references = parseReferences(value.references, t);
   const assets = new Map(references.map(asset => [asset.id, asset]));
   const layers = value.draftElements.map(readRecord);
@@ -163,9 +225,10 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   if (!uniqueIds(layers) || !uniqueIds(items)
     || layers.some(layer => !strings(layer, ['id', 'label', 'caption', 'kind'])
       || !Object.hasOwn(draftKinds, String(layer.kind)) || !bbox(layer.bbox) || !finite(layer.zIndex)
+      || (layer.strength !== undefined && !isValidRegionStrength(layer.strength))
       || typeof layer.locked !== 'boolean' || (layer.text !== undefined && typeof layer.text !== 'string'))
     || items.some(item => !strings(item, ['id', 'label', 'comment', 'op'])
-      || !Object.hasOwn(critiqueOps, String(item.op)) || !bbox(item.actualBbox)
+      || !CRITIQUE_OP_KEYS.some(op => op === item.op) || !bbox(item.actualBbox)
       || (item.targetBbox !== undefined && !bbox(item.targetBbox))
       || (item.status !== 'open' && item.status !== 'resolved'))) {
     throw new Error(t('invalidBoxes'));
@@ -194,7 +257,10 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
       && (typeof vector.depthHint !== 'string' || !Object.hasOwn(VECTOR_DEPTH_LABELS, vector.depthHint))))) {
     throw new Error(t('invalidVectors'));
   }
-  return { ...value, vectors, references } as unknown as AtelierBoardDocument;
+  return {
+    ...value, vectors, references,
+    critique: { ...critique, ...(sourceContext !== undefined && { sourceContext }), ...(history !== undefined && { history }) },
+  } as unknown as AtelierBoardDocument;
 }
 
 export class ClipboardFileAdapter implements HarnessPort {

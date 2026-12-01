@@ -7,7 +7,7 @@
 Atelier Board turns framing, lighting, multi-image references, and iterative image edits from vague text back-and-forth into a visual canvas—syncing bidirectionally with your AI agent via **MCP Apps**, **Local Bridge (HTTP + SSE)**, a **native DeepSeek Harness sidebar plugin**, or a **standalone offline HTML file**.
 
 - **For non-art AI creators**: No need to memorize cinematography, perspective, or lighting terminology—draw a few boxes, drag a key-light or object-direction arrow, crop and collage pieces from multiple reference images, and let Atelier Board translate your visual intuition into a clean semantic brief and annotated image for your AI.
-- **For artists & power prompters**: Get exact pixel and normalized coordinates, composition guides (Rule of Thirds / Diagonal / Golden Ratio), multi-reference collage with hidden lighting/style layers, automatic **ComfyUI PNG metadata recovery**, Ghost Blueprint overlays, and a structured `FIX / ADD / MOVE / KEEP` critique loop.
+- **For artists & power prompters**: Get exact pixel and normalized coordinates, composition guides (Rule of Thirds / Diagonal / Golden Ratio), multi-reference collage with hidden lighting/style layers, automatic **multi-platform metadata recovery** (ComfyUI / A1111-Forge / NovelAI / compressed PNG / WebP & JPEG EXIF), Ghost Blueprint overlays, multi-round prompt history with word-level Diff, and a structured `FIX / ADD / MOVE / KEEP / DEL` critique loop.
 
 ---
 
@@ -23,7 +23,7 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
   - **Key Light (`light`)**: primary light direction and highlight side;
   - **Gaze (`gaze`)**: character sightline and visual interaction;
   - **Object Direction (`direction`)**: paired with depth hints (`Flat / Toward Camera / Away from Camera`) to express foreshortening, weapon/prop aim, and dynamic motion.
-- **Agent-to-board drafting**: Describe your idea in chat and let your AI call `push_draft_to_board` to populate an editable initial layout directly on the canvas.
+- **Agent-to-board drafting & shared prompt baseline**: Describe your idea in chat and let your AI call `push_draft_to_board` to populate an editable initial layout directly on the canvas (including target model / prompt language presets and regional strengths). Both Draft and Critique modes share the **Prompt Baseline card** with one-click copy, manual snapshot saving, and history Diff access; press `Ctrl+V` anywhere in Draft to paste reference images straight into `Ref A–F`.
 
 ### 3. Multi-Reference Collage (`Ref A–F`, works in both Draft & Critique)
 - Load up to 6 reference images (auto-resized to max 1024px edge) and open any image in a full **multi-object crop workbench**:
@@ -33,17 +33,18 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
   - Automatically exports both `annotated.png` and `reference-sheet.png` for multimodal agents.
 
 ### 4. Critique & Diff Iteration Loop
-- **ComfyUI PNG metadata recovery**: Drag and drop an uncompressed ComfyUI output PNG to recover positive/negative prompts, model, LoRAs, sampler, scheduler, steps, CFG, Guidance, Shift, and Seed (supports FLUX.1/2, Qwen-Image, MOSS, SDXL / Pony / Illustrious, and non-standard `[NaN]` JSON).
-- **3 critique strategies**:
-  - **Incremental Edit (`incremental`)**: Minimal-perturbation prompt fixes using `FIX / ADD / MOVE / KEEP` anchored to the original prompt;
+- **Multi-platform metadata recovery & `Ctrl+V` paste**: Drag, drop, or press `Ctrl+V` to load generated outputs and automatically recover prompts, models, LoRAs, and sampling settings from **ComfyUI PNG** (including `zTXt` / compressed `iTXt` and `[NaN]` JSON), **A1111 / Forge `parameters`**, **NovelAI**, and **WebP / JPEG EXIF & XMP**.
+- **5 diff primitives & 3 critique strategies**:
+  - **Incremental Edit (`incremental`)**: Minimal-perturbation prompt fixes using `FIX / ADD / MOVE / KEEP / DEL` (`DEL` marks objects for complete removal with a dashed cross) anchored to the original prompt;
   - **Reference Remix (`reference-remix`)**: Re-imagine from a reference image when no original prompt exists;
   - **Iterative Restore (`iterative-restore`)**: Side-by-side comparison against a target image (hold to peek original) so the agent can converge round by round.
-- **Prompt write-back**: After finalizing a revised prompt, the agent calls `sync_prompt_to_board` to update the board baseline and refresh the MOSS Ghost Blueprint automatically.
+- **Prompt write-back & multi-round Diff history**: After finalizing a revised prompt (English, Chinese, or mixed), the agent calls `sync_prompt_to_board` to update the baseline, archive up to 30 lightweight text snapshots automatically, and refresh the MOSS Ghost Blueprint—letting you inspect word-level prompt Diffs, compare parameter changes, and restore any prior round in one click.
 
-### 5. 3 Built-in Output Dialects (Zero-Code Model Adaptation)
+### 5. 3 Built-in Output Dialects & Model Presets (Zero-Code Model Adaptation)
+- **Target model & prompt language presets**: Declare target model syntax (`Auto / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / Custom`) and preferred prompt language (`Auto / English / Simplified Chinese`) right in the board.
 - **Spatial Discussion (Markdown)**: High-signal spatial brief for natural-language models (FLUX / Qwen-Image / SD 3.5) and tag-based models (SDXL / Pony / Illustrious / NovelAI);
 - **MOSS-Image JSON**: Bidirectional `abs_centralized yxyx` single-line JSON compiler with 16px alignment validation and paste-to-import;
-- **Regional Area / ComfyUI (`atelier-regional-area/v1`)**: Exports 8px latent-aligned `area_px_8`, percentage `area_pct`, and 4-decimal `bbox_xyxy_norm` directly ready for ComfyUI `ConditioningSetArea`, `ConditioningSetAreaPercentage`, and regional nodes.
+- **Regional Area / ComfyUI (`atelier-regional-area/v1`)**: Exports 8px latent-aligned `area_px_8`, percentage `area_pct`, per-region `strength` weights (`0.1–2.0`), and 4-decimal `bbox_xyxy_norm` directly ready for ComfyUI `ConditioningSetArea`, `ConditioningSetAreaPercentage`, and regional nodes.
 
 ---
 

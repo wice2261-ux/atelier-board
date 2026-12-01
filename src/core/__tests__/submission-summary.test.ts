@@ -42,3 +42,15 @@ describe('提交给画室的精简摘要', () => {
     expect(summary).toContain('#2 [主体] 主体 [LOCK] · 松树居中');
   });
 });
+
+it.each([
+  ['zh', 'DEL 移除物体'],
+  ['en', 'DEL Remove element'],
+] as const)('在 %s 紧凑摘要中显示 DEL', (locale, label) => {
+  const doc = createInitialDocument(undefined, locale);
+  doc.mode = 'critique';
+  doc.critique.items = [
+    { id: '路灯', op: 'remove', label: '路灯', comment: '保留树林', actualBbox: [0, 0, 16, 16], status: 'open' },
+  ];
+  expect(buildCompactSubmissionSummary(doc)).toContain(`#1 [${label}] 路灯`);
+});

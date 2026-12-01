@@ -79,3 +79,37 @@ it('localizes MOSS and Regional Area diagnostics without changing the payloads',
   expect(compileMossLayout(doc, 'zh').issues[0].message).toMatch(/\p{Script=Han}/u);
   expect(compileRegionalLayout(doc, 'zh').issues[0].message).toMatch(/\p{Script=Han}/u);
 });
+
+it.each(['spatial-discussion', 'moss-layout-json', 'regional-area', 'critique'] as const)(
+  '为 %s 注入双语模型预设，并省略全自动预设',
+  intent => {
+    const doc = createInitialDocument();
+    if (intent === 'critique') doc.mode = 'critique';
+    else doc.outputIntent = intent;
+    const original = buildSemanticContext(doc);
+    doc.promptProfile = { targetModel: 'auto', promptLanguage: 'auto' };
+    expect(buildSemanticContext(doc)).toBe(original);
+    doc.promptProfile = { targetModel: 'qwen-image', promptLanguage: 'zh' };
+    expect(buildSemanticContext(doc)).toContain('**目标模型**：Qwen-Image');
+    expect(buildSemanticContext(doc)).toContain('**提示词语法**：使用清晰的自然语言');
+    expect(buildSemanticContext(doc)).toContain('**提示词语言偏好**：中文');
+
+    doc.locale = 'en';
+    doc.promptProfile = { targetModel: 'custom', customModel: '模型甲', promptLanguage: 'en' };
+    expect(buildSemanticContext(doc)).toContain('**Target model**: 模型甲');
+    expect(buildSemanticContext(doc)).toContain('**Prompt syntax**: Follow the custom model');
+    expect(buildSemanticContext(doc)).toContain('**Prompt language preference**: English');
+  },
+);
+
+it.each([
+  ['a1111-png', 'A1111 / Forge PNG 自动提取', 'Extracted from A1111 / Forge PNG'],
+  ['novelai-png', 'NovelAI PNG 自动提取', 'Extracted from NovelAI PNG'],
+  ['image-exif', '图像 EXIF / XMP 自动提取', 'Extracted from image EXIF / XMP'],
+] as const)('为 %s 渲染双语来源标签', (source, zh, en) => {
+  const doc = createInitialDocument();
+  doc.critique.sourceContext = { source, positivePrompt: '晨雾' };
+  expect(buildSemanticContext(doc)).toContain(zh);
+  doc.locale = 'en';
+  expect(buildSemanticContext(doc)).toContain(en);
+});

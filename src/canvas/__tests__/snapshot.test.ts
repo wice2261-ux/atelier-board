@@ -331,3 +331,53 @@ it('lets the export locale override the document when decoding fails', async () 
   await renderReferenceSheet(doc, { locale: 'en' });
   expect(ctx.fillText).toHaveBeenCalledWith('Source decode failed', 12, 188);
 });
+
+it('导出 DEL 的紫色填充、旋转虚线叉和水平徽章', async () => {
+  const doc = critiqueReferenceFixture();
+  doc.critique.items = [{
+    id: 'delete', op: 'remove', label: 'Lamp', comment: '', status: 'open',
+    actualBbox: [20, 30, 160, 130], actualRotation: 45, reference: doc.critique.items[0].reference,
+  }];
+  const { ctx } = stubReferenceCanvas();
+  let angle = 0;
+  const rotate = vi.fn((radians: number) => { angle = radians; });
+  Object.assign(ctx, { rotate });
+  ctx.restore.mockImplementation(() => { angle = 0; });
+  const badgeAngles: number[] = [];
+  ctx.fillText.mockImplementation(() => { badgeAngles.push(angle); });
+  ctx.stroke.mockImplementation(() => {
+    expect(angle).toBe(Math.PI / 4);
+    expect(ctx.strokeStyle).toBe('#c084fc');
+    expect(ctx.setLineDash.mock.lastCall?.[0]).toHaveLength(2);
+  });
+  const fills: string[] = [];
+  ctx.fillRect.mockImplementation(function (this: { fillStyle: string }) { fills.push(this.fillStyle); });
+  await renderAnnotatedSnapshot(doc, { showGrid: false });
+  expect(ctx.drawImage.mock.calls.map(([image]) => image.src)).toEqual([doc.critique.imageDataUrl]);
+  expect(fills).toContain('#c084fc20');
+  expect(ctx.strokeRect.mock.results[0].value).toBe('#c084fc');
+  expect(ctx.moveTo.mock.calls).toEqual([[20, 30], [160, 30]]);
+  expect(ctx.lineTo.mock.calls).toEqual([[160, 130], [20, 130]]);
+  expect(ctx.stroke).toHaveBeenCalledOnce();
+  expect(ctx.fillText.mock.calls.some(([label]) => label === '#1 DEL')).toBe(true);
+  expect(badgeAngles).toEqual([0, 0]);
+});
+
+it('评审舞台在切换为 DEL 时停用贴片，恢复 FIX 时重新显示贴片', () => {
+  const doc = critiqueReferenceFixture();
+  const item = doc.critique.items[0];
+  const onAction = vi.fn();
+  const render = () => renderToStaticMarkup(createElement(Stage, {
+    doc, selected: item.id, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
+    onSelect: onAction, onCreate: onAction, onEdit: onAction, onCreateVector: onAction, onEditVector: onAction, onImage: onAction,
+  }));
+  const href = 'href="' + doc.references?.[0].imageDataUrl + '"';
+
+  item.op = 'remove';
+  expect(render()).not.toContain(href);
+  if (item.reference) item.reference.visible = false;
+  expect(render()).not.toContain('参考贴片已隐藏');
+  item.op = 'fix';
+  if (item.reference) item.reference.visible = true;
+  expect(render()).toContain(href);
+});

@@ -1,6 +1,6 @@
 import type { ValidationIssue } from './moss-compiler';
 import { layoutBounds } from './layout-bounds';
-import { draftOrder, resolveBoardLocale, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type DraftElementKind } from './schema';
+import { draftOrder, isValidRegionStrength, resolveBoardLocale, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type DraftElementKind } from './schema';
 
 const LATENT_ALIGNMENT = 8;
 
@@ -54,10 +54,14 @@ export function validateForRegionalLayout(doc: AtelierBoardDocument, locale?: Bo
   }
 
   for (const element of doc.draftElements) {
-    if (element.reference?.visible === false) continue;
-    const { bounds: [x1, y1, x2, y2], rotation } = layoutBounds(element, doc.canvas);
     const elementId = element.id;
     const label = element.label.trim() || elementId;
+    if (element.strength !== undefined && !isValidRegionStrength(element.strength)) {
+      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" strength must be between 0.1 and 2.0.`
+        : `区域「${label}」的权重须在 0.1 ~ 2.0 范围内。` });
+    }
+    if (element.reference?.visible === false) continue;
+    const { bounds: [x1, y1, x2, y2], rotation } = layoutBounds(element, doc.canvas);
     if (!element.bbox.every(Number.isFinite) || element.bbox[2] <= element.bbox[0] || element.bbox[3] <= element.bbox[1]) {
       issues.push({ level: 'error', elementId, message: english ? `Region "${label}" needs finite coordinates and a positive width and height.`
         : `区域「${label}」为退化框，须使用有限坐标且宽高大于 0。` });
@@ -113,7 +117,7 @@ export function compileRegionalLayout(doc: AtelierBoardDocument, locale?: BoardL
       ...(element.text?.trim() ? { text: element.text } : {}),
       ...(rotation ? { rotation_deg: Number(rotation.toFixed(1)) || 0 } : {}),
       locked: element.locked,
-      strength: 1,
+      strength: element.strength === undefined ? 1 : Math.round(element.strength * 100) / 100,
       area_px_8: { x: horizontal.origin, y: vertical.origin, width: horizontal.size, height: vertical.size },
       bbox_xyxy_norm: bbox,
       area_pct: { x: left, y: top, width: roundRatio(right - left), height: roundRatio(bottom - top) },

@@ -83,6 +83,10 @@
   }
 
   .source-badge[data-source="comfyui-png"] { background: #14b8a626; color: #5eead4; }
+  .source-badge[data-source="a1111-png"] { background: #60a5fa26; color: #bfdbfe; }
+  .source-badge[data-source="novelai-png"] { background: #f472b626; color: #fbcfe8; }
+  .source-badge[data-source="image-exif"] { background: #fbbf2426; color: #fde68a; }
+  .source-badge[data-source="missing"] { background: #94a3b826; color: #cbd5e1; }
   .source-badge[data-source="atelier-ai"] { background: #34d39926; color: #6ee7b7; }
   .source-badge[data-source="manual"] { background: #818cf826; color: #a5b4fc; }
   .source-parameters { overflow-wrap: anywhere; }
@@ -175,6 +179,28 @@
   dialog form { @apply grid gap-3; }
   dialog h2 { @apply text-lg font-semibold; }
   .dialog-actions { @apply flex justify-end gap-2; }
+  .prompt-history-dialog { @apply max-h-[94dvh] w-[calc(100%-1rem)] max-w-4xl overflow-auto; }
+  .history-header, .history-prompt header { @apply flex flex-wrap items-center justify-between gap-2; }
+  .history-header { @apply mb-4; }
+  .history-layout { @apply grid gap-4; grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr); }
+  .history-list, .history-comparison { @apply grid content-start gap-2; }
+  .history-list { @apply max-h-[60dvh] overflow-auto; }
+  .history-list > button { @apply grid gap-1 rounded-lg border p-2 text-left text-sm; border-color: var(--edge); overflow-wrap: anywhere; }
+  .history-list > button:hover { background: #242533; }
+  .history-list > button[aria-pressed="true"] { background: #2e2445; border-color: #a78bfa; }
+  .history-entry-meta { @apply flex flex-wrap items-center gap-2 text-xs; }
+  .history-entry-meta time { @apply ml-auto; }
+  .history-prompt h3, .history-comparison h3 { @apply font-semibold; }
+  .history-prompt-text { @apply mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg p-2 text-sm; background: #14141d; overflow-wrap: anywhere; }
+  .prompt-history-dialog ins { background: #123f31; color: #baf7d9; text-decoration: underline; }
+  .prompt-history-dialog del { background: #522635; color: #ffd0d8; text-decoration: line-through; }
+  .history-parameters { @apply grid gap-x-3 gap-y-1 rounded-lg p-2 text-sm; grid-template-columns: auto minmax(0, 1fr); background: #14141d; }
+  .history-parameters dd { overflow-wrap: anywhere; }
+  .history-actions { @apply mt-4 flex flex-wrap gap-2; }
+  @media (max-width: 640px) {
+    .history-layout { grid-template-columns: minmax(0, 1fr); }
+    .history-list { @apply max-h-44; }
+  }
   .reference-dialog { @apply max-h-[94dvh] w-[calc(100%-1rem)] max-w-5xl overflow-auto; }
   .reference-dialog-header { @apply flex flex-wrap items-center justify-between gap-2; }
   .reference-dialog h2 { min-width: 0; overflow-wrap: anywhere; }

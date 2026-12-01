@@ -71,6 +71,7 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
           round: critique.round, imageName: critique.imageName?.slice(0, 512),
           imageNaturalWidth: critique.imageNaturalWidth, imageNaturalHeight: critique.imageNaturalHeight,
           hasImage: Boolean(critique.imageDataUrl), itemCount: critique.items.length,
+          historyCount: critique.history?.length ?? 0,
           targetImageName: critique.targetImageName?.slice(0, 512),
         },
       },

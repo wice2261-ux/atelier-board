@@ -161,3 +161,87 @@ describe('工程档案的语言', () => {
     expect(() => parseDocument(raw, 'en')).toThrow('Project locale must be zh or en');
   });
 });
+
+describe('工程档案 v0.1 的可选提示词字段', () => {
+  const entry = {
+    id: '稿件', round: 1, createdAt: '2026-12-01T00:00:00.000Z',
+    source: 'novelai-png', positivePrompt: '晨雾', loras: [{ name: '浅雾', strengthClip: 0 }],
+    width: 512, height: 768, imageName: '森林.png', note: '初稿',
+  };
+  const doc = createInitialDocument();
+  const profile = { targetModel: 'custom', customModel: '模型甲', promptLanguage: 'zh' };
+  const layer = { id: '晨雾', kind: 'region', label: '', caption: '', bbox: [0, 0, 16, 16], zIndex: 0, locked: false, strength: 1.35 };
+  const item = { id: '路灯', op: 'remove', label: '', comment: '', actualBbox: [0, 0, 16, 16], status: 'open' };
+  const project = {
+    ...doc, promptProfile: profile, draftElements: [layer],
+    critique: {
+      ...doc.critique, items: [item], history: [entry],
+      sourceContext: { source: 'image-exif', positivePrompt: '森林' },
+    },
+  };
+
+  it('旧文档可原样往返', () => {
+    expect(parseDocument(JSON.stringify(doc))).toEqual(doc);
+  });
+
+  it('保留删除项、模型预设、历史、新来源及区域权重', () => {
+    expect(parseDocument(JSON.stringify(project))).toEqual(project);
+  });
+
+  it('仅保留基底、历史和 LoRA 的白名单字段', () => {
+    const unknown = { targetImageDataUrl: '图片数据', nested: { payload: '未知数据' } };
+    const sourceContext = { ...project.critique.sourceContext, hasMossLayout: true, loras: entry.loras };
+    const dirtyLoras = entry.loras.map(lora => ({ ...lora, ...unknown }));
+    const dirty = { ...project, critique: { ...project.critique,
+      sourceContext: { ...sourceContext, ...unknown, loras: dirtyLoras },
+      history: [{ ...entry, ...unknown, hasMossLayout: true, loras: dirtyLoras }],
+    } };
+    expect(parseDocument(JSON.stringify(dirty)).critique).toEqual({ ...project.critique, sourceContext });
+  });
+
+  function parseHistory(history: unknown[]) {
+    return parseDocument(JSON.stringify({ ...project, critique: { ...project.critique, history } })).critique.history;
+  }
+
+  it('拒绝空白 ID、空白创建时间及重复 ID', () => {
+    expect(() => parseHistory([{ ...entry, id: '  ' }])).toThrow();
+    expect(() => parseHistory([{ ...entry, createdAt: '' }])).toThrow();
+    expect(() => parseHistory([entry, { ...entry, note: '下一稿' }])).toThrow();
+  });
+
+  it('限制单条历史的提示词、LoRA 数量和累计提示词长度', () => {
+    const positivePrompt = '字'.repeat(250_000);
+    const negativePrompt = '字'.repeat(250_000);
+    const history = Array.from({ length: 4 }, (_, index) => ({ ...entry, id: String(index), positivePrompt, negativePrompt }));
+    expect(parseHistory(history)).toEqual(history);
+    expect(() => parseHistory([...history, entry])).toThrow();
+    expect(() => parseHistory([{ ...entry, positivePrompt: '字'.repeat(256_001) }])).toThrow();
+    expect(() => parseHistory([{ ...entry, negativePrompt: '字'.repeat(256_001) }])).toThrow();
+    expect(parseHistory([{ ...entry, loras: Array(64).fill(entry.loras[0]) }])?.[0].loras).toHaveLength(64);
+    expect(() => parseHistory([{ ...entry, loras: Array(65).fill(entry.loras[0]) }])).toThrow();
+  });
+
+  it.each([
+    { targetModel: 'unknown' }, { promptLanguage: 'jp' }, { customModel: 1 }, { customModel: '模'.repeat(121) },
+  ])('拒绝非法模型预设 %j', patch => {
+    expect(() => parseDocument(JSON.stringify({ ...project, promptProfile: { ...profile, ...patch } }))).toThrow();
+  });
+
+  it.each([0, 2.5, '1.2', null])('拒绝非法区域权重 %j', strength => {
+    expect(() => parseDocument(JSON.stringify({ ...project, draftElements: [{ ...layer, strength }] }))).toThrow();
+  });
+
+  it.each([
+    { imageDataUrl: null }, { source: 'png' }, { round: 0 }, { round: 1.5 }, { id: 1 }, { createdAt: 0 },
+    { positivePrompt: null }, { seed: '0' }, { negativePrompt: 0 }, { note: 5 }, { imageName: false },
+    { loras: [{ name: '晨雾', strengthModel: '0' }] },
+  ])('拒绝非法历史条目 %j', patch => {
+    expect(() => parseDocument(JSON.stringify({ ...project, critique: { ...project.critique, history: [{ ...entry, ...patch }] } }))).toThrow();
+  });
+
+  it('兼容最多 50 条历史并拒绝超过上限的历史', () => {
+    const history = Array.from({ length: 50 }, (_, index) => ({ ...entry, id: String(index) }));
+    expect(parseDocument(JSON.stringify({ ...project, critique: { ...project.critique, history } })).critique.history).toEqual(history);
+    expect(() => parseDocument(JSON.stringify({ ...project, critique: { ...project.critique, history: [...history, entry] } }))).toThrow();
+  });
+});

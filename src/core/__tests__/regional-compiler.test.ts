@@ -139,3 +139,25 @@ describe('通用区域编译器', () => {
     expect(buildCompactSubmissionSummary(doc)).toContain('- 模式：通用区域布局（ComfyUI Area）');
   });
 });
+
+it.each(['zh', 'en'] as const)('以 %s 展示自定义区域权重及其编译值', locale => {
+  const doc = createInitialDocument(undefined, locale);
+  doc.outputIntent = 'regional-area';
+  doc.draftElements = [
+    region('晨雾', [0, 0, 16, 16], { strength: 1.354 }),
+    region('远景', [16, 16, 32, 32]),
+  ];
+  expect(compileRegionalLayout(doc).payload?.regions.map(item => item.strength)).toEqual([1.35, 1]);
+  expect(buildSemanticContext(doc)).toMatch(/ConditioningSetArea[^\n]*strength=1\.35/);
+  expect(buildSemanticContext(doc)).not.toMatch(/strength=1(?:\s|$)/);
+});
+
+it.each([0, 2.5, NaN])('拒绝无效区域权重 %s', strength => {
+  const doc = createInitialDocument();
+  doc.draftElements = [region('晨雾', [0, 0, 16, 16], { strength })];
+  expect(compileRegionalLayout(doc).valid).toBe(false);
+  expect(validateForRegionalLayout(doc, 'zh')).toEqual([
+    expect.objectContaining({ level: 'error', elementId: '晨雾', message: expect.stringContaining('0.1 ~ 2.0') }),
+  ]);
+  expect(validateForRegionalLayout(doc, 'en')[0].message).toContain('between 0.1 and 2.0');
+});

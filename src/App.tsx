@@ -4,12 +4,16 @@ import { Aperture, FolderOpen, Grid2X2, Redo2, Save, Undo2 } from 'lucide-react'
 import { ClipboardFileAdapter } from './adapters/clipboard-file';
 import { LocalDirectoryAdapter } from './adapters/local-fs';
 import { useRealtimeBoard } from './adapters/use-realtime-board';
-import { critiqueOps, draftKinds, initialTarget, isVectorTool, moveFreeBBox, vectorKinds, type Tool } from './canvas/geometry';
+import { boardTools, critiqueOps, draftKinds, initialTarget, isVectorTool, moveFreeBBox, type Tool } from './canvas/geometry';
 import { Stage, type BoxPart, type StageHandle } from './canvas/Stage';
 import { applyReferenceSelection, removeReferenceAsset, type ReferenceEditTarget, type ReferenceSelection } from './canvas/reference-placement';
 import { loadCompressedReferenceFile } from './canvas/reference-image';
 import { renderAnnotatedSnapshot, renderReferenceSheet } from './canvas/snapshot';
-import { parseComfyMetadataFromPng, parseSourceMossDraft } from './core/comfy-metadata';
+import { MAX_SCAN_BYTES, parseSourceMossDraft } from './core/comfy-metadata';
+import { parseImageMetadata } from './core/image-metadata';
+import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from './core/prompt-history';
+import { restorePromptBaseline } from './ui/prompt-baseline';
+import { PromptHistoryModal } from './ui/PromptHistoryModal';
 import { compileMossLayout, parseMossJsonToDraft } from './core/moss-compiler';
 import { compileRegionalLayout } from './core/regional-compiler';
 import { buildSemanticContext } from './core/semantic-lens';
@@ -155,6 +159,7 @@ function Board() {
   const [directoryName, setDirectoryName] = useState('');
   const [mossText, setMossText] = useState('');
   const [mossError, setMossError] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<StageHandle>(null);
   const clipboard = useRef(new ClipboardFileAdapter(() => currentDocument.current.locale ?? 'zh')).current;
@@ -232,7 +237,7 @@ function Board() {
 
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (dialog.current?.open || referenceEditor || event.isComposing) return;
+      if (dialog.current?.open || referenceEditor || historyOpen || event.isComposing) return;
       const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]')
         || document.activeElement?.closest('input,textarea,select,[contenteditable]');
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -243,7 +248,7 @@ function Board() {
       }
       if (editing || event.ctrlKey || event.metaKey || event.altKey) return;
       const index = Number(event.key) - 1;
-      const kind = [...Object.keys(currentTools), ...Object.keys(vectorKinds)][index] as Tool | undefined;
+      const kind = boardTools(draft)[index];
       if (event.key.toLowerCase() === 'v') setTool('select');
       else if (kind) setTool(kind);
       else if (event.key === 'Escape') {
@@ -254,7 +259,7 @@ function Board() {
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [currentTools, referenceEditor, tool]);
+  }, [draft, referenceEditor, historyOpen, tool]);
 
   const showGhostDraft = useCallback(() => {
     setGhostSettings(previous => ({ ghost: true, opacity: previous.opacity || 0.35 }));
@@ -269,6 +274,13 @@ function Board() {
     notify(notice.message);
   }, [history.imageNotice, notify, showGhostDraft]);
 
+  function copyPrompt(text: string) {
+    void run(async () => {
+      await clipboard.copyText(text);
+      return t('promptCopied');
+    });
+  }
+
   function restoreSourceDraft() {
     if (!sourceDraft) return;
     update(current => applyGhostDraft(current, sourceDraft, current.critique.imageDataUrl ? current.canvas : sourceDraft.canvas));
@@ -279,7 +291,8 @@ function Board() {
   const loadImage = useCallback(async (file: File) => {
     const request = ++imageRequest.current;
     try {
-      const [imageDataUrl, buffer] = await Promise.all([imageData(file, t('readBaseFailed')), file.arrayBuffer()]);
+      const imageDataUrl = await imageData(file, t('readBaseFailed'));
+      if (request !== imageRequest.current || currentDocument.current.mode !== 'critique') return;
       const image = new Image();
       image.src = imageDataUrl;
       await image.decode();
@@ -291,8 +304,18 @@ function Board() {
         return;
       }
       const dimensions = { width: naturalWidth, height: naturalHeight };
-      const metadata = parseComfyMetadataFromPng(new Uint8Array(buffer), { ...latest.canvas, ...dimensions });
+      let metadata: Awaited<ReturnType<typeof parseImageMetadata>>;
+      if (file.size <= MAX_SCAN_BYTES) {
+        const buffer = await file.arrayBuffer();
+        if (request !== imageRequest.current || currentDocument.current.mode !== 'critique') return;
+        metadata = await parseImageMetadata(new Uint8Array(buffer), { ...latest.canvas, ...dimensions });
+        if (request !== imageRequest.current || currentDocument.current.mode !== 'critique') return;
+      }
+      const imageName = file.name || t('pastedBase');
       const ghostDraft = metadata?.mossDraft;
+      const createdAt = new Date().toISOString();
+      const previousPromptId = createId('prompt');
+      const incomingPromptId = metadata?.context ? createId('prompt') : undefined;
       const replacesImage = (doc: AtelierBoardDocument) =>
         Boolean(doc.critique.imageDataUrl && doc.critique.imageDataUrl !== imageDataUrl);
       const shouldArchive = (doc: AtelierBoardDocument) => doc.mode === 'critique'
@@ -306,6 +329,17 @@ function Board() {
         const canvas = { ...current.canvas, ...dimensions };
         const resized = canvas.width !== current.canvas.width || canvas.height !== current.canvas.height;
         const items = shouldArchive(current) ? resolveOpenItems(current.critique.items) : current.critique.items;
+        const nextRound = current.critique.round + (replacesImage(current) ? 1 : 0);
+        let promptHistory = current.critique.history;
+        if (previousContext && previousContext !== sourceContext
+          && (previousContext.positivePrompt.trim() || previousContext.negativePrompt?.trim())) {
+          promptHistory = appendPromptHistory(promptHistory, createPromptHistoryEntry(previousContext, {
+            round: current.critique.round, imageName: current.critique.imageName, createdAt, id: previousPromptId,
+          }));
+        }
+        if (metadata?.context) {
+          promptHistory = appendPromptHistory(promptHistory, createPromptHistoryEntry(metadata.context, { round: nextRound, imageName, createdAt, id: incomingPromptId }));
+        }
         const next = {
           ...current,
           canvas,
@@ -314,8 +348,8 @@ function Board() {
             ...element, bbox: scaleBBox(element.bbox, current.canvas, canvas),
           })) : current.draftElements,
           critique: {
-            ...current.critique, imageDataUrl, imageName: file.name || t('pastedBase'),
-            round: current.critique.round + (replacesImage(current) ? 1 : 0),
+            ...current.critique, imageDataUrl, imageName,
+            round: nextRound, history: promptHistory,
             items: resized ? items.map(item => ({
               ...item,
               actualBbox: scaleBBox(item.actualBbox, current.canvas, canvas),
@@ -329,12 +363,20 @@ function Board() {
           ? applyGhostDraft(next, ghostDraft, canvas) : next;
       }, imageNotice: (previous, next) => {
         const showGhost = Boolean(ghostDraft && previous.draftElements.length === 0);
+        const source = metadata?.context.source;
         const message = showGhost ? t('restoredComfy')
-          : metadata ? t('extractedComfy')
-            : t('loadedBase');
+          : source === 'comfyui-png' ? t('extractedComfy')
+          : source === 'a1111-png' ? t('extractedA1111')
+          : source === 'novelai-png' ? t('extractedNovelAi')
+          : source === 'image-exif' ? t('extractedExif')
+          : metadata === undefined ? t('metadataSkipped') : t('loadedBase');
         const roundMessage = next.critique.round !== previous.critique.round ? t('advancedRound', next.critique.round) : '';
         const archiveMessage = shouldArchive(previous) ? t('archivedRound') : '';
-        return { message: message + roundMessage + archiveMessage, showGhost, resetView: true };
+        const oldContext = previous.critique.sourceContext;
+        const oversizedSnapshot = [oldContext !== next.critique.sourceContext ? oldContext : undefined, metadata?.context]
+          .some(context => context && (context.positivePrompt.trim() || context.negativePrompt?.trim()) && !fitsPromptHistoryEntry(context));
+        const snapshotMessage = oversizedSnapshot ? ` · ${t('promptSnapshotTooLarge')}` : '';
+        return { message: message + roundMessage + archiveMessage + snapshotMessage, showGhost, resetView: true };
       } });
     } catch {
       if (request === imageRequest.current && currentDocument.current.mode === 'critique') {
@@ -393,7 +435,7 @@ function Board() {
     setViewKey(key => key + 1);
   }
 
-  async function addReferenceFiles(files: File[]) {
+  const addReferenceFiles = useCallback(async (files: File[]) => {
     if (!files.length || referenceBatch.current) return;
     const available = MAX_REFERENCE_ASSETS - (currentDocument.current.references?.length ?? 0);
     if (available <= 0) {
@@ -432,7 +474,25 @@ function Board() {
       results.length > loaded.length || files.length > images.length ? t('referencesSkipped') : '',
     ].filter(Boolean).join(locale === 'en' ? '. ' : '，');
     notify(note);
-  }
+  }, [locale, notify, t, update]);
+
+  useEffect(() => {
+    function paste(event: ClipboardEvent) {
+      if (dialog.current?.open || referenceEditor || historyOpen) return;
+      const files = Array.from(event.clipboardData?.items ?? []).flatMap(item => {
+        const file = item.type.startsWith('image/') ? item.getAsFile() : null;
+        return file ? [file] : [];
+      });
+      if (!files.length) return;
+      const focus = document.activeElement?.closest('input, textarea, select, [contenteditable]');
+      if (focus && event.clipboardData?.getData('text/plain')) return;
+      event.preventDefault();
+      if (currentDocument.current.mode === 'critique') void loadImage(files[0]);
+      else void addReferenceFiles(files);
+    }
+    window.addEventListener('paste', paste);
+    return () => window.removeEventListener('paste', paste);
+  }, [addReferenceFiles, loadImage, referenceEditor, historyOpen]);
 
   function removeReference(id: string) {
     update(current => removeReferenceAsset(current, id));
@@ -695,7 +755,7 @@ function Board() {
       </div>
       <aside className="right-panel" aria-label={t('propertiesAndStudio')}>
         <Inspector doc={doc} layer={layer} item={item} vector={vector} update={update}
-          pinRestoreTarget={pinRestoreTarget} notify={notify}
+          pinRestoreTarget={pinRestoreTarget} notify={notify} copyPrompt={copyPrompt} openHistory={() => setHistoryOpen(true)}
           recropReference={assetId => {
             if (layer) setReferenceEditor({ assetId, targetMode: 'draft', layerId: layer.id });
             else if (item) setReferenceEditor({ assetId, targetMode: 'critique', itemId: item.id });
@@ -765,6 +825,12 @@ function Board() {
         </div>
       </form>
     </dialog>
+    {historyOpen && <PromptHistoryModal critique={doc.critique} copyPrompt={copyPrompt}
+      onClose={() => setHistoryOpen(false)} onRestore={entry => {
+        update(current => restorePromptBaseline(current, entry));
+        setHistoryOpen(false);
+        notify(t('promptRestored'));
+      }} />}
     {referenceEditor && referenceAsset && (!referenceEditor.targetMode || editingReference) && <ReferenceModal
       key={referenceLayer?.id ?? referenceItem?.id ?? referenceAsset.id}
       asset={referenceAsset} mode={doc.mode} editing={editingReference}

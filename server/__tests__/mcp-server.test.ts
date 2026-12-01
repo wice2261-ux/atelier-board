@@ -98,6 +98,21 @@ describe('画板 MCP 下行协议', () => {
     if (store) rmSync(store.dataDir, { recursive: true, force: true });
   });
 
+  it('通过 MCP 回写区域构图和中文提示词并返回历史条数', async () => {
+    const push = await client.callTool({ name: 'push_draft_to_board', arguments: {
+      outputIntent: 'regional-area',
+      promptProfile: { targetModel: 'custom', customModel: '海岸模型', promptLanguage: 'zh' },
+      elements: [{ kind: 'region', label: '灯塔', caption: '雾中的灯塔', bbox: [0, 0, 64, 128], strength: 1.25 }],
+    } });
+    expect(push.content).toMatchObject([{ type: 'text', text: expect.stringContaining('海岸模型') }]);
+    expect(push.content).toMatchObject([{ type: 'text', text: expect.stringContaining('strength=1.25') }]);
+    expect(push.structuredContent).toMatchObject({ document: { critique: { historyCount: 0 } } });
+    await client.callTool({ name: 'open_atelier_board', arguments: { mode: 'critique' } });
+    const sync = await client.callTool({ name: 'sync_prompt_to_board', arguments: { positivePrompt: '暮色中的灯塔' } });
+    expect(sync.content).toMatchObject([{ type: 'text', text: expect.stringContaining('暮色中的灯塔') }]);
+    expect(sync.structuredContent).toMatchObject({ document: { critique: { historyCount: 1 } } });
+  });
+
   it('uses the saved English locale for semantic context and file paths', async () => {
     store.sync({ document: { ...store.state.document, locale: 'en' }, annotatedPngBase64: png }, 'test');
     const { locale: _locale, ...legacyBoard } = store.state.document;

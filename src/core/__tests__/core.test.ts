@@ -152,3 +152,16 @@ describe('语义透镜（Semantic Lens）输出验证', () => {
     expect(describeSpatialPosition([0, 0, 200, 200], 1000, 1000)).toContain('画面偏左上');
   });
 });
+
+it.each([
+  ['zh', 'DEL 移除物体', '彻底移除该物体的描述并自然补全背景', '若模型支持负向提示词'],
+  ['en', 'DEL Remove element', 'remove all descriptions of the object and fill in the background naturally', 'If the model supports negative prompts'],
+] as const)('在 %s 评审稿中输出 DEL 和对应的行动指引', (locale, label, instruction, condition) => {
+  const doc = createInitialDocument(undefined, locale);
+  doc.mode = 'critique';
+  doc.critique.items = [
+    { id: '路灯', op: 'remove', label: '路灯', comment: '', actualBbox: [0, 0, 16, 16], status: 'open' },
+  ];
+  const markdown = buildSemanticContext(doc);
+  for (const text of [label, instruction, condition, 'FIX / MOVE / ADD / DEL']) expect(markdown).toContain(text);
+});

@@ -4,7 +4,7 @@ import { clampPoint, draftOrder, normalizeBBox, scalePoint, resolveBoardLocale, 
 import { initialTarget, moveBBox, vectorBadgeAnchor, type Point } from './geometry';
 
 export type ReferenceSelectionBox = Pick<ReferenceClipBinding, 'cropBbox' | 'role' | 'visible'> & {
-  kind: DraftElement['kind'] | CritiqueItem['op'];
+  kind: DraftElement['kind'] | Exclude<CritiqueItem['op'], 'remove'>;
   label: string;
   caption: string;
 };
@@ -146,9 +146,9 @@ export function applyReferenceSelection(
   }
   const { width, height } = doc.canvas;
   const items = placements.map(({ kind, label, caption, bbox, id, reference }): CritiqueItem => ({
-    id, status: 'open', actualBbox: bbox, ...item, op: kind as CritiqueItem['op'],
+    id, status: 'open', actualBbox: bbox, ...item, op: item?.op === 'remove' ? 'remove' : kind as CritiqueItem['op'],
     label, comment: caption, reference, referenceAssetId: assetId,
-    targetBbox: kind === 'move' ? item?.targetBbox ?? moveBBox(initialTarget(bbox), 0, 0, width, height) : undefined,
+    targetBbox: kind === 'move' && item?.op !== 'remove' ? item?.targetBbox ?? moveBBox(initialTarget(bbox), 0, 0, width, height) : undefined,
   }));
   return { ...next, critique: { ...doc.critique, items: item
     ? doc.critique.items.map(entry => entry.id === item.id ? items[0] : entry)

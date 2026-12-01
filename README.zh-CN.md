@@ -7,7 +7,7 @@
 Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」从纯文字扯皮变成直观的可视化画布，并通过 **MCP App / Local Bridge / 单文件离线 HTML** 三种形态与主流 AI Agent 实时双向协同。
 
 - **面向非科班 AI 创作者**：不懂透视、机位、布光与构图术语也没关系——拖几个框、拉一根主光或物体指向箭头、从几张参考图里截出想要的局部叠在一起，画板自动把你的直觉翻译成高信噪比语义稿和标注图交给 AI。
-- **面向专业美术与资深提示词作者**：提供精确像素与归一化坐标、三分法/对角线/黄金分割参考线、多图叠加参考与隐形光影层、ComfyUI 原图 PNG 元数据自动复活、幽灵蓝图叠加，以及 `FIX / ADD / MOVE / KEEP` 多轮精准差异评审闭环。
+- **面向专业美术与资深提示词作者**：提供精确像素与归一化坐标、三分法/对角线/黄金分割参考线、多图叠加参考与隐形光影层、**多平台图像元数据自动复活**（ComfyUI / A1111-Forge / NovelAI / 压缩 PNG / WebP & JPEG EXIF）、幽灵蓝图叠加、多轮历史快照与词级 Diff 对比，以及 `FIX / ADD / MOVE / KEEP / DEL` 多轮精准差异评审闭环。
 
 ---
 
@@ -38,7 +38,7 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
   - **主光方向（`light`）**：表达主光源入射方向与受光面；
   - **视线朝向（`gaze`）**：表达角色注视方向与人物视线互动；
   - **物体指向（`direction`）**：配合纵深倾向（`平面 / 冲向镜头 / 远离镜头`），精准表达枪械、道具、动势与前景透视冲击力。
-- **AI 反向铺稿**：在对话里先聊想法，由 AI 调用 `push_draft_to_board` 把初版构图推到画板上，你再拖拽微调。
+- **AI 反向铺稿与共享定稿提示词卡片**：在对话里先聊想法，由 AI 调用 `push_draft_to_board` 把初版构图（含目标模型预设与区域权重）推到画板上直接拖框微调；Draft 与 Critique 共享「提示词基底 / 定稿」卡片，支持一键复制正/负向提示词、手动存快照与查看历史 Diff；在 Draft 下按 `Ctrl+V` 可直接粘贴剪贴板图片到 `Ref A–F` 参考条。
 
 ### 2. 多图叠加参考（Ref A–F，支持 Draft 与 Critique 双模式）
 - 最多加载 6 张参考素材（自动压缩至长边 1024px 保持轻快），点击任意参考图进入**多对象裁选工作台**：
@@ -48,17 +48,18 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
   - 提交给 AI 时自动生成 `annotated.png`（主画布合成标注图）+ `reference-sheet.png`（多图参考拼版），让多模态模型一眼看懂每张图取了哪里、指向哪里。
 
 ### 3. 出图差异评审与多轮迭代（Critique）
-- **ComfyUI PNG 元数据复活**：拖入 ComfyUI 导出的原图 PNG，自动解析正向/负向提示词、模型、LoRA、采样器、调度器、步数、CFG、Guidance、Shift 与 Seed（兼容 FLUX.1/2、Qwen-Image、MOSS、SDXL / Pony / Illustrious 及非标准 `[NaN]` JSON）。
-- **三种评审策略**：
-  - **增量改稿（`incremental`）**：基于原图提示词或 AI 回写基底，用 `FIX / ADD / MOVE / KEEP` 精准做最小扰动修改；
+- **多平台图像元数据复活与 `Ctrl+V` 贴图**：拖入或直接 `Ctrl+V` 粘贴生成结果图，自动解析 **ComfyUI PNG**（含 `zTXt`/压缩 `iTXt` 与 `[NaN]` JSON）、**A1111 / Forge `parameters`**、**NovelAI** 以及 **WebP / JPEG EXIF & XMP** 中的正/负向提示词、模型、LoRA、采样器、调度器、步数、CFG、Guidance、Shift 与 Seed。
+- **5 种差异原语与 3 种评审策略**：
+  - **增量改稿（`incremental`）**：基于原图提示词或 AI 回写基底，用 `FIX / ADD / MOVE / KEEP / DEL`（`DEL` 以亮紫虚线叉标明确移除多余物体）精准做最小扰动修改；
   - **参考改创（`reference-remix`）**：无原提示词或借图重做，直接把底图和叠加参考片作为构图氛围参考重起新稿；
   - **迭代复原（`iterative-restore`）**：双图对照（按住看原图），同时把目标图与当前出图送给 AI 逐轮逼近。
-- **实时回写基底**：AI 定稿新一轮提示词后，调用 `sync_prompt_to_board` 回写画板并推进评审轮次（若为 MOSS JSON 则自动刷新幽灵蓝图）。
+- **实时回写基底与多轮历史 Diff**：AI 定稿新一轮提示词（支持英文、中文或中英混合）后调用 `sync_prompt_to_board` 回写画板、自动归档最近 30 条轻量化历史快照并刷新幽灵蓝图；支持在历史弹窗中查看词级 Diff、参数变更对照并一键恢复任意一轮为当前基底。
 
-### 4. 三种内置输出方言（零代码适配主流模型）
+### 4. 三种内置输出方言与目标模型预设（零代码适配主流模型）
+- **目标生图模型与语言预设**：在画板直接声明目标模型（`自动 / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / 自定义`）与提示词语言偏好（`自动 / English / 简体中文`），自动注入语义稿引导 AI 匹配对应语法。
 - **纯画面空间讨论**：输出面向自然语言模型（FLUX / Qwen-Image / SD 3.5）与标签模型（SDXL / Pony / Illustrious / NovelAI）的高信噪比 Markdown 语义稿；
 - **MOSS JSON 版式**：双向编译 `abs_centralized yxyx` 单行 JSON，内置 16 像素对齐与越界校验，支持粘贴导入；
-- **通用区域 / ComfyUI Area**：编译为 `atelier-regional-area/v1` JSON，同时输出 8 像素对齐 `area_px_8`、`area_pct` 与 4 位小数 `bbox_xyxy_norm`，直接对接 ComfyUI 区域条件节点。
+- **通用区域 / ComfyUI Area**：编译为 `atelier-regional-area/v1` JSON，同时输出 8 像素对齐 `area_px_8`、`area_pct`、可调区域权重 `strength`（`0.1–2.0`）与 4 位小数 `bbox_xyxy_norm`，直接对接 ComfyUI 区域条件节点。
 
 ---
 

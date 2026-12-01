@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { ArrowDown, ArrowUp, Check, Eye, EyeOff, LockKeyhole, LockKeyholeOpen, MousePointer2, Plus, Trash2, Upload, X } from 'lucide-react';
-import { colors, critiqueOps, draftKinds, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
+import { boardBoxTools, boardTools, colors, critiqueOpShortLabel, critiqueOps, draftKinds, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
 import { useLocale } from '../i18n/react';
 import { MAX_REFERENCE_ASSETS, referenceRoleShortLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, draftOrder, openItems, type AtelierBoardDocument,
   type ReferenceAsset, type ReferenceRole, type VectorKind } from '../core/schema';
@@ -121,10 +121,10 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
       <h2>{t('tools')}</h2>
       <div className="tools-list">
         <button aria-pressed={tool === 'select'} onClick={() => setTool('select')}><MousePointer2 size={15} />{t('select')} <kbd>V</kbd></button>
-        {Object.keys(draft ? draftKinds : critiqueOps).map((key, index) => {
-          const kind = key as keyof typeof colors;
+        {boardBoxTools(draft).map((key, index) => {
+          const kind = key as keyof typeof draftKinds | keyof typeof critiqueOps;
           return <button key={kind} aria-pressed={tool === kind} onClick={() => setTool(kind)}>
-            <span className="tool-dot" style={{ color: colors[kind] }} />{draft ? draftKindLabel(key as keyof typeof draftKinds, locale) : `${key.toUpperCase()} · ${critiqueOpLabel(key as keyof typeof critiqueOps, locale)}`} <kbd>{index + 1}</kbd>
+            <span className="tool-dot" style={{ color: colors[kind] }} />{draft ? draftKindLabel(key as keyof typeof draftKinds, locale) : `${critiqueOpShortLabel(key as keyof typeof critiqueOps)} · ${critiqueOpLabel(key as keyof typeof critiqueOps, locale)}`} <kbd>{index + 1}</kbd>
           </button>;
         })}
       </div>
@@ -132,10 +132,10 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
     <section className="panel-section">
       <h2>{t('vectors')}</h2>
       <div className="tools-list vector-tools">
-        {Object.keys(vectorKinds).map((key, index) => {
+        {Object.keys(vectorKinds).map(key => {
           const kind = key as VectorKind;
           return <button key={kind} aria-pressed={tool === kind} onClick={() => setTool(kind)}>
-            <span style={{ color: vectorColors[kind] }}>{vectorKindLabel(kind, locale)}</span><kbd>{index + 5}</kbd>
+            <span style={{ color: vectorColors[kind] }}>{vectorKindLabel(kind, locale)}</span><kbd>{boardTools(draft).indexOf(kind) + 1}</kbd>
           </button>;
         })}
       </div>
@@ -197,7 +197,7 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
         return <div className="layer-row" data-selected={selected === item.id} data-reference={!!code} key={item.id}>
           <button className="row-title" onClick={() => select(item.id)} title={item.label || critiqueOpLabel(item.op, locale)}>
             <span className="truncate"><span style={{ color: colors[item.op] }}>
-              {numbers.has(item.id) ? `#${numbers.get(item.id)}` : '✓'} {item.op.toUpperCase()}
+              {numbers.has(item.id) ? `#${numbers.get(item.id)}` : '✓'} {critiqueOpShortLabel(item.op)}
             </span> {item.label}</span>
             {code && <ReferenceBadge code={code} role={reference?.role} />}
           </button>

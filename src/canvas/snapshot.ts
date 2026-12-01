@@ -3,7 +3,7 @@ import { validateForRegionalLayout } from '../core/regional-compiler';
 import { referenceSheetInputs } from '../core/reference-sheet';
 import { draftOrder, openItems, draftKindLabel, referenceRoleShortLabel, resolveBoardLocale, vectorKindLabel,
   clampBBox, normalizeRotation, rotatedBBoxBounds, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, canvasSizeError, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
-import { badgeMetrics, boxRect, colors, draftKinds, GRID, moveArrow, placeBadge,
+import { badgeMetrics, boxRect, colors, critiqueOpShortLabel, draftKinds, GRID, moveArrow, placeBadge,
   vectorAppearance, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from './geometry';
 
 export interface SnapshotOptions {
@@ -153,7 +153,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   const assetMap = new Map((doc.references ?? []).map(asset => [asset.id, asset]));
   const clips = (draft
     ? layers.map(({ layer }) => ({ box: layer.bbox, rotation: layer.rotation, reference: layer.reference }))
-    : items.map(item => ({ box: item.actualBbox, rotation: item.actualRotation, reference: item.reference })))
+    : items.filter(item => item.op !== 'remove').map(item => ({ box: item.actualBbox, rotation: item.actualRotation, reference: item.reference })))
     .flatMap(({ box, rotation, reference }) => reference?.visible ? [{ box, rotation, reference }] : []);
   const assetIds = new Set(clips.map(({ reference }) => reference.assetId));
   const images = new Map(await Promise.all([...assetIds].map(async id => {
@@ -193,7 +193,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     }
   }
 
-  function frame(box: BBoxXYXY, color: string, dashed = false, fill = true, rotation?: number) {
+  function frame(box: BBoxXYXY, color: string, dashed = false, fill = true, rotation?: number, crossed = false) {
     if (normalizeRotation(rotation)) {
       ctx!.save();
       rotateAroundBox(ctx!, box, rotation);
@@ -207,6 +207,16 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     ctx!.lineWidth = Math.max(2, size / 7);
     ctx!.setLineDash(dashed ? [size / 2, size / 3] : []);
     ctx!.strokeRect(x, y, width, height);
+    if (crossed) {
+      ctx!.lineWidth = exportUnit;
+      ctx!.setLineDash([4 * exportUnit, 3 * exportUnit]);
+      ctx!.beginPath();
+      ctx!.moveTo(x, y);
+      ctx!.lineTo(x + width, y + height);
+      ctx!.moveTo(x + width, y);
+      ctx!.lineTo(x, y + height);
+      ctx!.stroke();
+    }
     ctx!.setLineDash([]);
     if (normalizeRotation(rotation)) ctx!.restore();
   }
@@ -283,7 +293,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     }
     items.forEach(item => {
       const color = colors[item.op];
-      frame(item.actualBbox, color, item.op === 'move', !item.reference?.visible, item.actualRotation);
+      frame(item.actualBbox, color, item.op === 'move', item.op === 'remove' || !item.reference?.visible, item.actualRotation, item.op === 'remove');
       if (item.op !== 'move' || !item.targetBbox) return;
       frame(item.targetBbox, color, false, !item.reference?.visible, item.targetRotation);
       const { start, end, angle } = moveArrow(item.actualBbox, item.targetBbox);
@@ -318,7 +328,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       const assetId = item.reference?.assetId ?? item.referenceAssetId;
       const asset = assetId && assetMap.get(assetId);
       const label = asset ? `[Ref ${asset.code}] ${item.label}` : item.label;
-      badge(clampBBox(rotatedBBoxBounds(item.actualBbox, item.actualRotation), width, height), `#${index + 1} ${item.op.toUpperCase()}`, label, colors[item.op]);
+      badge(clampBBox(rotatedBBoxBounds(item.actualBbox, item.actualRotation), width, height), `#${index + 1} ${critiqueOpShortLabel(item.op)}`, label, colors[item.op]);
     });
   }
   vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, english ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorColors[vector.kind]));

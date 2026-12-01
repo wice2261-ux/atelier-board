@@ -8,10 +8,14 @@ import { UNCHANGED_IMAGE_REF } from '../src/adapters/port';
 import { pngChunkCrc } from '../src/core/png';
 import { parseSourceMossDraft } from '../src/core/comfy-metadata';
 import { compileMossLayout, parseMossJsonToDraft } from '../src/core/moss-compiler';
+import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from '../src/core/prompt-history';
 import { referenceSheetInputs } from '../src/core/reference-sheet';
 import { compileRegionalLayout } from '../src/core/regional-compiler';
-import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, MAX_CANVAS_EDGE, createId, createInitialDocument, resolveBoardLocale, resolveOpenItems, type AtelierBoardDocument, type BoardLocale, type BoardVector, type CritiqueSourceContext, type DraftElement } from '../src/core/schema';
+import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, isValidRegionStrength, MAX_CANVAS_EDGE, MAX_REGION_STRENGTH,
+  MAX_PROMPT_LENGTH, MAX_PROMPT_LORAS, MIN_REGION_STRENGTH, PROMPT_LANGUAGE_KEYS, TARGET_MODEL_KEYS, createId, createInitialDocument, resolveBoardLocale, resolveOpenItems,
+  type AtelierBoardDocument, type BoardLocale, type BoardVector, type CritiqueSourceContext, type DraftElement } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
+import { translator } from '../src/i18n';
 
 export interface BoardState {
   document: AtelierBoardDocument;
@@ -45,6 +49,11 @@ export const draftInput = z.object({
   keepMode: z.boolean().optional().describe('Keep the current mode when true, for example to show a Ghost Blueprint over the critique image. Defaults to false (switch to Draft Layout).'),
   mossJson: z.string().optional().describe('Supply either mossJson or elements. If both are supplied, elements overrides the imported element list.'),
   outputIntent: z.enum(['spatial-discussion', 'moss-layout-json', 'regional-area']).optional(),
+  promptProfile: z.object({
+    targetModel: z.enum(TARGET_MODEL_KEYS),
+    customModel: z.string().max(120).optional(),
+    promptLanguage: z.enum(PROMPT_LANGUAGE_KEYS).optional(),
+  }).optional().describe('Optional target image model preset and prompt language preference.'),
   canvas: z.object({ width: z.number().int().positive().max(MAX_CANVAS_EDGE, CANVAS_SIZE_ERROR), height: z.number().int().positive().max(MAX_CANVAS_EDGE, CANVAS_SIZE_ERROR) })
     .refine(({ width, height }) => isValidCanvasSize(width, height), CANVAS_SIZE_ERROR).optional(),
   summary: z.object({
@@ -56,6 +65,8 @@ export const draftInput = z.object({
     label: z.string(), caption: z.string().optional(), text: z.string().optional(),
     bbox: z.array(z.number()).length(4).describe('Bounding box [x1, y1, x2, y2] in absolute pixels with a top-left origin. Requires x1 < x2 and y1 < y2. Use absolute coordinates here instead of centered MOSS yxyx coordinates.'),
     rotation: z.number().min(-180).max(180).optional().describe('Optional clockwise rotation in degrees around the box center (-180 to 180).'),
+    strength: z.number().min(MIN_REGION_STRENGTH).max(MAX_REGION_STRENGTH).optional()
+      .describe('Optional regional strength (0.1 to 2.0, defaults to 1.0) for Regional Area output.'),
     locked: z.boolean().optional(),
   })).optional().describe('Supply either mossJson or elements. If both are supplied, elements overrides the imported element list.'),
   vectors: z.array(z.object({
@@ -69,14 +80,14 @@ export const draftInput = z.object({
 });
 
 export const agentPromptInput = z.object({
-  positivePrompt: z.string().trim().min(1).describe('Full updated positive prompt in English. Accepts MOSS JSON.'),
-  negativePrompt: z.string().optional().describe('Full negative prompt. Omit to keep the existing prompt, or pass an empty string to clear it.'),
+  positivePrompt: z.string().max(MAX_PROMPT_LENGTH).trim().min(1).describe('Full updated positive prompt in the requested language (English, Chinese, or mixed). Accepts MOSS JSON.'),
+  negativePrompt: z.string().max(MAX_PROMPT_LENGTH).optional().describe('Full negative prompt. Omit to keep the existing prompt, or pass an empty string to clear it.'),
   model: z.string().optional(),
   loras: z.array(z.object({
     name: z.string(),
     strengthModel: z.number().optional(),
     strengthClip: z.number().optional(),
-  })).optional(),
+  })).max(MAX_PROMPT_LORAS).optional(),
   sampler: z.string().optional(),
   scheduler: z.string().optional(),
   steps: z.number().int().positive().optional(),
@@ -372,8 +383,11 @@ export class StateStore {
     if (!Object.values(draft).some(value => value !== undefined)) return this.setMode(mode);
     const locale = resolveBoardLocale(current.locale);
     const english = locale === 'en';
-    input.elements?.forEach(({ bbox: [x1, y1, x2, y2] }, index) => {
+    input.elements?.forEach(({ bbox: [x1, y1, x2, y2], strength }, index) => {
       if (x1 >= x2 || y1 >= y2) throw new Error(english ? `Element ${index + 1} must have x1 < x2 and y1 < y2` : `第 ${index + 1} 个元素的 bbox 必须满足 x1 < x2 且 y1 < y2`);
+      if (strength !== undefined && !isValidRegionStrength(strength)) throw new Error(english
+        ? `Element ${index + 1} strength must be between ${MIN_REGION_STRENGTH} and ${MAX_REGION_STRENGTH}`
+        : `第 ${index + 1} 个元素的区域强度须在 ${MIN_REGION_STRENGTH} 到 ${MAX_REGION_STRENGTH} 之间`);
     });
     input.vectors?.forEach(({ from, to }, index) => {
       if (from[0] === to[0] && from[1] === to[1]) throw new Error(english ? `Arrow ${index + 1} must have distinct endpoints` : `第 ${index + 1} 个矢量箭头的起点与终点不能重合`);
@@ -381,9 +395,16 @@ export class StateStore {
     const fallbackCanvas = { ...current.canvas, ...input.canvas };
     if (!isValidCanvasSize(fallbackCanvas.width, fallbackCanvas.height)) throw new Error(canvasSizeError(locale));
     const imported = input.mossJson === undefined ? undefined : parseMossJsonToDraft(input.mossJson, fallbackCanvas, locale);
+    const profile = input.promptProfile;
+    const customModel = profile?.targetModel === 'custom' ? profile.customModel?.trim() : undefined;
     const document: AtelierBoardDocument = {
       ...current,
       mode,
+      ...(profile && { promptProfile: {
+        targetModel: profile.targetModel,
+        promptLanguage: profile.promptLanguage ?? current.promptProfile?.promptLanguage ?? 'auto',
+        ...(customModel && { customModel }),
+      } }),
       outputIntent: input.outputIntent ?? (imported ? 'moss-layout-json' : current.outputIntent),
       canvas: imported?.canvas ?? fallbackCanvas,
       summary: {
@@ -391,11 +412,15 @@ export class StateStore {
         ...(imported && { meta: imported.summaryMeta, caption: imported.summaryCaption }),
         ...input.summary,
       },
-      draftElements: input.elements?.map(({ rotation, ...element }, index) => ({
-        ...element, ...(rotation !== undefined && rotation !== 0 ? { rotation } : {}),
-        bbox: element.bbox as DraftElement['bbox'], id: createId('el'), kind: element.kind ?? (element.text ? 'text' : 'subject'),
-        caption: element.caption ?? '', locked: element.locked ?? false, zIndex: index + 1,
-      })) ?? imported?.elements ?? current.draftElements,
+      draftElements: input.elements?.map(({ rotation, strength, ...element }, index) => {
+        const roundedStrength = strength === undefined ? undefined : Math.round(strength * 100) / 100;
+        return {
+          ...element, ...(rotation !== undefined && rotation !== 0 ? { rotation } : {}),
+          ...(roundedStrength !== undefined && roundedStrength !== 1 ? { strength: roundedStrength } : {}),
+          bbox: element.bbox as DraftElement['bbox'], id: createId('el'), kind: element.kind ?? (element.text ? 'text' : 'subject'),
+          caption: element.caption ?? '', locked: element.locked ?? false, zIndex: index + 1,
+        };
+      }) ?? imported?.elements ?? current.draftElements,
       vectors: input.vectors?.map(vector => ({
         ...vector, id: createId('vector'), kind: vector.kind ?? 'direction', comment: vector.comment ?? '',
         from: vector.from as BoardVector['from'], to: vector.to as BoardVector['to'],
@@ -416,9 +441,22 @@ export class StateStore {
       negativePrompt: negativePrompt === undefined ? critique.sourceContext?.negativePrompt
         : negativePrompt.trim() ? negativePrompt : undefined,
     };
+    const { sourceContext, imageName } = critique;
+    const previousContext = sourceContext && (sourceContext.positivePrompt.trim() || sourceContext.negativePrompt?.trim())
+      ? sourceContext : undefined;
+    if ((previousContext && !fitsPromptHistoryEntry(previousContext)) || !fitsPromptHistoryEntry(context)) {
+      throw new Error(translator(resolveBoardLocale(current.locale))('promptSnapshotTooLarge'));
+    }
     const imported = parseSourceMossDraft({ positivePrompt }, current.canvas);
     if (!clearSourceParams) context.hasMossLayout = Boolean(imported);
     const blueprint = syncGhostBlueprint !== false ? imported : undefined;
+    const nextRound = critique.round + (advanceRound ? 1 : 0);
+    const revisionNote = note?.trim() || undefined;
+    let history = critique.history;
+    if (previousContext) {
+      history = appendPromptHistory(history, createPromptHistoryEntry(previousContext, { round: critique.round, imageName }));
+    }
+    history = appendPromptHistory(history, createPromptHistoryEntry(context, { round: nextRound, imageName, note: revisionNote }));
     return this.update(previous, {
       ...current,
       canvas: blueprint?.canvas ?? current.canvas,
@@ -430,11 +468,12 @@ export class StateStore {
       critique: {
         ...critique,
         items: markItemsResolved ? resolveOpenItems(critique.items) : critique.items,
-        round: critique.round + (advanceRound ? 1 : 0),
+        round: nextRound,
         strategy: critique.sourceContext?.positivePrompt.trim() || critique.strategy === 'iterative-restore' ? critique.strategy : undefined,
         sourceContext: context,
+        history,
       },
-    }, 'mcp', { agentPromptNote: note?.trim() || undefined });
+    }, 'mcp', { agentPromptNote: revisionNote });
   }
 
   setMode(mode?: AtelierBoardDocument['mode']): BoardState {

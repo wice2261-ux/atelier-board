@@ -66,6 +66,18 @@ describe('DeepSeek Harness 原生画板插件', () => {
     const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
     try {
       expect(runtime.tools).toHaveLength(4);
+      const [, , push, sync] = runtime.tools;
+      expect(push.parameters).toMatchObject({ properties: {
+        promptProfile: { type: 'object', required: ['targetModel'], properties: {
+          targetModel: { type: 'string', enum: ['auto', 'flux', 'qwen-image', 'sdxl-illustrious', 'novelai', 'midjourney', 'custom'] },
+          customModel: { type: 'string' },
+          promptLanguage: { type: 'string', enum: ['auto', 'en', 'zh'] },
+        } },
+        elements: { items: { properties: { strength: { type: 'number' } } } },
+      } });
+      expect(sync.parameters).toMatchObject({ properties: {
+        positivePrompt: { description: expect.stringContaining('English, Chinese, or mixed') },
+      } });
       for (const { name, parameters, output } of runtime.tools) {
         expectDshSchema(parameters, `${name}.parameters`);
         expectDshSchema(output.schema, `${name}.output.schema`);
@@ -87,11 +99,12 @@ describe('DeepSeek Harness 原生画板插件', () => {
     ]);
     const draft = {
       summary: { caption: '雾中的海边' },
-      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128], rotation: 25 }],
+      promptProfile: { targetModel: 'flux', promptLanguage: 'zh' },
+      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128], rotation: 25, strength: 1.25 }],
       vectors: [{ label: '光束', from: [0, 0], to: [16, 32] }],
     };
     const prompt = {
-      positivePrompt: 'A lighthouse in the fog', negativePrompt: 'heavy rain',
+      positivePrompt: '雾中的灯塔', negativePrompt: 'heavy rain',
       model: '测试模型', loras: [{ name: '测试风格', strengthModel: 0.5 }],
       sampler: 'euler', scheduler: 'simple', steps: 20, cfg: 1.5, guidance: 3.5, seed: 42, shift: 2,
       note: '本轮保留灯塔', advanceRound: true, clearSourceParams: true,
@@ -123,9 +136,12 @@ describe('DeepSeek Harness 原生画板插件', () => {
     } } } } });
     await expect(push.execute({ elements: [{ ...draft.elements[0], rotation: 181 }] }))
       .rejects.toThrow('elements.0.rotation');
+    await expect(push.execute({ elements: [{ ...draft.elements[0], strength: 2.01 }] }))
+      .rejects.toThrow('elements.0.strength');
     await expect(push.execute({ extra: true })).rejects.toThrow('画板工具参数无效');
     await expect(sync.execute({ positivePrompt: '  ' })).rejects.toThrow('画板工具参数无效');
     const store = new StateStore(fixture);
+    expect(store.state.document.promptProfile).toEqual(draft.promptProfile);
     expect(store.state.document.draftElements[0]).toMatchObject(draft.elements[0]);
     const { note, advanceRound: _advanceRound, clearSourceParams: _clearSourceParams, ...params } = prompt;
     expect(store.state.document.critique.sourceContext).toMatchObject(params);

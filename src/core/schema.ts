@@ -25,7 +25,62 @@ export type DraftOutputIntent = 'spatial-discussion' | 'moss-layout-json' | 'reg
 export type DraftElementKind = 'subject' | 'text' | 'region' | 'foreground';
 
 /** 出图差异评审原语类型 */
-export type CritiqueOp = 'fix' | 'move' | 'lock' | 'add';
+export const CRITIQUE_OP_KEYS = ['fix', 'move', 'lock', 'add', 'remove'] as const;
+export type CritiqueOp = typeof CRITIQUE_OP_KEYS[number];
+
+export function critiqueOpBadge(op: CritiqueOp): string {
+  if (op === 'lock') return 'KEEP';
+  return op === 'remove' ? 'DEL' : op.toUpperCase();
+}
+
+export const TARGET_MODEL_KEYS = ['auto', 'flux', 'qwen-image', 'sdxl-illustrious', 'novelai', 'midjourney', 'custom'] as const;
+export const PROMPT_LANGUAGE_KEYS = ['auto', 'en', 'zh'] as const;
+export type TargetModelPreset = typeof TARGET_MODEL_KEYS[number];
+export type PromptLanguagePreference = typeof PROMPT_LANGUAGE_KEYS[number];
+
+export interface PromptProfile {
+  targetModel: TargetModelPreset;
+  customModel?: string;
+  promptLanguage: PromptLanguagePreference;
+}
+
+const TARGET_MODEL_LABELS: Record<TargetModelPreset, Record<BoardLocale, string>> = {
+  auto: { zh: '自动', en: 'Auto' },
+  flux: { zh: 'FLUX', en: 'FLUX' },
+  'qwen-image': { zh: 'Qwen-Image', en: 'Qwen-Image' },
+  'sdxl-illustrious': { zh: 'SDXL / Illustrious', en: 'SDXL / Illustrious' },
+  novelai: { zh: 'NovelAI', en: 'NovelAI' },
+  midjourney: { zh: 'Midjourney', en: 'Midjourney' },
+  custom: { zh: '自定义', en: 'Custom' },
+};
+
+const TARGET_MODEL_HINTS: Record<TargetModelPreset, Record<BoardLocale, string>> = {
+  auto: { zh: '沿用基底提示词的格式，或按任务选择。', en: 'Follow the base prompt format or choose one for the task.' },
+  flux: { zh: '使用自然语言描述主体、空间关系、光线和材质。', en: 'Use natural language to describe subjects, spatial relationships, lighting, and materials.' },
+  'qwen-image': { zh: '使用清晰的自然语言，可用中文或英文，需渲染的文字保留原文。', en: 'Use clear natural language in Chinese or English and preserve literal text to render.' },
+  'sdxl-illustrious': { zh: '按检查点选择自然语言或逗号分隔标签，Illustrious 可优先使用 Danbooru 标签。', en: 'Match the checkpoint with prose or comma-separated tags. Prefer Danbooru tags for Illustrious.' },
+  novelai: { zh: '优先使用逗号分隔标签，按模型版本设置强调与不需要的内容。', en: 'Prefer comma-separated tags and use emphasis and Undesired Content syntax supported by the model version.' },
+  midjourney: { zh: '使用简洁的画面描述，将适用的参数放在末尾。', en: 'Use a concise visual description and place applicable parameters at the end.' },
+  custom: { zh: '遵循自定义模型支持的提示词格式。', en: 'Follow the custom model’s supported prompt format.' },
+};
+
+const PROMPT_LANGUAGE_LABELS: Record<PromptLanguagePreference, Record<BoardLocale, string>> = {
+  auto: { zh: '自动', en: 'Auto' },
+  en: { zh: '英文', en: 'English' },
+  zh: { zh: '中文', en: 'Chinese' },
+};
+
+export function targetModelLabel(preset: TargetModelPreset, locale: BoardLocale, customModel?: string): string {
+  return (preset === 'custom' && customModel?.trim()) || TARGET_MODEL_LABELS[preset][locale];
+}
+
+export function targetModelSyntaxHint(preset: TargetModelPreset, locale: BoardLocale): string {
+  return TARGET_MODEL_HINTS[preset][locale];
+}
+
+export function promptLanguageLabel(language: PromptLanguagePreference, locale: BoardLocale): string {
+  return PROMPT_LANGUAGE_LABELS[language][locale];
+}
 
 export type CompositionGuide = 'none' | 'thirds' | 'diagonal' | 'golden';
 
@@ -140,6 +195,13 @@ export interface CanvasSpec {
   gridMultiple: number;
 }
 
+export const MIN_REGION_STRENGTH = 0.1;
+export const MAX_REGION_STRENGTH = 2;
+
+export function isValidRegionStrength(value: unknown): value is number {
+  return typeof value === 'number' && value >= MIN_REGION_STRENGTH && value <= MAX_REGION_STRENGTH;
+}
+
 /** 构图草案中的单个元素块 */
 export interface DraftElement {
   id: string;
@@ -154,6 +216,8 @@ export interface DraftElement {
   bbox: BBoxXYXY;
   /** 绕框体中心顺时针旋转的角度（-180 到 180）。 */
   rotation?: number;
+  /** 区域条件权重，缺省为 1。 */
+  strength?: number;
   /** 层级顺序（越大越靠前） */
   zIndex: number;
   /** 是否为 prompt-atelier LOCK 锁定项 */
@@ -198,8 +262,11 @@ export interface CritiqueSourceLora {
   strengthClip?: number;
 }
 
+export const CRITIQUE_SOURCE_ORIGINS = ['comfyui-png', 'a1111-png', 'novelai-png', 'image-exif', 'manual', 'atelier-ai'] as const;
+export type CritiqueSourceOrigin = typeof CRITIQUE_SOURCE_ORIGINS[number];
+
 export interface CritiqueSourceContext {
-  source: 'comfyui-png' | 'manual' | 'atelier-ai';
+  source: CritiqueSourceOrigin;
   positivePrompt: string;
   negativePrompt?: string;
   model?: string;
@@ -217,6 +284,24 @@ export interface CritiqueSourceContext {
   hasMossLayout?: boolean;
 }
 
+export const MAX_PROMPT_HISTORY = 30;
+export const MAX_PROMPT_LENGTH = 256_000;
+export const MAX_PROMPT_LORAS = 64;
+export const MAX_PROMPT_HISTORY_CHARS = 2_000_000;
+
+export function countPromptCharacters({ positivePrompt, negativePrompt }:
+  Pick<CritiqueSourceContext, 'positivePrompt' | 'negativePrompt'>): number {
+  return positivePrompt.length + (negativePrompt?.length ?? 0);
+}
+
+export interface PromptHistoryEntry extends Omit<CritiqueSourceContext, 'hasMossLayout'> {
+  id: string;
+  round: number;
+  createdAt: string;
+  imageName?: string;
+  note?: string;
+}
+
 /** 差异评审会话数据 */
 export interface CritiqueSession {
   round: number;
@@ -229,6 +314,8 @@ export interface CritiqueSession {
   imageNaturalWidth?: number;
   imageNaturalHeight?: number;
   sourceContext?: CritiqueSourceContext;
+  /** 仅保留提示词和生成参数，按旧到新排序。 */
+  history?: PromptHistoryEntry[];
   /** 整图级别的总体反馈 */
   globalNote: string;
   items: CritiqueItem[];
@@ -250,6 +337,7 @@ export function hasRestoreComparison(critique: CritiqueSession): boolean {
 export interface AtelierBoardDocument {
   schemaVersion: '0.1';
   locale?: BoardLocale;
+  promptProfile?: PromptProfile;
   mode: BoardMode;
   outputIntent: DraftOutputIntent;
   canvas: CanvasSpec;
@@ -298,8 +386,8 @@ const CRITIQUE_STRATEGY_EN: Record<CritiqueStrategy, string> = {
 };
 const DRAFT_KIND_EN: Record<DraftElementKind, string> = { subject: 'Subject', region: 'Region', text: 'Text', foreground: 'Accent' };
 const DRAFT_KIND_ZH: Record<DraftElementKind, string> = { subject: '主体', region: '区域', text: '文字', foreground: '装饰' };
-const CRITIQUE_OP_EN: Record<CritiqueOp, string> = { fix: 'Fix', add: 'Add', move: 'Move', lock: 'Keep' };
-const CRITIQUE_OP_ZH: Record<CritiqueOp, string> = { fix: '修正', add: '新增', move: '移动', lock: '保留' };
+const CRITIQUE_OP_EN: Record<CritiqueOp, string> = { fix: 'Fix', add: 'Add', move: 'Move', lock: 'Keep', remove: 'Remove' };
+const CRITIQUE_OP_ZH: Record<CritiqueOp, string> = { fix: '修正', add: '新增', move: '移动', lock: '保留', remove: '移除' };
 const CANVAS_PRESET_EN: Record<string, [name: string, hint: string]> = {
   'portrait-2-3': ['Portrait 2:3', 'Full-body portraits, half-body shots, and close-ups'],
   'landscape-3-2': ['Landscape 3:2', 'Pairs, environments, and landscape posters'],

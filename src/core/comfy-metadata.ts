@@ -2,9 +2,9 @@ import { pngChunkCrc } from './png';
 import { parseMossJsonToDraft } from './moss-compiler';
 import { isValidCanvasSize, type CanvasSpec, type CritiqueSourceContext, type CritiqueSourceLora } from './schema';
 
-const MAX_TEXT_BYTES = 8 * 1024 * 1024;
-const MAX_SCAN_BYTES = 64 * 1024 * 1024;
-const MAX_SCAN_CHUNKS = 4096;
+export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
+export const MAX_SCAN_BYTES = 64 * 1024 * 1024;
+export const MAX_SCAN_CHUNKS = 4096;
 const MAX_GRAPH_NODES = 10_000;
 const metadataLimit = Symbol('元数据解析超过工作量限制');
 

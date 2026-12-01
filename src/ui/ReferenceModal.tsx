@@ -1,18 +1,18 @@
 import { MousePointer2, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
-import { badgeMetrics, boxRect, colors, critiqueOps, draftKinds, handleCursors, handleOffsets, isVectorTool,
-  placeBadge, vectorBadgeAnchor, vectorColors, vectorKinds, type Point, type Tool } from '../canvas/geometry';
+import { badgeMetrics, boxRect, colors, draftKinds, handleCursors, handleOffsets, isVectorTool,
+  placeBadge, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from '../canvas/geometry';
 import type { ReferenceSelection, ReferenceSelectionBox } from '../canvas/reference-placement';
 import { VectorArrow } from '../canvas/VectorArrow';
 import { useLocale } from '../i18n/react';
-import { clampPoint, REFERENCE_ROLE_LABELS, referenceRoleLabel, vectorDepthLabel, vectorKindLabel, type BBoxXYXY, type BoardMode, type ReferenceAsset, type ReferenceRole,
+import { clampPoint, REFERENCE_ROLE_LABELS, referenceRoleLabel, vectorDepthLabel, vectorKindLabel, type BBoxXYXY, type BoardMode, type CritiqueItem, type ReferenceAsset, type ReferenceRole,
   type VectorDepthHint, type VectorKind } from '../core/schema';
 import { Field } from './Inspector';
 import {
   applyReferenceGesture, canDeleteReferenceSelection, changeReferenceTarget, createReferenceEditor,
   deleteReferenceSelection, referenceEditorSelection, selectWholeImage, setReferenceRole, setReferenceVisibility,
   updateReferenceBox, updateReferenceVector, type EditorBox, type EditorVector, type ReferenceEditing,
-  type ReferenceGesture, type ReferenceObject,
+  type ReferenceGesture, type ReferenceObject, type ReferenceTool,
 } from './reference-selection';
 
 
@@ -29,7 +29,7 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
   const { locale, t } = useLocale();
   const boxTools = {
     draft: { subject: t('subject'), region: t('region'), text: t('text'), foreground: t('accent') } satisfies Record<keyof typeof draftKinds, string>,
-    critique: { fix: 'FIX', add: 'ADD', move: 'MOVE', lock: 'KEEP' } satisfies Record<keyof typeof critiqueOps, string>,
+    critique: { fix: 'FIX', add: 'ADD', move: 'MOVE', lock: 'KEEP' } satisfies Record<Exclude<CritiqueItem['op'], 'remove'>, string>,
   };
   const vectorTools = {
     light: vectorKindLabel('light', locale), gaze: vectorKindLabel('gaze', locale), direction: vectorKindLabel('direction', locale),
@@ -81,7 +81,7 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
     setState(current => ({ ...current, selected }));
   }
 
-  function setTool(tool: Tool) {
+  function setTool(tool: ReferenceTool) {
     setState(current => ({ ...current, tool }));
   }
 

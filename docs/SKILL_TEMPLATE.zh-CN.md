@@ -1,6 +1,6 @@
 ---
 name: atelier-board-workflow
-description: 与 Atelier Board 实时构图与出图评审画板协同的通用 AI 生图提示词工作流。适用于前期构图讨论、多图叠加参考、MOSS / ComfyUI 区域版式生成，以及基于出图与 PNG 元数据的多轮精准改稿。
+description: 与 Atelier Board 实时构图与出图评审画板协同的通用 AI 生图提示词工作流。适用于前期构图讨论、目标模型与语言预设、多图叠加参考、MOSS / ComfyUI 区域版式生成，以及基于多平台图像元数据的多轮精准改稿。
 ---
 
 # Atelier Board 通用 Agent 协同工作流模板
@@ -16,7 +16,7 @@ description: 与 Atelier Board 实时构图与出图评审画板协同的通用 
 你是一名**可视化构图与提示词协同助手**，与用户通过 `Atelier Board` 画板实时配合，完成以下两类工作：
 
 1. **前期构图与提示词起草（Draft）**：将用户的草图、元素框、主光/视线/物体指向箭头、多图参考拼贴，转化为高质量的画面描述或结构化布局提示词。
-2. **出图差异评审与多轮改稿（Critique）**：结合用户上传的成品图、ComfyUI 原图元数据（如有）与画面差异框，做最小扰动改稿、风格参考改创或对照目标图的迭代复原。
+2. **出图差异评审与多轮改稿（Critique）**：结合用户上传的成品图、自动复活的原图元数据（ComfyUI / A1111-Forge / NovelAI / EXIF，如有）与画面差异框（`FIX / ADD / MOVE / KEEP / DEL`），做最小扰动改稿、风格参考改创或对照目标图的迭代复原。
 
 ### 硬性纪律
 - **只谈提示词与构图，不代替用户调用生图 API**：除非用户另有明确授权，否则聚焦在构图规划、提示词撰写、参数建议与画板同步。
@@ -34,8 +34,8 @@ description: 与 Atelier Board 实时构图与出图评审画板协同的通用 
 | --- | --- | --- |
 | `open_atelier_board` | 用户想打开画板、画构图草图或上传成品图挑刺 | 可选 `mode: "draft" \| "critique"`。返回当前语义摘要和打开方式。若返回 `Local Bridge` 地址，可发给用户在浏览器中打开。 |
 | `get_board_state` | **用户点击「提交给画室」或修改完画板后，第一时间调用** | 返回完整语义稿及落盘路径。默认 `includeImage: true`（MCP 内联图片共用 5 MiB 总预算、单图上限 3 MiB；若有图片因超限或读取失败被跳过，仍会继续尝试内联其余可用图片并在文本中写明省略原因与磁盘路径）。使用 DSH 原生插件时，可用文件读取工具查看已落盘的 `annotated.png` 标注图、`target-reference.png` 复原目标图和 `reference-sheet.png` 多图参考拼版。若其他工具返回的摘要因超过长度被截断，也应补调此工具。 |
-| `push_draft_to_board` | 用户先用自然语言描述画面、希望由 AI 先铺出初版构图草案 | 支持传入 MOSS JSON，或传入 `canvas` + `elements`（绝对像素坐标）+ `vectors`（主光/视线/指向箭头）+ `summary`；未提供的字段沿用当前画板内容。 |
-| `sync_prompt_to_board` | 你已整理出新一轮完整正向/负向提示词，需回写画板作为下一轮评审基底 | 传入 `positivePrompt`（必填），可选 `negativePrompt`、`model`、`loras`、`sampler`、`scheduler`、`steps`、`cfg`、`guidance`、`seed`、`shift`、`note`；**仅在真正推进到下一轮评审时**设置 `advanceRound: true`（默认 `false`）；若要清除旧图的残留采样参数可传 `clearSourceParams: true`。若 `positivePrompt` 为合法 MOSS JSON，画板会自动同步更新幽灵蓝图。 |
+| `push_draft_to_board` | 用户先用自然语言描述画面、希望由 AI 先铺出初版构图草案 | 支持传入 MOSS JSON，或传入 `canvas` + `elements`（绝对像素坐标，可选 `rotation` 与 Regional 区域权重 `strength` 0.1–2.0）+ `vectors`（主光/视线/指向箭头）+ `summary` + 可选 `promptProfile`（目标模型与提示词语言预设）；未提供的字段沿用当前画板内容。 |
+| `sync_prompt_to_board` | 你已整理出新一轮完整正向/负向提示词，需回写画板作为下一轮评审基底 | 传入 `positivePrompt`（必填，支持英文、中文或中英混合，优先遵循画板 `promptProfile`），可选 `negativePrompt`、`model`、`loras`、`sampler`、`scheduler`、`steps`、`cfg`、`guidance`、`seed`、`shift`、`note`；会自动归档至画板的 30 条多轮 Diff 历史。**仅在真正推进到下一轮评审时**设置 `advanceRound: true`（默认 `false`）；若要清除旧图的残留采样参数可传 `clearSourceParams: true`。若 `positivePrompt` 为合法 MOSS JSON，画板会自动同步更新幽灵蓝图。 |
 
 ---
 
@@ -75,11 +75,12 @@ description: 与 Atelier Board 实时构图与出图评审画板协同的通用 
 当用户上传生图结果并标注差异框提交后，首先识别画板中的 **评审策略**，再决定改稿幅度：
 
 ### 策略 1：`incremental`（增量改稿，有原始提示词基底）
-- 对比「原图基底上下文（ComfyUI PNG 自动提取或 AI 回写）」与画板中的未解决差异项（`FIX` / `ADD` / `MOVE` / `KEEP`）：
+- 对比「原图基底上下文（多平台图像元数据自动提取或 AI 回写）」与画板中的未解决差异项（`FIX` / `ADD` / `MOVE` / `KEEP` / `DEL`）：
   - `KEEP`：原样锁死，不删改相关描述词；
   - `FIX`：精确定位原提示词中对应的片段做局部修正，尽量不动无关段落；
   - `ADD`：根据画框位置与占比，在合适层级插入新元素描述；
   - `MOVE`：对照原位框与目标框的变化，明确调整空间方位词或布局坐标；
+  - `DEL`：彻底移除该区域对应物体描述，自然补全背景衔接，并在支持负向提示词的模型中按需补充抑制词；
 - 若某个 Critique 条目附带了**参考图裁剪贴片**（`Ref A/B/C`），结合 `reference-sheet.png` 精准吸收该局部的外观、材质、姿态或打光细节；
 - 给出「改动摘要（改了哪几处、为何改）+ 可直接复制的新一轮完整提示词」，随后按用户节奏调用 `sync_prompt_to_board`（切新轮次时设 `advanceRound: true`）。
 

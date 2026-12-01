@@ -5,9 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
-import { createInitialDocument, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
+import { CRITIQUE_SOURCE_ORIGINS, createInitialDocument, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
+import { createPromptHistoryEntry } from '../../src/core/prompt-history';
 import { buildSemanticContext } from '../../src/core/semantic-lens';
-import { draftInput, RevisionConflict, StateStore, syncInput } from '../state-store';
+import { agentPromptInput, draftInput, RevisionConflict, StateStore, syncInput } from '../state-store';
 
 const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 const reference: ReferenceAsset = {
@@ -18,6 +19,106 @@ const reference: ReferenceAsset = {
 describe('画板状态存储', () => {
   let testRoot: string;
   let dataDir: string;
+
+  it('首次回写保留原图基线，并归档后续中文及中英混合提示词', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.state;
+    store.sync({ document: { ...document, critique: {
+      ...document.critique, imageName: '原图.png',
+      sourceContext: { source: 'a1111-png', positivePrompt: '', negativePrompt: '噪点', seed: 42 },
+    } } }, 'test');
+    const first = store.syncPromptFromAgent({ positivePrompt: '雾中的灯塔', advanceRound: true, note: '  第一稿  ' });
+    expect(first.document.critique.history).toMatchObject([
+      { round: 1, source: 'a1111-png', positivePrompt: '', negativePrompt: '噪点', seed: 42, imageName: '原图.png' },
+      { round: 2, source: 'atelier-ai', positivePrompt: '雾中的灯塔', imageName: '原图.png', note: '第一稿' },
+    ]);
+    const { critique } = store.syncPromptFromAgent({ positivePrompt: '雾中的灯塔, cinematic lighting' }).document;
+    expect(critique.sourceContext?.positivePrompt).toBe('雾中的灯塔, cinematic lighting');
+    expect(critique.history).toHaveLength(3);
+    expect(critique.history?.at(-1)).toMatchObject({ round: 2, positivePrompt: '雾中的灯塔, cinematic lighting' });
+  });
+
+  it('连续回写相同提示词和参数时只更新历史备注', () => {
+    const store = new StateStore(dataDir);
+    const prompt = { positivePrompt: '灯塔', seed: 42, loras: [{ name: '风格', strengthModel: 0.5 }] };
+    const { history } = store.syncPromptFromAgent({ ...prompt, note: '旧备注' }).document.critique;
+    expect(history).toHaveLength(1);
+    const updated = store.syncPromptFromAgent({ ...prompt, advanceRound: true, note: ' 新备注 ' }).document.critique;
+    expect(updated.history).toEqual([{ ...history?.[0], note: '新备注' }]);
+  });
+
+  it('覆盖已经有历史的手改基线前归档该基线', () => {
+    const store = new StateStore(dataDir);
+    const initial = store.syncPromptFromAgent({ positivePrompt: '初稿', seed: 7 }).document;
+    store.sync({ document: { ...initial, critique: { ...initial.critique, sourceContext: {
+      ...initial.critique.sourceContext, source: 'manual', positivePrompt: '手改初稿',
+    } } } }, 'test');
+    const { history } = store.syncPromptFromAgent({ positivePrompt: '模型改稿' }).document.critique;
+    expect(history).toMatchObject([
+      { source: 'atelier-ai', positivePrompt: '初稿', seed: 7 },
+      { source: 'manual', positivePrompt: '手改初稿', seed: 7 },
+      { source: 'atelier-ai', positivePrompt: '模型改稿', seed: 7 },
+    ]);
+  });
+
+  it('校验模型回写的提示词和 LoRA 数量上限', () => {
+    const prompt = '字'.repeat(256_000);
+    const loras = Array.from({ length: 64 }, () => ({ name: '风格' }));
+    expect(agentPromptInput.safeParse({ positivePrompt: prompt, negativePrompt: prompt, loras }).success).toBe(true);
+    expect(agentPromptInput.safeParse({ positivePrompt: prompt + '字' }).success).toBe(false);
+    expect(agentPromptInput.safeParse({ positivePrompt: '森林', negativePrompt: prompt + '字' }).success).toBe(false);
+    expect(agentPromptInput.safeParse({ positivePrompt: '森林', loras: [...loras, loras[0]] }).success).toBe(false);
+  });
+
+  it('历史只保留最近 30 条', () => {
+    const store = new StateStore(dataDir);
+    const prompts = Array.from({ length: 33 }, (_, index) => `灯塔 ${index + 1}`);
+    for (const positivePrompt of prompts) store.syncPromptFromAgent({ positivePrompt });
+    expect(store.state.document.critique.history?.map(entry => entry.positivePrompt)).toEqual(prompts.slice(-30));
+  });
+
+  it('规范化模型预设和区域强度，并拒绝越界强度', () => {
+    const store = new StateStore(dataDir);
+    const element = { label: '灯塔', bbox: [0, 0, 64, 128] };
+    const custom = store.pushDraft(draftInput.parse({
+      promptProfile: { targetModel: 'custom', customModel: '  测试模型  ', promptLanguage: 'zh' },
+      elements: [{ ...element, strength: 1.257 }, { ...element, strength: 1 }],
+    })).document;
+    expect(custom.promptProfile).toEqual({ targetModel: 'custom', customModel: '测试模型', promptLanguage: 'zh' });
+    expect(custom.draftElements[0].strength).toBe(1.26);
+    expect(custom.draftElements[1]).not.toHaveProperty('strength');
+    const preset = store.pushDraft({ promptProfile: { targetModel: 'flux', customModel: '忽略' } }).document;
+    expect(preset.promptProfile).toEqual({ targetModel: 'flux', promptLanguage: 'zh' });
+    for (const strength of [0.09, 2.01]) {
+      expect(draftInput.safeParse({ elements: [{ ...element, strength }] }).success).toBe(false);
+    }
+    expect(() => store.pushDraft({ elements: [{ ...element, strength: 2.001 }] })).toThrow();
+  });
+
+  it('跨实例重载模型预设、区域强度、移除项及全部提示词来源', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({
+      promptProfile: { targetModel: 'qwen-image' },
+      elements: [{ kind: 'region', label: '灯塔', bbox: [0, 0, 64, 128], strength: 1.25 }],
+    });
+    const history = CRITIQUE_SOURCE_ORIGINS.map((source, index) =>
+      createPromptHistoryEntry({ source, positivePrompt: `灯塔 ${index}` }, { round: 1 }));
+    const persistedHistory = JSON.parse(JSON.stringify(history));
+    const remove: CritiqueItem = { id: 'remove', op: 'remove', label: '杂物', comment: '', actualBbox: [0, 0, 8, 8], status: 'open' };
+    for (const { source } of history) {
+      store.sync({ document: { ...document, critique: {
+        ...document.critique, items: [remove], history, sourceContext: { source, positivePrompt: '海岸' },
+      } } }, 'test');
+      expect(new StateStore(dataDir).state.document).toMatchObject({
+        promptProfile: { targetModel: 'qwen-image', promptLanguage: 'auto' },
+        draftElements: [{ strength: 1.25 }],
+        critique: { items: [remove], history: persistedHistory, sourceContext: { source, positivePrompt: '海岸' } },
+      });
+    }
+    const updated = store.syncPromptFromAgent({ positivePrompt: '雾中海岸', note: '新稿' });
+    expect(new StateStore(dataDir).state.document.critique.history)
+      .toEqual(JSON.parse(JSON.stringify(updated.document.critique.history)));
+  });
 
   beforeAll(() => {
     const root = resolve('work_temp');

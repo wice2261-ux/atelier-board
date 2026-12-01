@@ -5,7 +5,7 @@ import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { clampBBox, clampPoint, draftOrder, effectiveCritiqueStrategy, normalizeBBox, normalizeRotation, openItems, rotatedBBoxBounds, snapValue,
   type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CompositionGuide, type ReferenceClipBinding } from '../core/schema';
-import { badgeMetrics, boxCenter, boxRect, colors, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
+import { badgeMetrics, boxCenter, boxRect, critiqueOpShortLabel, colors, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
   isVectorTool, moveArrow, moveFreeBBox, moveVector, placeBadge, resizeRotatedBox, rotatePoint, vectorBadgeAnchor, vectorColors,
   type Point, type Tool, type VectorEndpoints } from './geometry';
 import { VectorArrow } from './VectorArrow';
@@ -160,25 +160,15 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
       if (event.code === 'Space') release();
     }
     function blur() { release(); setPeekingTarget(false); }
-    function paste(event: ClipboardEvent) {
-      if (isDraft) return;
-      const file = Array.from(event.clipboardData?.items ?? []).find(item => item.type.startsWith('image/'))?.getAsFile();
-      if (file) {
-        event.preventDefault();
-        onImage(file);
-      }
-    }
     window.addEventListener('keydown', keydown);
     window.addEventListener('keyup', keyup);
     window.addEventListener('blur', blur);
-    window.addEventListener('paste', paste);
     return () => {
       window.removeEventListener('keydown', keydown);
       window.removeEventListener('keyup', keyup);
       window.removeEventListener('blur', blur);
-      window.removeEventListener('paste', paste);
     };
-  }, [isDraft, onImage]);
+  }, []);
 
   function screen(event: ReactPointerEvent): Point {
     const rect = svg.current!.getBoundingClientRect();
@@ -443,7 +433,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
             ? visibleDraftFrames.map(({ layer, edit }) => <g key={layer.id} transform={boxTransform(edit.box, edit.rotation)}>
               {referencePatch(edit.box, layer.reference)}
             </g>)
-            : !showTarget && itemFrames.map(({ item, actual }) => <g key={item.id} transform={boxTransform(actual.box, actual.rotation)}>
+            : !showTarget && itemFrames.filter(({ item }) => item.op !== 'remove').map(({ item, actual }) => <g key={item.id} transform={boxTransform(actual.box, actual.rotation)}>
               {referencePatch(actual.box, item.reference, item.status === 'resolved' ? 0.45 : 1)}
             </g>)}
         </g>
@@ -480,11 +470,14 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
             {itemFrames.map(({ item, actual, target, color }) => {
               const arrow = target && moveArrow(actual.box, target.box);
               const boxes = target && selected === item.id && activePart === 'actual' ? [target, actual] : [actual, target];
-              const hidden = selected === item.id && item.reference?.visible === false;
+              const hidden = item.op !== 'remove' && selected === item.id && item.reference?.visible === false;
               return <g key={item.id} opacity={item.status === 'resolved' ? 0.45 : 1}>
                 {boxes.map(edit => edit && <g key={edit.part} transform={boxTransform(edit.box, edit.rotation)}>
                   {frame(edit, color, edit.part === 'actual' && (item.op === 'move' || hidden), false,
-                    item.reference?.visible ? 0 : undefined)}
+                    item.op !== 'remove' && item.reference?.visible ? 0 : undefined)}
+                  {item.op === 'remove' && <path
+                    d={`M ${edit.box[0]} ${edit.box[1]} L ${edit.box[2]} ${edit.box[3]} M ${edit.box[2]} ${edit.box[1]} L ${edit.box[0]} ${edit.box[3]}`}
+                    fill="none" stroke={color} strokeWidth={unit} strokeDasharray={`${4 * unit} ${3 * unit}`} pointerEvents="none" />}
                 </g>)}
                 {arrow && <line x1={arrow.start[0]} y1={arrow.start[1]} x2={arrow.end[0]} y2={arrow.end[1]}
                   stroke={color} strokeWidth={2.5 * unit} markerEnd={`url(#${uid}arrow)`} pointerEvents="none" />}
@@ -508,7 +501,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
             const assetId = item.reference?.assetId ?? item.referenceAssetId;
             const asset = assetId && assetMap.get(assetId);
             const label = asset ? `[Ref ${asset.code}] ${item.label}` : item.label;
-            return <g key={item.id}>{badge(actual, `#${number} ${item.op.toUpperCase()}`, label, color)}</g>;
+            return <g key={item.id}>{badge(actual, `#${number} ${critiqueOpShortLabel(item.op)}`, label, color)}</g>;
           })}
           {vectors.map((vector, index) => <g key={vector.id}>
             {badge({ vector }, `V${index + 1}`, vectorKindLabel(vector.kind, locale), vectorColors[vector.kind])}
@@ -549,7 +542,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
           if (event.key === ' ' || event.key === 'Enter') setPeekingTarget(false);
         }}
         onBlur={() => setPeekingTarget(false)}>{t('holdPeek')}</button>}
-      {!isDraft && selectedItem?.item.reference?.visible === false && <span role="status">{t('overlayHidden')}</span>}
+      {!isDraft && selectedItem?.item.op !== 'remove' && selectedItem?.item.reference?.visible === false && <span role="status">{t('overlayHidden')}</span>}
       {!isDraft && selectedItem?.target && <>
         <button aria-pressed={activePart === 'actual'} onClick={() => setActivePart('actual')}>{t('actualBox')}</button>
         <button aria-pressed={activePart === 'target'} onClick={() => setActivePart('target')}>{t('targetBox')}</button>

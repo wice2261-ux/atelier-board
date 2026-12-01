@@ -26,6 +26,9 @@ import {
   referenceRoleLabel,
   referenceRoleShortLabel,
   critiqueStrategyLabel,
+  targetModelLabel,
+  targetModelSyntaxHint,
+  promptLanguageLabel,
   type BoardLocale,
 } from './schema';
 import { parseSourceMossDraft } from './comfy-metadata';
@@ -77,10 +80,14 @@ const CRITIQUE_OP_LABELS: Record<CritiqueOp, string> = {
   move: 'MOVE 位移/缩放',
   lock: 'LOCK 保持不变',
   add: 'ADD 新增/替换',
+  remove: 'DEL 移除物体',
 };
 
 const SOURCE_LABELS: Record<CritiqueSourceContext['source'], string> = {
   'comfyui-png': 'ComfyUI PNG 自动提取',
+  'a1111-png': 'A1111 / Forge PNG 自动提取',
+  'novelai-png': 'NovelAI PNG 自动提取',
+  'image-exif': '图像 EXIF / XMP 自动提取',
   manual: '手动填入',
   'atelier-ai': 'AI 回写',
 };
@@ -114,9 +121,12 @@ const DRAFT_MODE_EN: Record<AtelierBoardDocument['outputIntent'], string> = {
 };
 const CRITIQUE_OP_EN: Record<CritiqueOp, string> = {
   fix: 'FIX Correct an issue', move: 'MOVE Reposition or scale',
-  lock: 'LOCK Keep unchanged', add: 'ADD Add or replace',
+  lock: 'LOCK Keep unchanged', add: 'ADD Add or replace', remove: 'DEL Remove element',
 };
 const SOURCE_EN: Record<CritiqueSourceContext['source'], string> = {
+  'a1111-png': 'Extracted from A1111 / Forge PNG',
+  'novelai-png': 'Extracted from NovelAI PNG',
+  'image-exif': 'Extracted from image EXIF / XMP',
   'comfyui-png': 'Extracted from ComfyUI PNG', manual: 'Manually entered', 'atelier-ai': 'Synced by AI',
 };
 
@@ -274,6 +284,18 @@ function appendReferencesSection(lines: string[], doc: AtelierBoardDocument) {
   }
 }
 
+function appendPromptProfile(lines: string[], doc: AtelierBoardDocument, locale: BoardLocale) {
+  const profile = doc.promptProfile;
+  if (!profile || (profile.targetModel === 'auto' && profile.promptLanguage === 'auto')) return;
+  const { targetModel, customModel, promptLanguage } = profile;
+  const english = locale === 'en';
+  lines.push(
+    (english ? '- **Target model**: ' : '- **目标模型**：') + targetModelLabel(targetModel, locale, customModel),
+    (english ? '- **Prompt syntax**: ' : '- **提示词语法**：') + targetModelSyntaxHint(targetModel, locale),
+    (english ? '- **Prompt language preference**: ' : '- **提示词语言偏好**：') + promptLanguageLabel(promptLanguage, locale),
+  );
+}
+
 /** 1. 前期画面讨论（纯画面空间参考，不强走 JSON） */
 function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
   const locale = resolveBoardLocale(doc.locale);
@@ -287,6 +309,8 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
     english ? `- **Target canvas**: ${canvas.width} × ${canvas.height}${summary.meta.length ? ` (tags: ${summary.meta.join(', ')})` : ''}`
       : `- **目标画幅**：${canvas.width} × ${canvas.height}${summary.meta.length ? `（标签：${summary.meta.join(', ')}）` : ''}`,
   ];
+
+  appendPromptProfile(lines, doc, locale);
 
   if (summary.visualFocus.trim()) {
     lines.push(`${english ? '- **Visual focus**: ' : '- **视觉重点**：'}${summary.visualFocus.trim()}`);
@@ -347,6 +371,7 @@ function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
     `${english ? '- **Workflow canvas**: ' : '- **工作流画幅**：'}${doc.canvas.width} × ${doc.canvas.height}`,
     validationStatus(compiled.valid, locale),
   ];
+  appendPromptProfile(lines, doc, locale);
 
   if (compiled.issues.length > 0) {
     lines.push('', english ? '### Validation Issues' : '### 校验提示');
@@ -401,6 +426,7 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
     `${english ? '- **Workflow canvas**: ' : '- **工作流画幅**：'}${width} × ${height}`,
     validationStatus(compiled.valid, locale),
   ];
+  appendPromptProfile(lines, doc, locale);
 
   if (compiled.issues.length) {
     lines.push('', english ? '### Validation Issues' : '### 校验提示');
@@ -427,7 +453,7 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
     if (region) {
       const { area_px_8: px, bbox_xyxy_norm: bbox } = region;
       lines.push(
-        `${english ? '   - ConditioningSetArea (8-pixel alignment): ' : '   - ConditioningSetArea（8 像素对齐）：'}x=${px.x}, y=${px.y}, width=${px.width}, height=${px.height}`,
+        `${english ? '   - ConditioningSetArea (8-pixel alignment): ' : '   - ConditioningSetArea（8 像素对齐）：'}x=${px.x}, y=${px.y}, width=${px.width}, height=${px.height}${region.strength !== 1 ? `, strength=${region.strength}` : ''}`,
         `${english ? '   - Normalized [x1, y1, x2, y2]: ' : '   - 归一化 [x1, y1, x2, y2]：'}\`[${bbox.join(', ')}]\``,
       );
     }
@@ -523,6 +549,7 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
     english ? `- **Feedback**: ${items.length} open${resolvedCount > 0 ? ` (${resolvedCount} resolved)` : ''}`
       : `- **反馈统计**：待处理 ${items.length} 项${resolvedCount > 0 ? `（已解决 ${resolvedCount} 项）` : ''}`,
   ];
+  appendPromptProfile(lines, doc, locale);
   if (strategy === 'iterative-restore' && critique.targetImageName) {
     lines.push(`${english ? '- **Restoration target**: ' : '- **复原目标图**：'}${critique.targetImageName}`);
   }
@@ -588,10 +615,13 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
     return lines.join('\n');
   }
   lines.push('', '### prompt-atelier 行动指引');
+  if (items.some(item => item.op === 'remove')) {
+    lines.push('> 对于 `DEL` 区域，彻底移除该物体的描述并自然补全背景。若模型支持负向提示词，按需加入抑制该物体的词。');
+  }
   if (strategy === 'reference-remix') {
     lines.push(context?.positivePrompt.trim() ? '> 用户选择以当前图片作为**构图与氛围参考**。'
       : '> 当前图片无原始提示词，用户将其作为**构图与氛围参考**。');
-    lines.push('> 保留整体构图和 `LOCK` 区域特征，直接融合 `FIX / MOVE / ADD` 差异清单交付完整新稿，不在乎未锁定区域的细节变化。成稿后可调用 `sync_prompt_to_board` 回写最新完整稿，供下一轮迭代。');
+    lines.push('> 保留整体构图和 `LOCK` 区域特征，直接融合 `FIX / MOVE / ADD / DEL` 差异清单交付完整新稿，不在乎未锁定区域的细节变化。成稿后可调用 `sync_prompt_to_board` 回写最新完整稿，供下一轮迭代。');
   } else if (strategy === 'iterative-restore') {
     lines.push(`> 用户正在进行**目标图迭代复原**（当前第 ${critique.round} 轮）。`);
     if (hasRestoreComparison(critique)) {
@@ -626,11 +656,14 @@ function appendEnglishCritiqueGuidance(
 ) {
   const hasPrompt = Boolean(critique.sourceContext?.positivePrompt.trim());
   lines.push('', '### Next Steps in prompt-atelier');
+  if (critique.items.some(item => item.status === 'open' && item.op === 'remove')) {
+    lines.push('> For each `DEL` region, remove all descriptions of the object and fill in the background naturally. If the model supports negative prompts, add terms to suppress the object as needed.');
+  }
   if (strategy === 'reference-remix') {
     lines.push(hasPrompt
       ? '> Use the current image as a **composition and mood reference**.'
       : '> The original prompt is unavailable. Use the current image as a **composition and mood reference**.');
-    lines.push('> Preserve the overall composition and all `LOCK` regions. Apply the `FIX / MOVE / ADD` notes in a complete new prompt. Details in unlocked areas may vary. Use `sync_prompt_to_board` to save the complete prompt for the next round.');
+    lines.push('> Preserve the overall composition and all `LOCK` regions. Apply the `FIX / MOVE / ADD / DEL` notes in a complete new prompt. Details in unlocked areas may vary. Use `sync_prompt_to_board` to save the complete prompt for the next round.');
   } else if (strategy === 'iterative-restore') {
     lines.push(`> The user is **iteratively restoring a target image** (round ${critique.round}).`);
     if (hasRestoreComparison(critique)) {

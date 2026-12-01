@@ -5,6 +5,8 @@ import { clampPoint, referenceSourceVectors, type BBoxXYXY, type BoardMode, type
 
 export type ReferenceEditing = { targetMode: 'draft'; layer: DraftElement } | { targetMode: 'critique'; item: CritiqueItem };
 type BoxKind = ReferenceSelectionBox['kind'];
+type BoxTool = Extract<Tool, BoxKind>;
+export type ReferenceTool = Exclude<Tool, 'remove'>;
 export type EditorBox = ReferenceSelectionBox & { id: number; visibilityChosen: boolean };
 export type EditorVector = ReferenceSourceVector & { id: number };
 export type ReferenceObject = { type: 'box' | 'vector'; id: number };
@@ -12,7 +14,7 @@ export type ReferenceObject = { type: 'box' | 'vector'; id: number };
 type ReferenceEditorState = {
   targetMode: BoardMode;
   editing: boolean;
-  tool: Tool;
+  tool: ReferenceTool;
   boxes: EditorBox[];
   vectors: EditorVector[];
   selected: ReferenceObject | null;
@@ -26,12 +28,12 @@ export type ReferenceGesture =
   | { type: 'edit-box'; box: EditorBox; handle?: number; start: Point }
   | { type: 'edit-vector'; vector: EditorVector; endpoint?: 'from' | 'to'; start: Point };
 
-const correspondingKind: Record<BoxKind, BoxKind> = {
+const correspondingKind: Record<BoxTool, BoxTool> = {
   subject: 'fix', region: 'add', text: 'move', foreground: 'lock',
   fix: 'subject', add: 'region', move: 'text', lock: 'foreground',
 };
 
-const defaultTool: Record<BoardMode, BoxKind> = { draft: 'region', critique: 'fix' };
+const defaultTool: Record<BoardMode, BoxTool> = { draft: 'region', critique: 'fix' };
 
 function wholeImage({ naturalWidth, naturalHeight }: ReferenceAsset): BBoxXYXY {
   return [0, 0, naturalWidth, naturalHeight];
@@ -53,7 +55,7 @@ export function createReferenceEditor(asset: ReferenceAsset, mode: BoardMode, ed
   const visible = reference?.visible ?? defaultVisibility(role);
   const box: EditorBox = {
     id: 1,
-    kind: targetMode === 'draft' ? editing.layer.kind : editing.item.op,
+    kind: targetMode === 'draft' ? editing.layer.kind : editing.item.op === 'remove' ? 'fix' : editing.item.op,
     label: targetMode === 'draft' ? editing.layer.label : editing.item.label,
     caption: targetMode === 'draft' ? editing.layer.caption : editing.item.comment,
     cropBbox: reference?.cropBbox ?? wholeImage(asset),
@@ -72,7 +74,7 @@ export function changeReferenceTarget(state: ReferenceEditorState, targetMode: B
   return {
     ...state, targetMode,
     tool: tool === 'select' || isVectorTool(tool) ? tool : correspondingKind[tool],
-    boxes: state.boxes.map(box => ({ ...box, kind: correspondingKind[box.kind] })),
+    boxes: state.boxes.map(box => ({ ...box, kind: correspondingKind[box.kind as BoxTool] })),
   };
 }
 
