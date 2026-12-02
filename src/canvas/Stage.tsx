@@ -34,6 +34,11 @@ type Preview = ({ type: 'box'; rotating?: boolean } & Edit) | ({ type: 'vector';
   | { type: 'sketch'; id?: string; kind?: SketchKind; points: Point[] }
   | { type: 'horizon'; horizon: HorizonSpec };
 
+export function shouldPanWithSpace({ code, target }: Pick<KeyboardEvent, 'code' | 'target'>): boolean {
+  return code === 'Space' && !(target instanceof Element
+    && target.closest('button, a, summary, input, textarea, select, [role="button"], [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]'));
+}
+
 export type StageHandle = { cancelGesture: () => boolean };
 
 interface StageProps {
@@ -165,8 +170,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     function keydown(event: KeyboardEvent) {
       if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
       updateRotationSnap(event);
-      if (event.code !== 'Space' || (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable]'))) return;
-      if (event.target instanceof HTMLButtonElement && !svg.current?.matches(':hover')) return;
+      if (!shouldPanWithSpace(event)) return;
       event.preventDefault();
       space.current = true;
     }

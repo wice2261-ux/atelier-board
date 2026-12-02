@@ -196,6 +196,21 @@ describe('DeepSeek Harness 原生画板插件', () => {
     runtime.close();
   });
 
+  it.each(['zh', 'en'] as const)('提示 %s 用户检查未落盘的 MOSS 校验结果', async locale => {
+    const store = new StateStore(fixture);
+    store.sync({ document: { ...store.state.document, locale } }, '测试');
+    store.pushDraft({ outputIntent: 'moss-layout-json', canvas: { width: 1001, height: 1001 },
+      elements: [{ bbox: [0, 0, 64, 64], label: '主体' }] });
+    const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
+    try {
+      const read = runtime.tools.find(tool => tool.name === 'get_board_state')!;
+      const { text } = await read.execute({});
+      expect(text).toContain(locale === 'zh' ? '尚未落盘，请查看 MOSS 校验结果' : '(not written, see MOSS validation)');
+    } finally {
+      runtime.close();
+    }
+  });
+
   it('列出三个 PNG 的落盘路径并提示过期图像', async () => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
     const imageDataUrl = `data:image/png;base64,${png}`;

@@ -9,6 +9,17 @@ import { Stage } from '../Stage';
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('实时快照按像素预算缩小输出，且沿用画板逻辑坐标', async () => {
+  const doc = createInitialDocument();
+  doc.mode = 'critique';
+  doc.canvas = { width: 4096, height: 4096, gridMultiple: 16 };
+  const { ctx, createElement } = stubReferenceCanvas();
+  await renderAnnotatedSnapshot(doc, { maxPixels: 4 * 1024 * 1024 });
+  expect(createElement.mock.results[0].value).toMatchObject({ width: 2048, height: 2048 });
+  expect(ctx.scale).toHaveBeenNthCalledWith(1, 0.5, 0.5);
+  expect(ctx.fillRect).toHaveBeenCalledWith(0, 0, 4096, 4096);
+});
+
 it('标注 PNG 和语义稿使用相同的整数色板占比', async () => {
   const doc = createInitialDocument();
   doc.canvas = { width: 600, height: 300, gridMultiple: 16 };

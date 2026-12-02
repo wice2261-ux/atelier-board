@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, openSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -21,7 +22,7 @@ import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, isValidRegionStr
   CRITIQUE_OP_KEYS, MAX_CRITIQUE_SUGGESTIONS, SUGGESTION_SEVERITY_KEYS, MAX_PALETTE_SWATCHES, isBBoxWithinCanvas, scaleCritiqueSuggestions,
   PALETTE_KEY_KEYS, PALETTE_ROLE_KEYS, PALETTE_SATURATION_KEYS, hasActivePalette,
   type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type BoardVector,
-  type CritiqueSourceContext, type CritiqueSuggestion, type DraftElement } from '../src/core/schema';
+  scaleCritiqueItems, type CritiqueItem, type CritiqueSourceContext, type CritiqueSuggestion, type DraftElement } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { translator } from '../src/i18n';
 
@@ -140,11 +141,11 @@ export const draftInput = z.object({
   })).max(MAX_SKETCH_STROKES).optional().describe('Optional freehand flow curves or contour sketches.'),
 });
 
-function carryDraftAnnotations(current: AtelierBoardDocument, canvas: AtelierBoardDocument['canvas'], elements: DraftElement[]) {
+function carryDraftAnnotations(current: AtelierBoardDocument, canvas: AtelierBoardDocument['canvas'], elements: DraftElement[], critiqueItems: CritiqueItem[]) {
   let { camera, sketches } = current;
   const resized = canvas.width !== current.canvas.width || canvas.height !== current.canvas.height;
   const vectors = resized || elements !== current.draftElements
-    ? reconcileVectorsForCanvas(current.vectors, elements, current.critique.items, current.canvas, canvas) : current.vectors;
+    ? reconcileVectorsForCanvas(current.vectors, elements, critiqueItems, current.canvas, canvas) : current.vectors;
   if (elements !== current.draftElements) {
     const ids = new Set(elements.map(element => element.id));
     if (camera?.focusElementId && !ids.has(camera.focusElementId)) {
@@ -265,6 +266,25 @@ function decodePng(value: string, label = '标注图', locale: BoardLocale = 'zh
 const LOCK_TIMEOUT_MS = 10_000;
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
+export function resolveDefaultDataDir(explicit?: string, platform = process.platform, env = process.env, home = homedir()): string {
+  if (explicit !== undefined) return explicit;
+  if (env.ATELIER_BOARD_DATA_DIR) return env.ATELIER_BOARD_DATA_DIR;
+  if (platform === 'win32') return env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'atelier-board') : join(home, '.atelier-board');
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'atelier-board');
+  return join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'atelier-board');
+}
+
+function expiredLock(path: string): Stats | undefined {
+  const stat = statSync(path);
+  if (Date.now() - stat.mtimeMs < LOCK_TIMEOUT_MS) return;
+  const pid = Number(readFileSync(path, 'utf8'));
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return stat;
+  try { process.kill(pid, 0); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return stat;
+  }
+}
+
 export function isMossLayout(doc: AtelierBoardDocument) {
   return doc.mode === 'draft' && doc.outputIntent === 'moss-layout-json';
 }
@@ -287,7 +307,7 @@ export class StateStore {
   #stateStat?: Pick<Stats, 'mtimeMs' | 'size' | 'ino'>;
   #listeners = new Set<(event: StateEvent) => void>();
 
-  constructor(dataDir = '.atelier-board-data') {
+  constructor(dataDir = resolveDefaultDataDir()) {
     this.dataDir = resolve(dataDir);
     this.statePath = join(this.dataDir, 'atelier-state.json');
     this.contextPath = join(this.dataDir, 'atelier-context.md');
@@ -304,31 +324,35 @@ export class StateStore {
   }
 
   private initialize() {
-    if (!existsSync(this.statePath)) {
-      this.#stateStat = this.persist(this.#state);
-      return;
-    }
-
+    let stat: Stats;
     try {
-      const stat = statSync(this.statePath);
-      this.#state = this.readStateFromDisk();
+      stat = statSync(this.statePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      // 悬空符号链接也是已有存档路径，避免将它当作首次启动。
+      try { lstatSync(this.statePath); }
+      catch (entryError) {
+        if ((entryError as NodeJS.ErrnoException).code !== 'ENOENT') throw entryError;
+        this.#stateStat = this.persist(this.#state);
+        return;
+      }
+      throw error;
+    }
+    const raw = readFileSync(this.statePath);
+    try {
+      this.#state = this.parseStoredState(raw.toString('utf8'));
       this.#stateStat = stat;
     } catch {
       const timestamp = new Date().toISOString().replace(/:/g, '-');
-      console.error('画板存档读取或校验失败，已回退到初始画板。');
-      try {
-        copyFileSync(this.statePath, join(this.dataDir, `atelier-state.corrupt.${timestamp}.json`), constants.COPYFILE_EXCL);
-      } catch {
-        console.error('无法备份损坏的画板存档。');
-      }
-      try {
-        this.#stateStat = this.persist(this.#state);
-      } catch {
-        console.error('无法保存恢复后的画板，当前使用内存状态。');
-      }
+      copyFileSync(this.statePath, join(this.dataDir, `atelier-state.corrupt.${timestamp}.json`), constants.COPYFILE_EXCL);
+      this.#stateStat = this.persist(this.#state);
+      console.error('画板存档校验失败，已备份并恢复为空白画板。');
       return;
     }
     const { document } = this.#state;
+    if (existsSync(this.mossPath) && (!isMossLayout(document) || !compileMossLayout(document).valid)) {
+      removeFile(this.mossPath);
+    }
     if (isRegionalLayout(document) && !existsSync(this.comfyWorkflowPath)) {
       const workflow = compileComfyUiRegionalWorkflow(document);
       if (workflow.valid) writeAtomically(this.comfyWorkflowPath, workflow.formattedJson);
@@ -359,19 +383,24 @@ export class StateStore {
       try {
         if (Date.now() - statSync(path).mtimeMs >= LOCK_TIMEOUT_MS) {
           // 串行回收过期锁，避免两个等待者误删彼此刚取得的锁。
-          const guard = openSync(recovery, 'wx');
+          let guard: number;
           try {
-            if (Date.now() - statSync(path).mtimeMs >= LOCK_TIMEOUT_MS) {
-              const pid = Number(readFileSync(path, 'utf8'));
-              let alive = Number.isSafeInteger(pid) && pid > 0;
-              if (alive) {
-                try { process.kill(pid, 0); }
-                catch (error) { alive = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
-              }
-              if (!alive) {
-                rmSync(path);
-                continue;
-              }
+            guard = openSync(recovery, 'wx');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            const stale = expiredLock(recovery);
+            if (stale) {
+              const latest = statSync(recovery);
+              if (latest.ino === stale.ino && latest.mtimeMs === stale.mtimeMs) rmSync(recovery);
+              continue;
+            }
+            throw error;
+          }
+          try {
+            writeFileSync(guard, String(process.pid));
+            if (expiredLock(path)) {
+              rmSync(path);
+              continue;
             }
           } finally {
             try { closeSync(guard); }
@@ -395,7 +424,11 @@ export class StateStore {
   }
 
   private readStateFromDisk(): BoardState {
-    const stored = persistedFields.parse(JSON.parse(readFileSync(this.statePath, 'utf8')));
+    return this.parseStoredState(readFileSync(this.statePath, 'utf8'));
+  }
+
+  private parseStoredState(raw: string): BoardState {
+    const stored = persistedFields.parse(JSON.parse(raw));
     const document = parseDocument(JSON.stringify(stored.document));
     const hasReferences = Boolean(document.references?.length);
     const referenceSheetPngPath = hasReferences && stored.referenceSheetPngPath && existsSync(this.referenceSheetPath)
@@ -506,6 +539,7 @@ export class StateStore {
     }) ?? imported?.elements ?? current.draftElements;
     const profile = input.promptProfile;
     const customModel = profile?.targetModel === 'custom' ? profile.customModel?.trim() : undefined;
+    const critiqueItems = scaleCritiqueItems(current.critique.items, current.canvas, canvas);
     const document: AtelierBoardDocument = {
       ...current,
       mode,
@@ -522,8 +556,8 @@ export class StateStore {
         ...input.summary,
       },
       draftElements,
-      ...carryDraftAnnotations(current, canvas, draftElements),
-      critique: { ...current.critique, suggestions: input.critiqueSuggestions === undefined
+      ...carryDraftAnnotations(current, canvas, draftElements, critiqueItems),
+      critique: { ...current.critique, items: critiqueItems, suggestions: input.critiqueSuggestions === undefined
         ? scaleCritiqueSuggestions(current.critique.suggestions, current.canvas, canvas) : undefined },
     };
     if (input.palette !== undefined) {
@@ -628,20 +662,22 @@ export class StateStore {
       history = appendPromptHistory(history, createPromptHistoryEntry(previousContext, { round: critique.round, imageName }));
     }
     history = appendPromptHistory(history, createPromptHistoryEntry(context, { round: nextRound, imageName, note: revisionNote }));
+    const canvas = blueprint?.canvas ?? current.canvas;
+    const critiqueItems = scaleCritiqueItems(critique.items, current.canvas, canvas);
     const nextDoc: AtelierBoardDocument = {
       ...current,
-      canvas: blueprint?.canvas ?? current.canvas,
+      canvas,
       draftElements: blueprint?.elements ?? current.draftElements,
       ...(blueprint && {
-        ...carryDraftAnnotations(current, blueprint.canvas, blueprint.elements),
+        ...carryDraftAnnotations(current, canvas, blueprint.elements, critiqueItems),
         summary: { ...current.summary, meta: blueprint.summaryMeta, caption: blueprint.summaryCaption },
         outputIntent: 'moss-layout-json',
       }),
       critique: {
         ...critique,
-        items: markItemsResolved ? resolveOpenItems(critique.items) : critique.items,
+        items: markItemsResolved ? resolveOpenItems(critiqueItems) : critiqueItems,
         suggestions: advanceRound || markItemsResolved ? undefined
-          : scaleCritiqueSuggestions(critique.suggestions, current.canvas, blueprint?.canvas ?? current.canvas),
+          : scaleCritiqueSuggestions(critique.suggestions, current.canvas, canvas),
         round: nextRound,
         strategy: critique.sourceContext?.positivePrompt.trim() || critique.strategy === 'iterative-restore' ? critique.strategy : undefined,
         sourceContext: context,
@@ -727,18 +763,36 @@ export class StateStore {
   private persist(state: BoardState, png?: Buffer, targetPng?: Buffer, referenceSheetPng?: Buffer) {
     const { document } = state;
     const context = buildSemanticContext(document);
-    const mossJson = isMossLayout(document) ? compileMossLayout(document).finalSingleLineJson : undefined;
+    const moss = isMossLayout(document) ? compileMossLayout(document) : undefined;
     const regional = isRegionalLayout(document) ? compileRegionalLayout(document) : undefined;
     const comfyWorkflow = isRegionalLayout(document) ? compileComfyUiRegionalWorkflow(document) : undefined;
-    writeAtomically(this.contextPath, context);
-    if (mossJson !== undefined) writeAtomically(this.mossPath, mossJson);
-    if (regional?.valid) writeAtomically(this.regionalPath, regional.formattedJson);
-    if (comfyWorkflow?.valid) writeAtomically(this.comfyWorkflowPath, comfyWorkflow.formattedJson);
-    if (png) writeAtomically(this.pngPath, png);
-    if (targetPng) writeAtomically(this.targetPath, targetPng);
-    if (referenceSheetPng) writeAtomically(this.referenceSheetPath, referenceSheetPng);
-    const stat = writeAtomically(this.statePath, JSON.stringify(state, null, 2));
-    if (mossJson === undefined) removeFile(this.mossPath);
+    const artifacts: [string, string | Buffer | undefined][] = [
+      [this.contextPath, context],
+      [this.mossPath, moss?.valid ? moss.finalSingleLineJson : undefined],
+      [this.regionalPath, regional?.valid ? regional.formattedJson : undefined],
+      [this.comfyWorkflowPath, comfyWorkflow?.valid ? comfyWorkflow.formattedJson : undefined],
+      [this.pngPath, png],
+      [this.targetPath, targetPng],
+      [this.referenceSheetPath, referenceSheetPng],
+    ];
+    const staged: [string, string][] = [];
+    let stat: Stats;
+    try {
+      for (const [path, content] of artifacts) {
+        if (content === undefined) continue;
+        if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+          throw new Error(`画板产物路径是目录 / Board artifact path is a directory: ${path}`);
+        }
+        const temporary = `${path}.${randomUUID()}.tmp`;
+        staged.push([temporary, path]);
+        writeFileSync(temporary, content);
+      }
+      stat = writeAtomically(this.statePath, JSON.stringify(state, null, 2));
+      for (const [temporary, path] of staged) renameSync(temporary, path);
+    } finally {
+      for (const [temporary] of staged) removeFile(temporary);
+    }
+    if (!moss?.valid) removeFile(this.mossPath);
     if (!regional?.valid) removeFile(this.regionalPath);
     if (!comfyWorkflow?.valid) removeFile(this.comfyWorkflowPath);
     if (!state.targetImagePath) removeFile(this.targetPath);

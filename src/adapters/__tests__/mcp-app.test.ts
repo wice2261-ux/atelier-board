@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSubmissionContent, connectMcpApp } from '../mcp-app';
 import { ClipboardFileAdapter } from '../clipboard-file';
 import { createInitialDocument } from '../../core/schema';
+import { version } from '../../../package.json';
 
 const host = vi.hoisted(() => ({
+  constructorArgs: vi.fn(),
+  sendMessage: vi.fn(),
+  updateModelContext: vi.fn(),
   connect: vi.fn(),
   close: vi.fn(),
   callServerTool: vi.fn(),
@@ -13,6 +17,9 @@ const host = vi.hoisted(() => ({
 
 vi.mock('@modelcontextprotocol/ext-apps', () => ({
   App: class {
+    constructor(...args: unknown[]) { host.constructorArgs(...args); }
+    sendMessage = host.sendMessage;
+    updateModelContext = host.updateModelContext;
     connect = host.connect;
     close = host.close;
     callServerTool = host.callServerTool;
@@ -71,6 +78,51 @@ describe('MCP App 适配器', () => {
       { type: 'text', text: 'Image 2: Reference Collage (reference-sheet.png).' },
       { type: 'image', mimeType: 'image/png', data: 'Ag==' },
     ]);
+  });
+
+  it('以项目版本向宿主握手', async () => {
+    await connectMcpApp();
+    expect(host.constructorArgs).toHaveBeenCalledWith({ name: 'Atelier Board', version }, {});
+  });
+
+  it.each([
+    { attach: false, image: true },
+    { attach: true, image: true },
+    { attach: false, image: false },
+    { attach: true, image: false },
+  ])('无参考拼版时按宿主能力提交附件（附加 $attach，图像 $image）', async ({ attach, image }) => {
+    host.getHostCapabilities.mockReturnValue({ message: { image }, updateModelContext: { image } });
+    host.callServerTool.mockResolvedValue({ structuredContent: { revision: 1 } });
+    host.sendMessage.mockResolvedValue({});
+    const channel = await connectMcpApp();
+    const doc = createInitialDocument(undefined, 'en');
+    doc.mode = 'critique';
+    doc.critique.strategy = 'iterative-restore';
+    doc.critique.targetImageDataUrl = 'data:image/png;base64,AQ==';
+    await channel!.submitToStudio({ document: doc, wireDocument: doc }, { attach, annotatedPngBase64: 'Ag==' });
+    const send = attach ? host.updateModelContext : host.sendMessage;
+    expect(send).toHaveBeenCalledTimes(1);
+    const { content } = send.mock.calls[0][0];
+    expect(content.filter((entry: { type: string }) => entry.type === 'image')).toEqual(image ? [
+      { type: 'image', mimeType: 'image/png', data: 'AQ==' },
+      { type: 'image', mimeType: 'image/png', data: 'Ag==' },
+    ] : []);
+    if (!image) expect(content).toHaveLength(1);
+  });
+
+  it('遵守单图与总附件字节预算', () => {
+    const doc = createInitialDocument(undefined, 'en');
+    doc.mode = 'critique';
+    doc.critique.strategy = 'iterative-restore';
+    const target = Buffer.alloc(3 * 1024 * 1024).toString('base64');
+    const oversized = Buffer.alloc(3 * 1024 * 1024 + 1).toString('base64');
+    const reference = Buffer.alloc(2 * 1024 * 1024).toString('base64');
+    doc.critique.targetImageDataUrl = `data:image/png;base64,${target}`;
+    const content = buildSubmissionContent(doc, oversized, reference);
+    expect(content.filter(entry => entry.type === 'image').map(entry => entry.data.length))
+      .toEqual([target.length, reference.length]);
+    expect(buildSubmissionContent(doc, 'AQ==', reference).filter(entry => entry.type === 'image').map(entry => entry.data.length))
+      .toEqual([target.length, 4]);
   });
 
   it('将工程导出交给支持下载的宿主', async () => {

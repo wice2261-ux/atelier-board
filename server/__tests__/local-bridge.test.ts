@@ -57,11 +57,31 @@ function captureSseRequest() {
 }
 
 describe('本地桥接', () => {
+  it('分配真实端口并仅接受本机 Host 和同源请求', async () => {
+    const { store } = fixture();
+    const bridge = await startLocalBridge(store, 'index.html', 0);
+    const url = new URL('/api/health', bridge.url);
+    expect(Number(url.port)).toBeGreaterThan(0);
+    const status = (host: string, origin: string) => new Promise<number | undefined>((resolve, reject) => {
+      get(url, { headers: { host, origin } }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    const local = `[::1]:${url.port}`;
+    try {
+      expect(await status(local, `http://${local}`)).toBe(200);
+      expect(await status(local, url.origin)).toBe(403);
+      expect(await status('example.test', 'http://example.test')).toBe(403);
+    } finally {
+      await bridge.close();
+    }
+  });
   it('在挂载前缀内提供首页、状态和实时事件，并保留重定向查询字符串', async () => {
     const { store, subscribe, unsubscribe } = fixture();
     const document = createInitialDocument();
-    const sync = vi.fn(() => ({ revision: 2 }));
-    Object.assign(store.state, { document });
+    const sync = vi.fn(() => ({ revision: 2, annotatedPngStale: false }));
+    Object.assign(store.state, { document, annotatedPngStale: true });
     Object.assign(store, { sync });
     const bridge = createBridgeHandler(store, 'index.html', { prefix: '/atelier-board/', allowSameOriginFrame: true });
     const server = createServer(bridge.handler);
@@ -84,7 +104,7 @@ describe('本地桥接', () => {
       expect((await fetch(`${url}/api/health`, { headers: { Origin: 'http://example.test' } })).status).toBe(403);
       const health = await fetch(`${url}/api/health`, { headers: { Origin: origin.replace('http:', 'https:') } });
       expect(await health.json()).toEqual({ ok: true, mode: 'local-bridge', revision: 1 });
-      expect(await (await fetch(`${url}/api/state`)).json()).toEqual({ document, revision: 1 });
+      expect(await (await fetch(`${url}/api/state`)).json()).toEqual({ document, revision: 1, annotatedPngStale: true });
 
       const events = await fetch(`${url}/api/events`);
       expect(events.headers.get('content-type')).toContain('text/event-stream');
@@ -95,7 +115,7 @@ describe('本地桥接', () => {
         body: JSON.stringify({ document, baseRevision: 1, submitted: true }),
       });
       expect(saved.status).toBe(200);
-      expect(await saved.json()).toEqual({ revision: 2 });
+      expect(await saved.json()).toEqual({ revision: 2, annotatedPngStale: false });
       expect(sync).toHaveBeenCalledWith(expect.objectContaining({ baseRevision: 1, submitted: true }), 'local-bridge');
       subscribe.mock.calls[0][0]({ revision: 2, source: 'local-bridge' });
       expect((await reader.read()).value).toContain('"revision":2');

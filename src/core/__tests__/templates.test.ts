@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseDocument } from '../../adapters/clipboard-file';
-import { createInitialDocument, scaleCritiqueSuggestions, type AtelierBoardDocument, type BoardLocale } from '../schema';
+import { createInitialDocument, scaleCritiqueItems, scaleCritiqueSuggestions, type AtelierBoardDocument, type BoardLocale } from '../schema';
 import { applyCompositionTemplate, COMPOSITION_TEMPLATES } from '../templates';
 
 const templateIds = ['thirds-portrait', 'one-point-corridor', 'diagonal-action', 'ots-dialogue',
@@ -32,6 +32,9 @@ describe('经典构图模板', () => {
     base.canvas = { ...base.canvas, width: 256, height: 256 };
     base.critique.suggestions = [{ id: 'move', op: 'move', label: '移动', comment: '',
       actualBbox: [0, 0, 128, 64], targetBbox: [64, 64, 256, 256] }];
+    base.critique.items = [{ ...base.critique.suggestions[0], id: 'accepted', status: 'open' }];
+    base.vectors = [{ id: 'anchored', kind: 'gaze', label: '', comment: '', from: [64, 32], to: [200, 200],
+      fromAnchor: { elementId: 'accepted', relX: 0.5, relY: 0.5 } }];
     for (const { aspectLabel, recommendedCanvas: { width, height } } of COMPOSITION_TEMPLATES) {
       const [x, y] = aspectLabel.split(':').map(Number);
       expect(width * y).toBe(height * x);
@@ -39,6 +42,11 @@ describe('经典构图模板', () => {
     }
     const poster = applyCompositionTemplate('poster-editorial', base);
     expect(poster.critique.suggestions?.[0]).toMatchObject({ actualBbox: [0, 0, 384, 256], targetBbox: [192, 256, 768, 1024] });
+    expect(poster.critique.items[0]).toMatchObject({ actualBbox: [0, 0, 384, 256], targetBbox: [192, 256, 768, 1024] });
+    expect(poster.vectors?.find(vector => vector.id === 'anchored')?.from).toEqual([192, 128]);
+    expect(scaleCritiqueItems(base.critique.items, base.canvas, base.canvas)).toBe(base.critique.items);
+    const bleed = [{ ...base.critique.items[0], actualBbox: [300, -20, 400, -10] as [number, number, number, number] }];
+    expect(scaleCritiqueItems(bleed, base.canvas, { width: 1, height: 1 })[0].actualBbox).toEqual([0, 0, 1, 1]);
   });
 
   it('同尺寸返回同一建议数组，缩放后裁切并过滤退化源框或目标框', () => {
@@ -67,7 +75,7 @@ describe('经典构图模板', () => {
       expect(next.summary.caption).toBe(meta.description[locale]);
       expect(next.promptProfile).toBe(base.promptProfile);
       expect(next.references).toBe(base.references);
-      expect(next.critique).toBe(base.critique);
+      expect(next.critique).toEqual({ ...base.critique, items: scaleCritiqueItems(base.critique.items, base.canvas, next.canvas) });
       expect(next.draftElements).toHaveLength(meta.previewBoxes.length);
       expect(next.vectors!.length).toBeGreaterThan(0);
       expect(next.sketches!.length).toBeGreaterThan(0);

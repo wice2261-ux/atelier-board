@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { resolveBoardLocale, type BoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { createBridgeHandler } from './local-bridge';
-import { agentPromptInput, draftInput, isRegionalLayout, pushDraftDescription, StateStore, type BoardState } from './state-store';
+import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, pushDraftDescription, StateStore, type BoardState } from './state-store';
 
 interface DshRuntimeOptions {
   htmlPath: string;
@@ -111,7 +111,8 @@ function readBoard(store: StateStore, includeImage: boolean): ToolOutput {
   const files = [
     { label: t('工程状态', 'Board project state'), path: store.statePath },
     { label: t('语义稿', 'Semantic context'), path: store.contextPath },
-    { label: t('MOSS 单行 JSON', 'MOSS single-line JSON'), path: store.mossPath },
+    { label: t('MOSS 单行 JSON', 'MOSS single-line JSON'), path: store.mossPath,
+      missing: isMossLayout(state.document) ? t('（尚未落盘，请查看 MOSS 校验结果）', ' (not written, see MOSS validation)') : undefined },
     { label: t('通用区域 JSON', 'Regional Area JSON'), path: store.regionalPath },
     ...(isRegionalLayout(state.document) && existsSync(store.comfyWorkflowPath)
       ? [{ label: t('ComfyUI 原生区域工作流', 'Native ComfyUI Regional Workflow'), path: store.comfyWorkflowPath }] : []),
@@ -123,7 +124,7 @@ function readBoard(store: StateStore, includeImage: boolean): ToolOutput {
     buildSemanticContext(state.document),
     '',
     `### ${t(`落盘文件（版本 ${state.revision}）`, `Saved files (revision ${state.revision})`)}`,
-    ...files.map(({ label, path }) => `- ${label}${t('：', ': ')}${path ?? t('尚未落盘', 'not written')}${path && !existsSync(path) ? t('（尚未落盘）', ' (not written)') : ''}`),
+    ...files.map(({ label, path, missing }) => `- ${label}${t('：', ': ')}${path ?? t('尚未落盘', 'not written')}${path && !existsSync(path) ? missing ?? t('（尚未落盘）', ' (not written)') : ''}`),
   ];
   if (state.annotatedPngStale) lines.push(t('- 标注图尚未反映最新画板变更，请以最新语义稿为准。', '- The annotated image is out of date. Use the latest semantic context.'));
   if (state.referenceSheetStale) lines.push(t('- 参考拼版尚未反映最新素材取用，请以最新参考取用清单为准。', '- The reference collage is out of date. Use the current reference checklist.'));

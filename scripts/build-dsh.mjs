@@ -13,6 +13,8 @@ if (!existsSync(join(root, html))) {
 for (const [source, destination] of [
   [html, html],
   ['docs/SKILL_TEMPLATE.md', 'skills/atelier-board-workflow/SKILL.md'],
+  ['docs/SKILL_TEMPLATE.md', 'skills/atelier-board-workflow/SKILL_TEMPLATE.md'],
+  ['docs/SKILL_TEMPLATE.zh-CN.md', 'skills/atelier-board-workflow/SKILL_TEMPLATE.zh-CN.md'],
   ['README.md', 'README.md'],
   ['LICENSE', 'LICENSE'],
 ]) {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -13,7 +13,7 @@ import { UNCHANGED_IMAGE_REF } from '../src/adapters/port';
 import { effectiveCritiqueStrategy, hasActivePalette, resolveBoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { startLocalBridge } from './local-bridge';
-import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, pushDraftDescription, RevisionConflict, StateStore, syncInput, type BoardState } from './state-store';
+import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, pushDraftDescription, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput, type BoardState } from './state-store';
 
 const resourceUri = 'ui://atelier-board/app.html';
 const resourceMeta = { ui: { prefersBorder: false, permissions: { clipboardWrite: {} } } };
@@ -23,10 +23,7 @@ const openToolMeta = {
   ui: { resourceUri },
   'ui/resourceUri': resourceUri,
   'openai/ui': {
-    entrypoints: {
-      sidebar: { enabled: true, title: 'Atelier Board' },
-      panel: { enabled: true, title: 'Atelier Board' },
-    },
+    entrypoints: [{ type: 'global' }, { type: 'thread' }],
   },
   'com.google.antigravity/ui': {
     entrypoints: [
@@ -45,8 +42,8 @@ function option(key: string): string | undefined {
   return value;
 }
 
-function statusOf({ revision, lastSubmittedAt, referenceSheetStale }: BoardState) {
-  return { revision, lastSubmittedAt, referenceSheetStale };
+function statusOf({ revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale }: BoardState) {
+  return { revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale };
 }
 
 function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
@@ -157,7 +154,8 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
     const files = [
       fileLine('工程状态', 'Board project state', store.statePath),
       fileLine('语义稿', 'Semantic context', store.contextPath),
-      ...(isMossLayout(document) ? [fileLine('MOSS 单行 JSON', 'MOSS single-line JSON', store.mossPath)] : []),
+      ...(isMossLayout(document) ? [fileLine('MOSS 单行 JSON', 'MOSS single-line JSON', store.mossPath)
+        + (existsSync(store.mossPath) ? '' : t('（尚未落盘，请查看 MOSS 校验结果）', ' (not written, see MOSS validation)'))] : []),
       ...(regionalFile ? [regionalFile] : []),
       ...(regionalFile && existsSync(store.comfyWorkflowPath)
         ? [fileLine('ComfyUI 原生区域工作流', 'Native ComfyUI Regional Workflow', store.comfyWorkflowPath)] : []),
@@ -294,27 +292,44 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
 }
 
 async function main() {
-  const dataDir = option('--data-dir');
+  const explicit = option('--data-dir');
   const htmlOverride = process.env.ATELIER_BOARD_HTML || option('--html');
   const htmlPath = htmlOverride
     ? resolve(htmlOverride)
     : fileURLToPath(new URL(import.meta.url.endsWith('.mjs') ? '../../dist-singlefile/index.html' : '../dist-singlefile/index.html', import.meta.url));
   const port = Number(option('--http-port') ?? '4173');
   const bridgeOnly = process.argv.slice(2).includes('--bridge-only');
+  const noAppTools = process.argv.slice(2).includes('--no-app-tools');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('--http-port 必须是 0 到 65535 的整数');
+  if (bridgeOnly && port === 0) {
+    throw new Error('--bridge-only 不能与 --http-port=0 同时使用 / --bridge-only cannot be used with --http-port=0');
+  }
 
+  let dataDir = resolveDefaultDataDir(explicit);
+  if (explicit === undefined && !process.env.ATELIER_BOARD_DATA_DIR
+    && !lstatSync(join(dataDir, 'atelier-state.json'), { throwIfNoEntry: false })) {
+    const legacyDir = resolve('.atelier-board-data');
+    try {
+      readFileSync(join(legacyDir, 'atelier-state.json'));
+      dataDir = legacyDir;
+    } catch {
+      // 仅沿用可读取的旧存档。
+    }
+  }
   const store = new StateStore(dataDir);
   async function launchBridge() {
-    if (!port) return;
+    if (!port && !noAppTools) return;
     const lastPort = port === 4173 ? port + 9 : port;
-    for (let candidate = port; candidate <= lastPort; candidate++) {
+    const candidates = Array.from({ length: lastPort - port + 1 }, (_, index) => port + index);
+    if (port && (port === 4173 || noAppTools)) candidates.push(0);
+    for (const candidate of candidates) {
       try {
         const bridge = await startLocalBridge(store, htmlPath, candidate);
         if (bridgeOnly) console.error(`Atelier Board Local Bridge: ${bridge.url}`);
         return bridge;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE' && candidate < lastPort) continue;
-        if (bridgeOnly) throw error;
+        if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE' && candidate !== candidates.at(-1)) continue;
+        if (bridgeOnly || noAppTools) throw error;
         console.error('Atelier Board Local Bridge 启动失败', error);
         return;
       }
@@ -328,7 +343,7 @@ async function main() {
     bridge = await launchBridge();
     if (bridgeOnly || stopping) return;
     mcp = createMcpServer(store, htmlPath, bridge?.url, {
-      registerAppTools: !process.argv.slice(2).includes('--no-app-tools'),
+      registerAppTools: !noAppTools,
     });
     await mcp.connect(new StdioServerTransport());
   })();

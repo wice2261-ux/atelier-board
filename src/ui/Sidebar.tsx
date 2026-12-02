@@ -74,6 +74,13 @@ function ReferenceVisibility({ visible, toggle }: { visible: boolean; toggle: ()
   </button>;
 }
 
+export function changeReviewRound(doc: AtelierBoardDocument, delta: number): AtelierBoardDocument {
+  const { critique } = doc;
+  const round = Math.max(1, critique.round + delta);
+  if (round === critique.round) return doc;
+  return { ...doc, critique: { ...critique, round, suggestions: delta > 0 ? undefined : critique.suggestions } };
+}
+
 export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underlayOpacity,
   setTool, select, setGhost, setOpacity, setUnderlay, setUnderlayOpacity, image, update, onAcceptSuggestion, onDismissSuggestion, onAcceptAllSuggestions, onClearSuggestions, ...referenceActions }: ReferenceActions & {
   doc: AtelierBoardDocument;
@@ -106,10 +113,7 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
   const referenceCodes = new Map(references.map(asset => [asset.id, asset.code]));
 
   function changeRound(delta: number) {
-    update(current => {
-      const round = Math.max(1, current.critique.round + delta);
-      return round === current.critique.round ? current : { ...current, critique: { ...current.critique, round } };
-    });
+    update(current => changeReviewRound(current, delta));
   }
 
   function reorder(id: string, delta: number) {

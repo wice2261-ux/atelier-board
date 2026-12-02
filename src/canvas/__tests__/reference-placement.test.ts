@@ -109,6 +109,20 @@ describe('参考图批量叠入', () => {
     expect(referenceSourceVectors(edited.critique.items[0].reference!)).toEqual([]);
   });
 
+  it.each(['draft', 'critique'] as const)('重裁旋转的 %s 贴片时同步旋转新箭头', targetMode => {
+    const selection: ReferenceSelection = {
+      targetMode, boxes: [box(targetMode === 'draft' ? 'subject' : 'fix', [0, 0, 200, 100])],
+      sourceVectors: [{ kind: 'direction', from: [0, 50], to: [200, 50] }], addCanvasVectors: false,
+    };
+    const placed = applyReferenceSelection(documentWithAsset(), asset.id, selection, ids);
+    const bbox: ReferenceSelectionBox['cropBbox'] = [100, 100, 200, 200];
+    if (targetMode === 'draft') Object.assign(placed.draftElements[0], { bbox, rotation: 90 });
+    else Object.assign(placed.critique.items[0], { actualBbox: bbox, actualRotation: 90 });
+    const edited = applyReferenceSelection(placed, asset.id, { ...selection, addCanvasVectors: true }, ids,
+      targetMode === 'draft' ? { targetMode, layerId: ids.boxes[0] } : { targetMode, itemId: ids.boxes[0] });
+    expect(edited.vectors?.[0]).toMatchObject({ from: [150, 100], to: [150, 200] });
+  });
+
   it('旧评审框超出当前画幅时仍生成合法的主画布箭头', () => {
     const doc = documentWithAsset();
     doc.canvas = { width: 50, height: 50, gridMultiple: 16 };

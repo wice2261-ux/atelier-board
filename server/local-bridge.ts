@@ -68,7 +68,7 @@ export function createBridgeHandler(store: StateStore, htmlPath: string, options
     try {
       const host = request.headers.host;
       const origin = request.headers.origin;
-      if (!host || !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host) ||
+      if (!host || !/^(\[::1\]|127\.0\.0\.1|localhost)(:\d+)?$/i.test(host) ||
           (origin !== undefined && origin !== `http://${host}` && origin !== `https://${host}`)) {
         json(response, 403, { error: 'Local Bridge 仅接受本机同源请求' });
         return;
@@ -92,8 +92,8 @@ export function createBridgeHandler(store: StateStore, htmlPath: string, options
       } else if (request.method === 'GET' && path === '/api/health') {
         json(response, 200, { ok: true, mode: 'local-bridge', revision: store.state.revision });
       } else if (request.method === 'GET' && path === '/api/state') {
-        const { document, revision, lastSubmittedAt, referenceSheetStale } = store.state;
-        json(response, 200, { document, revision, lastSubmittedAt, referenceSheetStale });
+        const { document, revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale } = store.state;
+        json(response, 200, { document, revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale });
       } else if (request.method === 'POST' && path === '/api/state') {
         if (inflightWrites >= MAX_INFLIGHT_WRITES) throw new RequestError(503, '同步请求过多，请稍后重试');
         inflightWrites++;
@@ -106,8 +106,8 @@ export function createBridgeHandler(store: StateStore, htmlPath: string, options
             inflightBytes += extra;
           }));
           if (!parsed.success) throw new RequestError(400, '同步参数无效');
-          const { revision, lastSubmittedAt, referenceSheetStale } = store.sync(parsed.data, 'local-bridge');
-          json(response, 200, { revision, lastSubmittedAt, referenceSheetStale });
+          const { revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale } = store.sync(parsed.data, 'local-bridge');
+          json(response, 200, { revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale });
         } finally {
           inflightBytes -= reserved;
           inflightWrites--;

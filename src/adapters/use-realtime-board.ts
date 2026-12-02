@@ -1,16 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { renderReferenceSheet } from '../canvas/snapshot';
 import { referenceSheetInputs } from '../core/reference-sheet';
-import { resolveBoardLocale, type AtelierBoardDocument, type BoardLocale } from '../core/schema';
+import { createInitialDocument, resolveBoardLocale, type AtelierBoardDocument, type BoardLocale } from '../core/schema';
 import { translator } from '../i18n';
 import { connectLiveBridge } from './live-bridge';
 import { connectMcpApp } from './mcp-app';
-import { SyncConflictError, UNCHANGED_IMAGE_REF, type KnownImageHashes, type RealtimeChannel, type RealtimeReceipt, type RealtimeState } from './port';
+import { SyncConflictError, SyncPayloadTooLargeError, UNCHANGED_IMAGE_REF, type KnownImageHashes, type RealtimeChannel, type RealtimeReceipt, type RealtimeState } from './port';
 
 type Snapshot = () => Promise<{ dataUrl: string }>;
 type ImageCache = KnownImageHashes & Pick<AtelierBoardDocument['critique'], 'imageDataUrl' | 'targetImageDataUrl'> & {
   references?: ReadonlyMap<string, string>;
 };
+
+function isEmptyInitialState({ revision, document }: RealtimeState) {
+  if (revision !== 0) return false;
+  if (!document) return true;
+  const defaults = createInitialDocument();
+  const { locale: _locale, ...content } = document;
+  const canonical = (value: unknown) => JSON.stringify(value, (_key, entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
+    ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right))) : entry);
+  return canonical(content) === canonical(defaults);
+}
+
+function isSameOriginFrame() {
+  try {
+    return window.parent !== window && window.parent.location.origin === location.origin;
+  } catch {
+    return false;
+  }
+}
 
 function referenceSheetChanged(previous: AtelierBoardDocument | undefined, next: AtelierBoardDocument) {
   if (previous === next) return false;
@@ -60,19 +78,22 @@ export function useRealtimeBoard(
   snapshot: (doc: AtelierBoardDocument) => ReturnType<Snapshot>,
 ) {
   const [channel, setChannel] = useState<RealtimeChannel>();
-  const [status, setStatus] = useState<'remoteReadFailed' | 'autoSyncing' | 'autoSyncFailed' | Date>();
+  const [status, setStatus] = useState<'remoteReadFailed' | 'autoSyncing' | 'autoSyncFailed' | 'syncPayloadTooLarge' | Date>();
   const [submitting, setSubmitting] = useState(false);
   const [bridgeUrl, setBridgeUrl] = useState<string>();
   const revision = useRef(-1);
-  const remoteLocale = useRef<BoardLocale>('zh');
+  const remoteLocale = useRef<BoardLocale | undefined>(undefined);
   const syncedImage = useRef<string | undefined>(undefined);
   const syncedTargetImage = useRef<string | undefined>(undefined);
   const syncedReferences = useRef(new Map<string, string>());
   const imageHashes = useRef<KnownImageHashes>({});
+  const annotatedPngStale = useRef(false);
+  const [snapshotRefresh, setSnapshotRefresh] = useState(0);
   const referenceSheetStale = useRef(false);
   const referenceSheet = useRef<{ document: AtelierBoardDocument; base64: string } | undefined>(undefined);
   const remoteGeneration = useRef(0);
   const accepted = useRef<AtelierBoardDocument | undefined>(undefined);
+  const initialDocRef = useRef(doc);
   const current = useRef(doc);
   current.current = doc;
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -83,9 +104,15 @@ export function useRealtimeBoard(
     return next;
   }, []);
 
+  const updateAnnotatedPngStale = useCallback((stale = false) => {
+    if (stale && !annotatedPngStale.current) setSnapshotRefresh(count => count + 1);
+    annotatedPngStale.current = stale;
+  }, []);
+
   const markSynced = useCallback((receipt: RealtimeReceipt, document: AtelierBoardDocument) => {
     revision.current = receipt.revision;
-    remoteLocale.current = resolveBoardLocale(document.locale);
+    remoteLocale.current = document.locale;
+    updateAnnotatedPngStale(receipt.annotatedPngStale);
     referenceSheetStale.current = receipt.referenceSheetStale ?? false;
     accepted.current = document;
     if (document.critique.imageDataUrl !== syncedImage.current) imageHashes.current.knownImageHash = undefined;
@@ -100,12 +127,22 @@ export function useRealtimeBoard(
     syncedReferences.current = nextReferences;
     if (!nextReferences.size) referenceSheet.current = undefined;
     setStatus(new Date());
-  }, []);
+  }, [updateAnnotatedPngStale]);
 
   const acceptRemote = useCallback((state: RealtimeState, afterConflict = false) => {
     if (!afterConflict && state.revision < revision.current) return;
     setBridgeUrl(state.bridgeUrl);
+    const firstConnection = revision.current < 0;
+    const overwroteLocalEdits = current.current !== (accepted.current ?? initialDocRef.current);
+    if (firstConnection && overwroteLocalEdits && isEmptyInitialState(state)) {
+      revision.current = state.revision;
+      remoteLocale.current = state.document?.locale;
+      updateAnnotatedPngStale(state.annotatedPngStale);
+      referenceSheetStale.current = state.referenceSheetStale ?? false;
+      return;
+    }
     if (!state.document || (!afterConflict && state.revision === revision.current)) {
+      updateAnnotatedPngStale(state.annotatedPngStale);
       referenceSheetStale.current = state.referenceSheetStale ?? false;
       return;
     }
@@ -113,23 +150,21 @@ export function useRealtimeBoard(
       ...imageHashes.current, imageDataUrl: syncedImage.current, targetImageDataUrl: syncedTargetImage.current,
       references: syncedReferences.current,
     });
-    const incomingLocale = resolveBoardLocale(incoming.locale);
     const selectedLocale = current.current.locale;
-    // After initial hydration, another view's language does not trigger a reciprocal write.
+    // 首次载入后，保留本地界面的语言选择。
     const document = revision.current >= 0 && selectedLocale && incoming.locale !== selectedLocale
       ? { ...incoming, locale: selectedLocale } : incoming;
-    const overwroteLocalEdits = Boolean(accepted.current && current.current !== accepted.current);
     remoteGeneration.current++;
     current.current = document;
     markSynced(state, document);
-    remoteLocale.current = incomingLocale;
+    remoteLocale.current = incoming.locale;
     imageHashes.current = {
       knownImageHash: document.critique.imageDataUrl ? state.imageHash : undefined,
       knownTargetImageHash: document.critique.targetImageDataUrl ? state.targetImageHash : undefined,
       knownReferenceHashes: document.references?.length ? state.referenceHashes : undefined,
     };
     replace(document, { overwroteLocalEdits });
-  }, [markSynced, replace]);
+  }, [markSynced, replace, updateAnnotatedPngStale]);
 
   const toWireDocument = useCallback((document: AtelierBoardDocument): AtelierBoardDocument => {
     if (revision.current < 0) return document;
@@ -167,8 +202,12 @@ export function useRealtimeBoard(
     void Promise.resolve().then(async () => {
       const getLocale = () => resolveBoardLocale(current.current.locale);
       const connectors = [];
+      const connectBridge = () => connectLiveBridge(getLocale);
+      const sameOriginFrame = isSameOriginFrame();
+      const http = location.protocol === 'http:' || location.protocol === 'https:';
+      if (http && sameOriginFrame) connectors.push(connectBridge);
       if (window.parent !== window) connectors.push(() => connectMcpApp(getLocale));
-      if (location.protocol === 'http:' || location.protocol === 'https:') connectors.push(() => connectLiveBridge(getLocale));
+      if (http && !sameOriginFrame) connectors.push(connectBridge);
       for (const connect of connectors) {
         if (cancelled) break;
         try {
@@ -221,40 +260,44 @@ export function useRealtimeBoard(
     const timer = window.setTimeout(() => {
       void enqueue(async () => {
         if (cancelled || doc !== current.current) return;
-        const localeChanged = resolveBoardLocale(doc.locale) !== remoteLocale.current;
-        if (doc === accepted.current && (localeChanged || !(doc.references?.length && referenceSheetStale.current))) return;
+        const localeChanged = resolveBoardLocale(doc.locale) !== resolveBoardLocale(remoteLocale.current);
+        const repairOnly = doc === accepted.current;
+        if (repairOnly && !annotatedPngStale.current && (localeChanged || !(doc.references?.length && referenceSheetStale.current))) return;
         setStatus('autoSyncing');
         try {
           const previous = accepted.current;
           const { critique } = doc;
-          const needsSnapshot = localeChanged || previous?.mode !== doc.mode || previous.canvas !== doc.canvas
+          const needsSnapshot = annotatedPngStale.current || localeChanged || !previous || previous.mode !== doc.mode || previous.canvas !== doc.canvas
             || previous.draftElements !== doc.draftElements || previous.vectors !== doc.vectors
+            || previous.camera !== doc.camera || previous.sketches !== doc.sketches || previous.palette !== doc.palette
             || previous.references !== doc.references
             || previous.critique.imageDataUrl !== critique.imageDataUrl
             || (doc.mode === 'draft' ? previous.outputIntent !== doc.outputIntent
               : previous.critique.targetImageDataUrl !== critique.targetImageDataUrl || previous.critique.items !== critique.items);
-          const needsSheet = localeChanged || referenceSheetStale.current || referenceSheetChanged(previous, doc);
+          const wireSource = repairOnly && localeChanged ? { ...doc, locale: remoteLocale.current } : doc;
+          const needsSheet = (!repairOnly && localeChanged) || referenceSheetStale.current || referenceSheetChanged(previous, doc);
           const [annotated, referenceSheetPngBase64] = await Promise.all([
-            needsSnapshot ? snapshot(doc) : undefined,
-            needsSheet ? sheetBase64(doc) : undefined,
+            needsSnapshot ? snapshot(wireSource) : undefined,
+            needsSheet ? sheetBase64(wireSource) : undefined,
           ]);
           if (cancelled || doc !== current.current) return;
-          const receipt = await channel.pushState(toWireDocument(doc), {
+          const receipt = await channel.pushState(toWireDocument(wireSource), {
             baseRevision: revision.current < 0 ? undefined : revision.current,
             annotatedPngBase64: annotated?.dataUrl.split(',', 2)[1],
             referenceSheetPngBase64,
           });
           markSynced(receipt, doc);
+          remoteLocale.current = wireSource.locale;
         } catch (error) {
           if (error instanceof SyncConflictError) {
             try { acceptRemote(await channel.pullState(), true); return; } catch { /* 保留当前草稿供用户重试。 */ }
           }
-          setStatus('autoSyncFailed');
+          setStatus(error instanceof SyncPayloadTooLargeError ? 'syncPayloadTooLarge' : 'autoSyncFailed');
         }
       });
     }, 400);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [channel, doc, submitting, enqueue, acceptRemote, markSynced, snapshot, sheetBase64, toWireDocument]);
+  }, [channel, doc, submitting, snapshotRefresh, enqueue, acceptRemote, markSynced, snapshot, sheetBase64, toWireDocument]);
 
   async function submit(snapshot: Snapshot, attach: boolean) {
     if (!channel) return;
@@ -264,7 +307,7 @@ export function useRealtimeBoard(
       return await enqueue(async () => {
         const locale = resolveBoardLocale(doc.locale);
         if (generation !== remoteGeneration.current) throw new SyncConflictError(locale);
-        const needsSheet = locale !== remoteLocale.current || referenceSheetStale.current || referenceSheetChanged(accepted.current, doc);
+        const needsSheet = locale !== resolveBoardLocale(remoteLocale.current) || referenceSheetStale.current || referenceSheetChanged(accepted.current, doc);
         const [{ dataUrl }, referenceSheetPngBase64] = await Promise.all([
           snapshot(), (needsSheet || channel.mode === 'mcp-app') ? sheetBase64(doc) : undefined,
         ]);

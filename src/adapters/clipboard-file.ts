@@ -4,7 +4,7 @@ import { normalizeHexColor } from '../core/palette';
 import { fitsPromptHistoryEntry } from '../core/prompt-history';
 import {
   CRITIQUE_OP_KEYS, CRITIQUE_SOURCE_ORIGINS, TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, isValidRegionStrength,
-  canvasSizeError, isValidCanvasSize, isValidRotation, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
+  canvasSizeError, isValidCanvasSize, isValidRotation, rotatedBBoxBounds, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
   countPromptCharacters, MAX_PROMPT_HISTORY_CHARS, MAX_PROMPT_LORAS,
   SHOT_SIZE_KEYS, CAMERA_ANGLE_KEYS, LENS_FEEL_KEYS, DOF_MODE_KEYS, SKETCH_KIND_KEYS, LIGHT_TEMP_KEYS, LIGHT_QUALITY_KEYS,
   MAX_SKETCH_STROKES, MAX_SKETCH_POINTS, isValidUnitRatio, isValidHorizonRoll, isValidFacingYaw, normalizeFacingYaw, isValidHexColor,
@@ -118,8 +118,15 @@ function strings(value: Record<string, unknown>, keys: string[]) {
 }
 
 function bbox(value: unknown): value is BBoxXYXY {
-  return Array.isArray(value) && value.length === 4 && value.every(finite)
-    && value[2] > value[0] && value[3] > value[1];
+  if (!Array.isArray(value) || value.length !== 4 || !value.every(finite)) return false;
+  const [x1, y1, x2, y2] = value;
+  return x2 > x1 && y2 > y1 && Number.isFinite(x2 - x1) && Number.isFinite(y2 - y1)
+    && Number.isFinite((x1 + x2) / 2) && Number.isFinite((y1 + y2) / 2);
+}
+
+function invalidBoxRotation(box: unknown, angle: unknown): boolean {
+  return angle !== undefined && (!isValidRotation(angle)
+    || (bbox(box) && !rotatedBBoxBounds(box, angle as number).every(finite)));
 }
 
 function point(value: unknown): value is [number, number] {
@@ -141,7 +148,7 @@ function validImage(value: unknown, pngOnly = false) {
       return decodeURIComponent(payload).trim().length > 0;
     }
     if (pngOnly ? header !== 'data:image/png;base64'
-      : !/^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64$/i.test(header)) return false;
+      : !/^data:image\/(?:png|jpe?g|webp|gif|svg\+xml|bmp|avif);base64$/i.test(header)) return false;
     const encoded = payload.replace(/[ \t\r\n\f]/g, '');
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 === 1
       || (encoded.endsWith('=') && encoded.length % 4 !== 0)) return false;
@@ -300,7 +307,8 @@ function parseSuggestions(input: unknown, canvas: { width: number; height: numbe
       || (item.severity !== undefined && !enumValue(SUGGESTION_SEVERITY_KEYS, item.severity))) {
       throw new Error(t('invalidBoxes'));
     }
-    if ([item.actualRotation, item.op === 'move' ? item.targetRotation : undefined].some(angle => angle !== undefined && !isValidRotation(angle))) {
+    if (invalidBoxRotation(item.actualBbox, item.actualRotation)
+      || (item.op === 'move' && invalidBoxRotation(item.targetBbox, item.targetRotation))) {
       throw new Error(t('invalidRotation'));
     }
     return {
@@ -366,9 +374,9 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
       || (item.status !== 'open' && item.status !== 'resolved'))) {
     throw new Error(t('invalidBoxes'));
   }
-  const invalidRotation = (angle: unknown) => angle !== undefined && !isValidRotation(angle);
-  if (layers.some(layer => invalidRotation(layer.rotation))
-    || items.some(item => invalidRotation(item.actualRotation) || invalidRotation(item.targetRotation))) {
+  if (layers.some(layer => invalidBoxRotation(layer.bbox, layer.rotation))
+    || items.some(item => invalidBoxRotation(item.actualBbox, item.actualRotation)
+      || invalidBoxRotation(item.targetBbox, item.targetRotation))) {
     throw new Error(t('invalidRotation'));
   }
   if (layers.some(layer => layer.reference !== undefined && !validReferenceBinding(layer.reference, assets))

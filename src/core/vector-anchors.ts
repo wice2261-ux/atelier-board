@@ -4,7 +4,7 @@ import type { BBoxXYXY, BoardVector, CanvasSpec, CritiqueItem, DraftElement, Vec
 type Point = BoardVector['from'];
 type CanvasSize = Pick<CanvasSpec, 'width' | 'height'>;
 
-function rotateAroundBoxCenter([x, y]: Point, [x1, y1, x2, y2]: BBoxXYXY, rotation?: number): Point {
+export function rotateAroundBoxCenter([x, y]: Point, [x1, y1, x2, y2]: BBoxXYXY, rotation?: number): Point {
   const angle = normalizeRotation(rotation) * Math.PI / 180;
   if (angle === 0) return [x, y];
   const cx = x1 + (x2 - x1) / 2;
@@ -59,9 +59,13 @@ function updateEndpoints(vector: BoardVector, from: Point, to: Point, { width, h
     const x = length > 0 ? sign * dx / length : 1;
     const y = length > 0 ? sign * dy / length : 0;
     const candidates: Point[] = [[x, y], [1, 0], [-1, 0], [0, 1], [0, -1]];
-    const offset = candidates.find(([x, y]) =>
-      center[0] + x >= 0 && center[0] + x <= width && center[1] + y >= 0 && center[1] + y <= height)!;
-    const displaced: Point = [center[0] + offset[0], center[1] + offset[1]];
+    const available = (position: number, limit: number, direction: number) =>
+      direction === 0 ? Infinity : (direction > 0 ? limit - position : position) / Math.abs(direction);
+    const displaced = candidates.map(([x, y]) => {
+      const step = Math.min(1, available(center[0], width, x), available(center[1], height, y));
+      return clampPoint([center[0] + x * step, center[1] + y * step], width, height);
+    }).find(point => point.every(Number.isFinite) && !samePoint(center, point));
+    if (!displaced) return vector;
     from = moveFrom ? displaced : center;
     to = moveFrom ? center : displaced;
   }

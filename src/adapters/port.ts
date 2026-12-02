@@ -26,6 +26,7 @@ export interface HarnessPort {
 export interface RealtimeReceipt {
   revision: number;
   lastSubmittedAt?: string;
+  annotatedPngStale?: boolean;
   referenceSheetStale?: boolean;
 }
 
@@ -55,6 +56,12 @@ export interface SyncOptions {
 export class SyncConflictError extends Error {
   constructor(locale: BoardLocale = 'zh') {
     super(translator(locale)('syncConflict'));
+  }
+}
+
+export class SyncPayloadTooLargeError extends Error {
+  constructor(locale: BoardLocale) {
+    super(translator(locale)('syncPayloadTooLarge'));
   }
 }
 

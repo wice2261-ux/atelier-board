@@ -8,11 +8,15 @@ function fixture() {
   const files = new Map<string, string | Blob>([['用户文件.txt', '保留']]);
   const directory = {
     name: '测试目录',
-    getFileHandle: async (name: string) => ({
-      createWritable: async () => ({
-        write: async (data: string | Blob) => { files.set(name, data); },
-        close: async () => {},
-      }),
+    getFileHandle: vi.fn(async (name: string, options?: { create?: boolean }) => {
+      if (!options?.create && !files.has(name)) throw new DOMException('文件不存在', 'NotFoundError');
+      return {
+        getFile: async () => new Blob([files.get(name)!]),
+        createWritable: async () => ({
+          write: async (data: string | Blob) => { files.set(name, data); },
+          close: async () => {},
+        }),
+      };
     }),
     removeEntry: vi.fn(async (name: string) => {
       if (!files.delete(name)) throw new DOMException('文件不存在', 'NotFoundError');
@@ -36,6 +40,27 @@ it('覆盖有效产物，清除失效产物并保留用户文件', async () => {
   expect(files.has('regional-layout.json')).toBe(false);
   expect(files.get('用户文件.txt')).toBe('保留');
   expect(directory.removeEntry).not.toHaveBeenCalledWith('用户文件.txt');
+});
+
+it.each(['.atelier-board.lock', 'atelier-state.json'])('检测到 %s 时拒绝同步和导出，保留服务端文件', async (marker) => {
+  const { directory, files, adapter, payload } = fixture();
+  files.set('atelier-context.md', '服务端语义稿');
+  files.set('annotated.png', new Blob(['服务端标注图']));
+  files.set('reference-sheet.png', new Blob());
+  files.set(marker, marker === '.atelier-board.lock' ? '' : JSON.stringify({ revision: 0, document: payload.document }));
+  const original = new Map(files);
+  await expect(adapter.syncToHarness(payload)).rejects.toThrow('该目录由 Atelier Board 服务端托管');
+  await expect(adapter.exportDocument(payload.document)).rejects.toThrow('该目录由 Atelier Board 服务端托管');
+  expect(directory.getFileHandle.mock.calls.every(([, options]) => !options?.create)).toBe(true);
+  expect(directory.removeEntry).not.toHaveBeenCalled();
+  expect(files).toEqual(original);
+});
+
+it.each([false, true])('导入裸文档和服务端包装文档（包装 %s）', async (wrapped) => {
+  const { files, adapter, payload } = fixture();
+  const document = { ...payload.document, summary: { ...payload.document.summary, caption: '服务端存档' } };
+  files.set('atelier-state.json', JSON.stringify(wrapped ? { revision: 8, document } : document));
+  expect(await adapter.importDocument()).toEqual(document);
 });
 
 it('同步时上报非缺失类的删除错误', async () => {

@@ -866,17 +866,46 @@ export function isBBoxWithinCanvas(box: BBoxXYXY, { width, height }: Pick<Canvas
   return x1 >= 0 && y1 >= 0 && x2 <= width && y2 <= height && x2 > x1 && y2 > y1;
 }
 
+export function scaleCritiqueItems(
+  items: CritiqueItem[],
+  fromCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+  toCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+): CritiqueItem[] {
+  if (fromCanvas.width === toCanvas.width && fromCanvas.height === toCanvas.height) return items;
+  return items.map(item => ({
+    ...item,
+    actualBbox: ensureCritiqueBoxSpan(scaleCritiqueBox(item.actualBbox, fromCanvas, toCanvas), toCanvas),
+    ...(item.targetBbox && { targetBbox: ensureCritiqueBoxSpan(scaleCritiqueBox(item.targetBbox, fromCanvas, toCanvas), toCanvas) }),
+  }));
+}
+
+function scaleCritiqueBox(
+  [x1, y1, x2, y2]: BBoxXYXY,
+  fromCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+  toCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+): BBoxXYXY {
+  return [...scalePoint([x1, y1], fromCanvas, toCanvas), ...scalePoint([x2, y2], fromCanvas, toCanvas)];
+}
+
+function ensureCritiqueBoxSpan(
+  [left, top, right, bottom]: BBoxXYXY, toCanvas: Pick<CanvasSpec, 'width' | 'height'>,
+): BBoxXYXY {
+  // 保留有效的亚像素框，仅在裁剪或舍入导致重合时补足跨度。
+  const minWidth = Math.min(1, toCanvas.width);
+  const minHeight = Math.min(1, toCanvas.height);
+  const x = right > left ? left : Math.min(left, toCanvas.width - minWidth);
+  const y = bottom > top ? top : Math.min(top, toCanvas.height - minHeight);
+  return [x, y, right > left ? right : x + minWidth, bottom > top ? bottom : y + minHeight];
+}
+
 export function scaleCritiqueSuggestions(
   suggestions: CritiqueSuggestion[] | undefined, fromCanvas: CanvasSpec, toCanvas: CanvasSpec,
 ): CritiqueSuggestion[] | undefined {
   if (!suggestions || (fromCanvas.width === toCanvas.width && fromCanvas.height === toCanvas.height)) return suggestions;
-  const { width, height } = toCanvas;
-  const sx = width / fromCanvas.width;
-  const sy = height / fromCanvas.height;
-  const scale = ([x1, y1, x2, y2]: BBoxXYXY): BBoxXYXY => [
-    ...clampPoint([x1 * sx, y1 * sy], width, height),
-    ...clampPoint([x2 * sx, y2 * sy], width, height),
-  ];
+  const scale = (box: BBoxXYXY) => {
+    const scaled = scaleCritiqueBox(box, fromCanvas, toCanvas);
+    return isBBoxWithinCanvas(box, fromCanvas) ? ensureCritiqueBoxSpan(scaled, toCanvas) : scaled;
+  };
   const result = suggestions.flatMap(suggestion => {
     const actualBbox = scale(suggestion.actualBbox);
     const targetBbox = suggestion.targetBbox && scale(suggestion.targetBbox);

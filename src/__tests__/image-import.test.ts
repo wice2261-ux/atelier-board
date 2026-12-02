@@ -18,10 +18,18 @@ const board = vi.hoisted(() => ({
   stage: undefined as Parameters<typeof Stage>[0] | undefined,
   parse: vi.fn(),
   decode: vi.fn(),
+  dataUrl: '',
+  live: false,
+  effects: [] as (() => void | (() => void))[],
+  loadReferences: undefined as ((files: File[]) => Promise<void>) | undefined,
+  decodeReference: vi.fn(),
+  drawImage: vi.fn(),
+  encode: vi.fn(),
 }));
 
 vi.mock('react', async importOriginal => ({
   ...await importOriginal<typeof import('react')>(),
+  useEffect: (effect: () => void | (() => void)) => { board.effects.push(effect); },
   useReducer: ((reducer: typeof historyReducer) => [
     board.history,
     (action: Action) => { board.history = reducer(board.history!, action); },
@@ -37,13 +45,15 @@ vi.mock('../canvas/Stage', () => ({
 vi.mock('../adapters/use-realtime-board', () => ({
   useRealtimeBoard: (_doc: History['present'], replaceRemote: Parameters<typeof useRealtimeBoard>[1]) => {
     board.replaceRemote = replaceRemote;
-    return {};
+    return board.live ? { channel: { mode: 'bridge' } } : {};
   },
 }));
 vi.mock('../core/image-metadata', () => ({ parseImageMetadata: board.parse }));
+vi.mock('../canvas/reference-image', () => ({ loadCompressedReferenceFile: board.decodeReference }));
 vi.mock('../ui/Sidebar', () => ({
-  Sidebar: ({ image }: { image: typeof board.load }) => {
+  Sidebar: ({ image, addReferences }: { image: typeof board.load; addReferences: typeof board.loadReferences }) => {
     board.load = image;
+    board.loadReferences = addReferences;
     return null;
   },
 }));
@@ -73,11 +83,17 @@ function imageFile(size: number, name = '新图.png') {
 const pendingReads: (() => void)[] = [];
 beforeEach(() => {
   pendingReads.length = 0;
+  board.effects.length = 0;
+  board.decodeReference.mockReset();
   board.cancelGesture.mockClear();
   board.decode.mockReset().mockResolvedValue(undefined);
   board.parse.mockReset().mockResolvedValue(null);
+  board.dataUrl = 'data:image/png;base64,new';
+  board.live = false;
+  board.encode.mockReset();
+  board.drawImage.mockClear();
   vi.stubGlobal('FileReader', class {
-    result = 'data:image/png;base64,new';
+    result = board.dataUrl;
     onload?: () => void;
     readAsDataURL() { pendingReads.push(() => this.onload?.()); }
   });
@@ -146,11 +162,122 @@ it('同一评审底图改变画幅时重投影待审建议', async () => {
     doc.critique.imageDataUrl = 'data:image/png;base64,new';
     doc.critique.suggestions = [{ id: 'move', op: 'move', label: '待移动', comment: '',
       actualBbox: [0, 0, 32, 64], targetBbox: [64, 64, 128, 128] }];
+    doc.critique.items = [{ ...doc.critique.suggestions[0], status: 'open' }];
   });
   const pending = load(imageFile(MAX_SCAN_BYTES + 1));
   pendingReads[0]();
   await pending;
   expect(board.history!.present.critique.suggestions?.[0]).toMatchObject({ actualBbox: [0, 0, 64, 192], targetBbox: [128, 192, 256, 384] });
+  expect(board.history!.present.critique.items[0]).toMatchObject(board.history!.present.critique.suggestions![0]);
+});
+
+function mockEncoder() {
+  vi.stubGlobal('document', {
+    createElement: () => ({
+      getContext: () => ({ drawImage: board.drawImage }),
+      toDataURL: board.encode,
+    }),
+  });
+}
+
+it.each(['bmp', 'avif'])('从原始 %s 文件提取元数据并将底图转为 PNG', async format => {
+  board.dataUrl = `data:image/${format};base64,new`;
+  board.encode.mockReturnValue('data:image/png;base64,transcoded');
+  board.parse.mockResolvedValue({ context: { source: 'image-exif', positivePrompt: '原图提示词' } });
+  const load = openBoard();
+  mockEncoder();
+  const pending = load(imageFile(1, `image.${format}`));
+  pendingReads[0]();
+  await pending;
+  expect(board.parse.mock.invocationCallOrder[0]).toBeLessThan(board.encode.mock.invocationCallOrder[0]);
+  expect(board.encode).toHaveBeenCalledWith('image/png', undefined);
+  expect(board.history!.present.critique).toMatchObject({
+    imageDataUrl: 'data:image/png;base64,transcoded',
+    sourceContext: { positivePrompt: '原图提示词' },
+  });
+});
+
+it.each([true, false])('实时导入超预算图片时仅提交符合预算的 JPEG（编码成功 %s）', async success => {
+  board.live = true;
+  board.dataUrl = 'data:image/png;base64,' + 'A'.repeat(24 * 1024 * 1024);
+  board.encode.mockReturnValue(success ? 'data:image/jpeg;base64,optimized' : board.dataUrl.replace('image/png', 'image/jpeg'));
+  board.parse.mockResolvedValue({ context: { source: 'a1111-png', positivePrompt: '原图提示词' } });
+  const load = openBoard();
+  mockEncoder();
+  const previous = board.history!.present;
+  const pending = load(imageFile(1));
+  pendingReads[0]();
+  await pending;
+  expect(board.encode).toHaveBeenCalledWith('image/jpeg', 0.92);
+  if (success) {
+    expect(board.history!.present.critique).toMatchObject({
+      imageDataUrl: 'data:image/jpeg;base64,optimized',
+      sourceContext: { positivePrompt: '原图提示词' },
+    });
+    expect(board.history!.imageNotice?.message).toContain('传输');
+  } else {
+    expect(board.history!.present).toBe(previous);
+  }
+});
+
+it('原尺寸 JPEG 超预算时缩小编码尺寸并保留原画幅', async () => {
+  board.live = true;
+  board.dataUrl = 'data:image/png;base64,' + 'A'.repeat(24 * 1024 * 1024);
+  board.encode.mockReturnValueOnce(board.dataUrl.replace('image/png', 'image/jpeg'))
+    .mockReturnValueOnce('data:image/jpeg;base64,scaled');
+  const load = openBoard();
+  mockEncoder();
+  const pending = load(imageFile(1));
+  pendingReads[0]();
+  await pending;
+  expect(board.drawImage).toHaveBeenNthCalledWith(1, expect.anything(), 0, 0, 512, 768);
+  expect(board.drawImage).toHaveBeenNthCalledWith(2, expect.anything(), 0, 0, 409, 614);
+  expect(board.history!.present.canvas).toMatchObject({ width: 512, height: 768 });
+  expect(board.history!.present.critique.imageDataUrl).toBe('data:image/jpeg;base64,scaled');
+});
+
+it.each([false, true])('历史快捷键使未提交的底图及参考图失效（重做 %s）', async redo => {
+  const load = openBoard();
+  const historyDestination = createInitialDocument();
+  (redo ? board.history!.future : board.history!.past).push(historyDestination);
+  let keydown: ((event: Partial<KeyboardEvent>) => void) | undefined;
+  vi.stubGlobal('window', {
+    document: { documentElement: {} },
+    addEventListener: (event: string, handler: typeof keydown) => {
+      if (event === 'keydown') keydown = handler;
+    },
+  });
+  vi.stubGlobal('document', {});
+  vi.stubGlobal('Element', class {});
+  board.effects.forEach(effect => effect());
+
+  const asset = { name: '参考.png', imageDataUrl: 'data:image/png;base64,ref', naturalWidth: 1, naturalHeight: 1 };
+  let finishReference!: (value: typeof asset) => void;
+  board.decodeReference.mockReturnValueOnce(new Promise(resolve => { finishReference = resolve; })).mockResolvedValueOnce(asset);
+  const imagePending = load(imageFile(1));
+  const referencePending = board.loadReferences!([imageFile(1)]);
+  expect(board.decodeReference).toHaveBeenCalledOnce();
+  keydown!({ key: 'z', ctrlKey: true, shiftKey: redo, preventDefault() {} });
+  expect(board.history!.present).toBe(historyDestination);
+  pendingReads[0]();
+  finishReference(asset);
+  await Promise.all([imagePending, referencePending]);
+  expect(board.history!.present).toBe(historyDestination);
+  expect(board.decode).not.toHaveBeenCalled();
+
+  await board.loadReferences!([imageFile(1)]);
+  expect(board.history!.present.references).toEqual([expect.objectContaining(asset)]);
+});
+
+it('舞台坐标与旋转更新无法移动锁定的草案图层', () => {
+  openBoard(doc => {
+    doc.mode = 'draft';
+    doc.draftElements = [{ id: 'locked', bbox: [0, 0, 32, 64], rotation: 12,
+      kind: 'subject', label: '', caption: '', zIndex: 0, locked: true }];
+  });
+  const previous = board.history!.present;
+  board.stage!.onEdit('locked', 'actual', [10, 10, 42, 74], 90);
+  expect(board.history!.present).toBe(previous);
 });
 
 it('大于扫描上限的图片仍然解码，清除自动基线前先归档', async () => {

@@ -76,3 +76,12 @@ it('跨域父窗口无法读取时仍返回已保存的提交结果', async () =
   await expect(channel.submitToStudio({ document, wireDocument: document }, {})).resolves.toMatchObject({ revision: 1 });
   expect(postMessage).not.toHaveBeenCalled();
 });
+
+it.each(['zh', 'en'] as const)('在 %s 下为 HTTP 413 报告同步数据量限制', async locale => {
+  vi.stubGlobal('location', new URL('http://localhost:4173/atelier-board/'));
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ mode: 'local-bridge' }))
+    .mockResolvedValueOnce(new Response(null, { status: 413 })));
+  const channel = (await connectLiveBridge(() => locale))!;
+  await expect(channel.pushState(createInitialDocument(), {})).rejects.toThrow('64 MiB');
+});

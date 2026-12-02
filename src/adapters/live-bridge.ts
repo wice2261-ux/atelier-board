@@ -1,5 +1,5 @@
 import { resolveBoardLocale, type BoardLocale } from '../core/schema';
-import { SyncConflictError, type RealtimeChannel, type RealtimeReceipt, type RealtimeState } from './port';
+import { SyncConflictError, SyncPayloadTooLargeError, type RealtimeChannel, type RealtimeReceipt, type RealtimeState } from './port';
 
 export async function connectLiveBridge(getLocale: () => BoardLocale = resolveBoardLocale): Promise<RealtimeChannel | undefined> {
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
@@ -16,6 +16,7 @@ export async function connectLiveBridge(getLocale: () => BoardLocale = resolveBo
   async function request<T>(path: string, options?: RequestInit): Promise<T> {
     const response = await fetch(endpoint(path), { cache: 'no-store', ...options });
     if (response.status === 409) throw new SyncConflictError(getLocale());
+    if (response.status === 413) throw new SyncPayloadTooLargeError(getLocale());
     if (!response.ok) throw new Error(getLocale() === 'en' ? 'Local Bridge request failed' : 'Local Bridge 请求失败');
     return await response.json() as T;
   }

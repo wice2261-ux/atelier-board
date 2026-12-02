@@ -30,16 +30,22 @@ it.each([false, true])('打包六项产物并核对双语安装说明与校验�
       dsh + 'cordis.patch.yml', dsh + 'assets', dsh + 'lib/client.js']) {
       const target = join(fixture, path);
       mkdirSync(dirname(target), { recursive: true });
-      cpSync(path, target, { recursive: true });
+      cpSync(path, target, { recursive: true, filter: source => resolve(source) !== resolve('docs/assets') });
     }
     for (const path of ['dist-singlefile/index.html', 'server/dist/mcp-server.mjs', dsh + 'lib/runtime.mjs',
       dsh + 'dist-singlefile/index.html', dsh + 'skills/atelier-board-workflow/SKILL.md', dsh + 'LICENSE',
-      'docs/harness-setup.zh-CN.md', ...(hasChineseReadme ? ['README.zh-CN.md'] : []),
+      'docs/harness-setup.zh-CN.md', 'docs/assets/demo-draft.gif', 'docs/assets/demo-critique.gif',
+      ...(hasChineseReadme ? ['README.zh-CN.md'] : []),
       'release/atelier-board-harness-plugins/旧副本.zip', 'release/旧文件.zip']) {
       const target = join(fixture, path);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, '夹具');
     }
+    const skillDir = 'skills/atelier-board-workflow/';
+    for (const page of ['SKILL_TEMPLATE.md', 'SKILL_TEMPLATE.zh-CN.md']) {
+      cpSync(join(fixture, 'docs', page), join(fixture, dsh, skillDir, page));
+    }
+    cpSync(join(fixture, 'docs', 'SKILL_TEMPLATE.md'), join(fixture, dsh, skillDir, 'SKILL.md'));
 
     execFileSync(process.execPath, [join(fixture, 'scripts/pack-release.mjs')], { cwd: fixture });
     expect(existsSync(join(release, 'atelier-board-harness-plugins'))).toBe(false);
@@ -62,6 +68,9 @@ it.each([false, true])('打包六项产物并核对双语安装说明与校验�
         expect(entries.has('README.zh-CN.md')).toBe(hasChineseReadme);
         if (hasChineseReadme) expect(entries.get('README.zh-CN.md')).toEqual(readFileSync(join(fixture, 'README.zh-CN.md')));
         expect(entries.get('INSTALL.md')?.toString()).toContain('离线使用，无需构建');
+        for (const asset of ['demo-draft.gif', 'demo-critique.gif']) {
+          expect(entries.get('docs/assets/' + asset)).toEqual(readFileSync(join(fixture, 'docs/assets', asset)));
+        }
         for (const path of ['docs/harness-setup.md', 'docs/harness-setup.zh-CN.md', 'docs/model-adaptation.md', 'docs/SKILL_TEMPLATE.md',
           'examples/claude-desktop/claude_desktop_config.json', 'examples/claude-code/.mcp.json',
           'examples/claude-code-plugin/.mcp.json', 'examples/codex/config.toml']) {
@@ -83,6 +92,12 @@ it.each([false, true])('打包六项产物并核对双语安装说明与校验�
         }
         for (const [, link] of readme.matchAll(/\]\(\.\/([^\s)]+)\)/g)) {
           expect(entries.has(link), link).toBe(true);
+        }
+        for (const page of ['SKILL.md', 'SKILL_TEMPLATE.zh-CN.md']) {
+          const skill = entries.get(skillDir + page)!.toString();
+          for (const [, link] of skill.matchAll(/\]\(\.\/([^\s)]+)\)/g)) {
+            expect(entries.has(skillDir + link), link).toBe(true);
+          }
         }
         if (name.includes('antigravity') || name.includes('codex-plugin')) {
           const config = entries.get(name.includes('antigravity') ? 'mcp_config.json' : '.mcp.json');

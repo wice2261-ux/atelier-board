@@ -1,7 +1,7 @@
 {
   "name": "atelier-board",
   "displayName": "Atelier Board",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Real-time interactive composition draft, multi-reference collage, and critique board for AI image generation (bilingual EN/ZH).",
   "license": "MIT",
   "skills": "./skills/",

@@ -1,6 +1,7 @@
 import { clampPoint, draftOrder, normalizeBBox, scalePoint, resolveBoardLocale, vectorKindLabel, VECTOR_KIND_LABELS, type AtelierBoardDocument, type BoardLocale, type BBoxXYXY, type BoardMode,
   type BoardVector, type CritiqueItem, type DraftElement, type ReferenceAsset, type ReferenceClipBinding,
   type ReferenceSourceVector } from '../core/schema';
+import { rotateAroundBoxCenter } from '../core/vector-anchors';
 import { initialTarget, moveBBox, vectorBadgeAnchor, type Point } from './geometry';
 
 export type ReferenceSelectionBox = Pick<ReferenceClipBinding, 'cropBbox' | 'role' | 'visible' | 'flipX' | 'flipY'> & {
@@ -64,15 +65,16 @@ function closestCrop([x, y]: Point, boxes: ReferenceSelectionBox[]) {
 
 function referenceCanvasVector(
   source: ReferenceSourceVector, asset: ReferenceAsset, { cropBbox, flipX, flipY }: ReferenceSelectionBox, bbox: BBoxXYXY,
-  { width, height }: AtelierBoardDocument['canvas'], id: string, locale: BoardLocale,
+  { width, height }: AtelierBoardDocument['canvas'], id: string, locale: BoardLocale, rotation?: number,
 ): BoardVector {
   const [x, y, right, bottom] = normalizeBBox(bbox);
   function map(point: Point, sourceBbox: BBoxXYXY): Point {
     const [left, top, sourceRight, sourceBottom] = sourceBbox;
-    return clampPoint([
+    const mapped: Point = [
       x + (flipX ? sourceRight - point[0] : point[0] - left) * (right - x) / (sourceRight - left),
       y + (flipY ? sourceBottom - point[1] : point[1] - top) * (bottom - y) / (sourceBottom - top),
-    ], width, height);
+    ];
+    return clampPoint(rotateAroundBoxCenter(mapped, [x, y, right, bottom], rotation), width, height);
   }
   let from = map(source.from, cropBbox);
   let to = map(source.to, cropBbox);
@@ -107,6 +109,7 @@ export function applyReferenceSelection(
   if (editing?.targetMode === 'critique' && (item?.reference?.assetId ?? item?.referenceAssetId) !== assetId) return doc;
 
   const bboxes = layer ? [layer.bbox] : item ? [item.actualBbox] : referencePlacements(doc.canvas, asset, selection);
+  const rotation = layer?.rotation ?? item?.actualRotation;
   const buckets: ReferenceSourceVector[][] = boxes.map(() => []);
   const placedVectors: BoardVector[] = [];
   sourceVectors.forEach((source, index) => {
@@ -114,7 +117,8 @@ export function applyReferenceSelection(
     const owner = closestCrop([x, y], boxes);
     buckets[owner].push(source);
     if (addCanvasVectors) {
-      placedVectors.push(referenceCanvasVector(source, asset, boxes[owner], bboxes[owner], doc.canvas, ids.vectors[index], resolveBoardLocale(doc.locale)));
+      placedVectors.push(referenceCanvasVector(source, asset, boxes[owner], bboxes[owner], doc.canvas, ids.vectors[index],
+        resolveBoardLocale(doc.locale), rotation));
     }
   });
   const next: AtelierBoardDocument = {

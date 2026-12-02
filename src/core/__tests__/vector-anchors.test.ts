@@ -38,6 +38,11 @@ describe('vector anchor projection', () => {
 });
 
 describe('vector anchor updates', () => {
+  it('moves a coincident anchored endpoint by half a pixel on a 1×1 canvas', () => {
+    const coincident = { ...arrow, fromAnchor: { ...arrow.fromAnchor!, relX: 0.5 }, toAnchor: { ...arrow.toAnchor!, relX: 0.5 } };
+    const result = syncVectorsForMovedBox([coincident], 'subject', [0, 0, 1, 1], undefined, { width: 1, height: 1 });
+    expect(result?.[0]).toMatchObject({ from: [0.5, 0.5], to: [1, 0.5] });
+  });
   it('moves both anchored endpoints with box translation, scaling, and rotation', () => {
     const updated = syncVectorsForMovedBox([arrow], 'subject', [200, 50, 600, 250], 90, canvas);
     expect(updated).toEqual([{ ...arrow, from: [400, 50], to: [400, 250] }]);

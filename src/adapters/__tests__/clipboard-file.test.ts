@@ -17,6 +17,32 @@ describe('工程档案的通用区域与生成参数', () => {
   });
 });
 
+describe('工程档案的极端框坐标', () => {
+  it.each([
+    { bbox: [-1e308, 0, 1e308, 100] },
+    { bbox: [1e308, 0, 1.2e308, 100] },
+    { bbox: [-1.5e308, -8.75e307, 0, 8.75e307], rotation: 45 },
+  ])('拒绝派生值溢出的草案框、现状框和目标框 %j', ({ bbox, rotation }) => {
+    const doc = createInitialDocument();
+    const box = bbox as [number, number, number, number];
+    const item = { id: 'item', op: 'move', label: '移动', comment: '', status: 'open', actualBbox: [0, 0, 100, 100] } as const;
+    doc.draftElements = [{ id: 'draft', kind: 'subject', label: '主体', caption: '', bbox: box, rotation, zIndex: 0, locked: false }];
+    expect(() => parseDocument(JSON.stringify(doc))).toThrow();
+    doc.draftElements = [];
+    doc.critique.items = [{ ...item, actualBbox: box, actualRotation: rotation }];
+    expect(() => parseDocument(JSON.stringify(doc))).toThrow();
+    doc.critique.items = [{ ...item, actualBbox: [...item.actualBbox], targetBbox: box, targetRotation: rotation }];
+    expect(() => parseDocument(JSON.stringify(doc))).toThrow();
+  });
+
+  it('保留有限的旋转出血框', () => {
+    const doc = createInitialDocument();
+    const box = { id: 'draft', kind: 'subject', label: '主体', caption: '', bbox: [-20, -10, 80, 120], rotation: 45, zIndex: 0, locked: false } as const;
+    doc.draftElements = [{ ...box, bbox: [...box.bbox] }];
+    expect(parseDocument(JSON.stringify(doc)).draftElements).toEqual(doc.draftElements);
+  });
+});
+
 const vector: BoardVector = {
   id: 'vector-1', kind: 'light', label: '侧光', comment: '', from: [0, 12], to: [232.5, 94],
 };
@@ -113,6 +139,16 @@ describe('工程档案输入边界', () => {
     delete document.critique.imageDataUrl;
     document.references = [{ id: '图', code: 'A', name: '图', naturalWidth: 1, naturalHeight: 1, imageDataUrl }];
     expect(() => parseDocument(JSON.stringify(document))).toThrow('参考素材');
+  });
+
+  it.each(['bmp', 'avif'])('兼容历史 %s 底图与参考素材并保留目标图的 PNG 限制', format => {
+    const document = createInitialDocument();
+    const imageDataUrl = `data:image/${format};base64,AA==`;
+    document.critique.imageDataUrl = imageDataUrl;
+    document.references = [{ id: '图', code: 'A', name: '图', naturalWidth: 1, naturalHeight: 1, imageDataUrl }];
+    expect(parseDocument(JSON.stringify(document))).toEqual(document);
+    document.critique.targetImageDataUrl = imageDataUrl;
+    expect(() => parseDocument(JSON.stringify(document))).toThrow();
   });
 
   it('兼容 URL 编码的 SVG 并拒绝目标 PNG 的错误签名', () => {

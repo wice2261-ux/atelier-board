@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -34,6 +36,13 @@ async function expectVectorEndpointSchema(client: Client) {
 }
 
 const businessTools = ['get_board_state', 'open_atelier_board', 'push_draft_to_board', 'sync_prompt_to_board'];
+
+it('独立桥接拒绝显式端口 0', () => {
+  const child = spawnSync(process.execPath, ['--import', 'tsx', 'server/mcp-server.ts', '--bridge-only', '--http-port=0'],
+    { encoding: 'utf8', timeout: 5000 });
+  expect(child.status).toBe(1);
+  expect(child.stderr).toContain('--bridge-only cannot be used with --http-port=0');
+});
 
 async function expectBusinessToolsOnly(client: Client) {
   const { tools } = await client.listTools();
@@ -144,6 +153,53 @@ describe('画板 MCP 下行协议', () => {
     }
   });
 
+  it('桥接端口被占用时为禁用应用端工具的宿主分配可访问的端口', async () => {
+    const occupied = createServer();
+    await new Promise<void>((resolve, reject) => {
+      occupied.once('error', reject);
+      occupied.listen(0, '127.0.0.1', resolve);
+    });
+    const address = occupied.address();
+    if (!address || typeof address === 'string') throw new Error('测试服务器未监听 TCP');
+    const stdioClient = new Client({ name: 'bridge-fallback', version: '1.0.0' });
+    try {
+      await stdioClient.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: ['--import', 'tsx', resolve('server/mcp-server.ts'), '--no-app-tools',
+          '--http-port', String(address.port), '--data-dir', store.dataDir],
+      }));
+      const result = await stdioClient.callTool({ name: 'open_atelier_board' });
+      const { bridgeUrl } = (result.structuredContent ?? {}) as { bridgeUrl?: string };
+      const url = new URL('/api/health', bridgeUrl);
+      expect(Number(url.port)).toBeGreaterThan(0);
+      expect(Number(url.port)).not.toBe(address.port);
+      expect((await fetch(url)).status).toBe(200);
+    } finally {
+      try { await stdioClient.close(); }
+      finally { await new Promise<void>(resolve => occupied.close(() => resolve())); }
+    }
+  }, 10_000);
+
+  it('新用户目录没有存档时沿用工作目录中的旧存档', async () => {
+    const legacy = new StateStore(join(store.dataDir, '.atelier-board-data'));
+    legacy.pushDraft({ summary: { caption: '旧版画板内容' } });
+    const userHome = join(store.dataDir, 'user');
+    const stdioClient = new Client({ name: 'legacy-data-dir', version: '1.0.0' });
+    try {
+      await stdioClient.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: ['--import', 'tsx', resolve('server/mcp-server.ts'), '--http-port=0'],
+        cwd: store.dataDir,
+        env: { ATELIER_BOARD_DATA_DIR: '', LOCALAPPDATA: userHome, HOME: userHome, XDG_DATA_HOME: userHome },
+      }));
+      const result = await stdioClient.callTool({ name: 'get_board_state' });
+      expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining('旧版画板内容') }]);
+      expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining(legacy.statePath) }]);
+    } finally {
+      await stdioClient.close();
+    }
+  }, 10_000);
+
   it('同时公布 Antigravity 与 Codex 的画板入口', async () => {
     const { tools } = await client.listTools();
     const open = tools.find(({ name }) => name === 'open_atelier_board');
@@ -152,10 +208,7 @@ describe('画板 MCP 下行协议', () => {
       'ui/resourceUri': 'ui://atelier-board/app.html',
       'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane' }, { type: 'global' }] },
       'openai/ui': {
-        entrypoints: {
-          sidebar: { enabled: true, title: 'Atelier Board' },
-          panel: { enabled: true, title: 'Atelier Board' },
-        },
+        entrypoints: [{ type: 'global' }, { type: 'thread' }],
       },
     });
     expect(tools.filter(tool => !tool.name.startsWith('app_')).map(tool => tool.name).sort()).toEqual([
@@ -164,6 +217,15 @@ describe('画板 MCP 下行协议', () => {
     for (const tool of tools.filter(({ name }) => name.startsWith('app_'))) {
       expect(tool._meta).toMatchObject({ ui: { visibility: ['app'] } });
     }
+  });
+
+  it.each(['zh', 'en'] as const)('提示 %s 用户检查未落盘的 MOSS 校验结果', async locale => {
+    store.sync({ document: { ...store.state.document, locale } }, '测试');
+    store.pushDraft({ outputIntent: 'moss-layout-json', canvas: { width: 1001, height: 1001 },
+      elements: [{ bbox: [0, 0, 64, 64], label: '主体' }] });
+    const result = await client.callTool({ name: 'get_board_state', arguments: { includeImage: false } });
+    expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining(locale === 'zh'
+      ? '尚未落盘，请查看 MOSS 校验结果' : '(not written, see MOSS validation)') }]);
   });
 
   function seedImages() {
@@ -235,7 +297,7 @@ describe('画板 MCP 下行协议', () => {
       knownRevision: 1, knownReferenceHashes: referenceHashes,
     } });
     expect(updated.structuredContent).toMatchObject({
-      revision: 2, referenceSheetStale: true,
+      revision: 2, annotatedPngStale: true, referenceSheetStale: true,
       referenceHashes: {
         [references[0].id]: referenceHashes[references[0].id],
         [replacement.id]: createHash('sha256').update(replacement.imageDataUrl).digest('hex').slice(0, 16),
@@ -243,7 +305,7 @@ describe('画板 MCP 下行协议', () => {
       document: { references: [{ ...references[0], imageDataUrl: UNCHANGED_IMAGE_REF }, replacement] },
     });
     const unchanged = await client.callTool({ name: 'app_get_state', arguments: { knownRevision: 2 } });
-    expect(unchanged.structuredContent).toMatchObject({ revision: 2, referenceSheetStale: true });
+    expect(unchanged.structuredContent).toMatchObject({ revision: 2, annotatedPngStale: true, referenceSheetStale: true });
     expect(unchanged.structuredContent).not.toHaveProperty('document');
     expect(store.state.document.references).toEqual(document.references);
   });
@@ -269,7 +331,7 @@ describe('画板 MCP 下行协议', () => {
       document: { ...before, mode: 'critique', references: wireReferences, critique: { ...before.critique, items: [item] } },
     } });
     expect(sync.isError).toBeFalsy();
-    expect(sync.structuredContent).toMatchObject({ revision: 2, referenceSheetStale: true });
+    expect(sync.structuredContent).toMatchObject({ revision: 2, annotatedPngStale: true, referenceSheetStale: true });
 
     const read = await client.callTool({ name: 'app_get_state', arguments: {
       knownRevision: 1,

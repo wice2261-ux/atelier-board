@@ -1,9 +1,9 @@
 import {
-  clampPoint, createId, resolveBoardLocale, scaleCritiqueSuggestions,
+  clampPoint, createId, resolveBoardLocale, scaleCritiqueItems, scaleCritiqueSuggestions,
   type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type BoardPalette, type BoardSketchStroke,
   type BoardVector, type CameraSpec, type DraftElementKind, type PaletteKey, type PaletteSaturation,
 } from './schema';
-import { computeVectorAnchor } from './vector-anchors';
+import { computeVectorAnchor, reconcileVectorsForCanvas } from './vector-anchors';
 
 type Copy = Record<BoardLocale, string>;
 type Point = BoardVector['from'];
@@ -241,10 +241,17 @@ export function applyCompositionTemplate(templateId: string, current: AtelierBoa
     { hex: accent, role: 'accent', weight: 10 },
   ] };
 
+  const items = scaleCritiqueItems(current.critique.items, current.canvas, canvas);
   const suggestions = scaleCritiqueSuggestions(current.critique.suggestions, current.canvas, canvas);
+  if (items !== current.critique.items) {
+    const ids = new Set(items.map(item => item.id));
+    const anchored = current.vectors?.filter(vector => ids.has(vector.fromAnchor?.elementId ?? '')
+      || ids.has(vector.toAnchor?.elementId ?? ''));
+    vectors.push(...(reconcileVectorsForCanvas(anchored, draftElements, items, current.canvas, canvas) ?? []));
+  }
   return {
     ...current, mode: 'draft', canvas, camera, draftElements, vectors, sketches, palette,
-    critique: suggestions === current.critique.suggestions ? current.critique : { ...current.critique, suggestions },
+    critique: items === current.critique.items ? current.critique : { ...current.critique, items, suggestions },
     summary: { caption: template.description[locale], visualFocus: focus?.label ?? '', feeling: '', meta: [] },
   };
 }

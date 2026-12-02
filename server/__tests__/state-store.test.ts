@@ -1,7 +1,7 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { build } from 'esbuild';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
@@ -9,7 +9,12 @@ import { parseDocument } from '../../src/adapters/clipboard-file';
 import { CRITIQUE_SOURCE_ORIGINS, createInitialDocument, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
 import { createPromptHistoryEntry } from '../../src/core/prompt-history';
 import { buildSemanticContext } from '../../src/core/semantic-lens';
-import { agentPromptInput, draftInput, RevisionConflict, StateStore, syncInput } from '../state-store';
+import { agentPromptInput, draftInput, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput } from '../state-store';
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, copyFileSync: vi.fn(fs.copyFileSync), readFileSync: vi.fn(fs.readFileSync), renameSync: vi.fn(fs.renameSync) };
+});
 
 const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 const reference: ReferenceAsset = {
@@ -85,7 +90,7 @@ describe('画板状态存储', () => {
     expect(next.canvas).toMatchObject({ width: 128, height: 192 });
     expect(next.camera).toEqual({ lens: 'telephoto', horizon: camera.horizon });
     expect(next.vectors?.[0]).not.toHaveProperty('fromAnchor');
-    expect(next.vectors?.[0]).toMatchObject({ from: [5, 18.75], to: [4, 4], toAnchor: anchor });
+    expect(next.vectors?.[0]).toMatchObject({ from: [5, 18.75], to: [2, 3], toAnchor: anchor });
     expect(next.sketches?.[0]).toMatchObject({ id: document.sketches![0].id, points: [[40, 40], [80, 80]] });
     expect(() => parseDocument(JSON.stringify(next))).not.toThrow();
   });
@@ -319,9 +324,12 @@ describe('画板状态存储', () => {
   it('回收过期锁，并在可选产物清理失败后仍返回已提交的版本', () => {
     const store = new StateStore(dataDir);
     const lock = join(dataDir, '.atelier-board.lock');
+    const recovery = join(dataDir, '.atelier-board.lock-recovery');
     writeFileSync(lock, '');
+    writeFileSync(recovery, '0');
     const expired = new Date(Date.now() - 11_000);
     utimesSync(lock, expired, expired);
+    utimesSync(recovery, expired, expired);
     mkdirSync(store.mossPath);
     mkdirSync(store.referenceSheetPath);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {
@@ -332,6 +340,7 @@ describe('画板状态存储', () => {
       expect(warn).toHaveBeenCalledTimes(2);
       expect(store.state.document.summary.caption).toBe('新版本');
       expect(existsSync(lock)).toBe(false);
+      expect(existsSync(recovery)).toBe(false);
     } finally {
       warn.mockRestore();
     }
@@ -397,6 +406,56 @@ describe('画板状态存储', () => {
       }
     },
   );
+
+  it('读取有效存档失败时退出并保留原始字节', () => {
+    const store = new StateStore(dataDir);
+    store.pushDraft({ summary: { caption: '有效存档' } });
+    const raw = readFileSync(store.statePath);
+    const failure = Object.assign(new Error('模拟读取失败'), { code: 'EMFILE' });
+    vi.mocked(readFileSync).mockImplementationOnce(() => { throw failure; });
+    expect(() => new StateStore(dataDir)).toThrow(failure);
+    expect(readFileSync(store.statePath)).toEqual(raw);
+    expect(readdirSync(dataDir).some(name => name.includes('.corrupt.'))).toBe(false);
+  });
+
+  it('损坏存档备份失败时退出并保留原始字节', () => {
+    const store = new StateStore(dataDir);
+    const raw = Buffer.from([0xff, 0xfe, 0x00]);
+    writeFileSync(store.statePath, raw);
+    const failure = Object.assign(new Error('模拟备份失败'), { code: 'EACCES' });
+    vi.mocked(copyFileSync).mockImplementationOnce(() => { throw failure; });
+    expect(() => new StateStore(dataDir)).toThrow(failure);
+    expect(readFileSync(store.statePath)).toEqual(raw);
+  });
+
+  it('主存档替换失败时保留旧版语义稿与标注图并清理暂存文件', () => {
+    const store = new StateStore(dataDir);
+    const { document, revision } = store.sync({ document: { ...store.state.document }, annotatedPngBase64: pngBase64 }, '测试');
+    const paths = [store.statePath, store.contextPath, store.pngPath];
+    const originals = paths.map(path => readFileSync(path));
+    const failure = Object.assign(new Error('模拟主存档替换失败'), { code: 'EPERM' });
+    vi.mocked(renameSync).mockImplementationOnce((_source, destination) => {
+      expect(destination).toBe(store.statePath);
+      throw failure;
+    });
+    expect(() => store.sync({
+      document: { ...document, summary: { ...document.summary, caption: '新版本' } },
+      annotatedPngBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    }, '测试')).toThrow(failure);
+    expect(paths.map(path => readFileSync(path))).toEqual(originals);
+    expect(store.state.revision).toBe(revision);
+    expect(readdirSync(dataDir).some(name => name.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('按显式配置、环境变量和平台目录的顺序选择存档位置', () => {
+    expect(resolveDefaultDataDir('explicit', 'linux', { ATELIER_BOARD_DATA_DIR: 'env' }, 'home')).toBe('explicit');
+    expect(resolveDefaultDataDir(undefined, 'linux', { ATELIER_BOARD_DATA_DIR: 'env' }, 'home')).toBe('env');
+    expect(resolveDefaultDataDir(undefined, 'linux', { XDG_DATA_HOME: 'xdg' }, 'home')).toBe(join('xdg', 'atelier-board'));
+    expect(resolveDefaultDataDir(undefined, 'linux', {}, 'home')).toBe(join('home', '.local', 'share', 'atelier-board'));
+    expect(resolveDefaultDataDir(undefined, 'win32', { LOCALAPPDATA: 'local' }, 'home')).toBe(join('local', 'atelier-board'));
+    expect(resolveDefaultDataDir(undefined, 'win32', {}, 'home')).toBe(join('home', '.atelier-board'));
+    expect(resolveDefaultDataDir(undefined, 'darwin', {}, 'home')).toBe(join('home', 'Library', 'Application Support', 'atelier-board'));
+  });
 
   it('AI 回写可保留、替换或清空反向提示词', () => {
     const store = new StateStore(dataDir);
@@ -655,6 +714,21 @@ describe('画板状态存储', () => {
     expect(existsSync(store.mossPath)).toBe(false);
   });
 
+  it('只发布通过校验的 MOSS 文件并删除上一个有效版本的产物', () => {
+    const store = new StateStore(dataDir);
+    const invalid = { width: 1001, height: 1001 };
+    store.pushDraft({ outputIntent: 'moss-layout-json', canvas: invalid,
+      elements: [{ bbox: [0, 0, 64, 64], label: '主体' }] });
+    expect(existsSync(store.mossPath)).toBe(false);
+    store.pushDraft({ canvas: { width: 1024, height: 1024 } });
+    expect(JSON.parse(readFileSync(store.mossPath, 'utf8')).items).toHaveLength(1);
+    store.pushDraft({ canvas: invalid });
+    expect(existsSync(store.mossPath)).toBe(false);
+    writeFileSync(store.mossPath, '{"items":[]}');
+    expect(new StateStore(dataDir).state.document.canvas).toMatchObject(invalid);
+    expect(existsSync(store.mossPath)).toBe(false);
+  });
+
   it('通过 pushDraft 写入通用区域 JSON，并在切换输出意图或画板模式时清理', () => {
     const store = new StateStore(dataDir);
     const { document } = store.pushDraft(draftInput.parse({
@@ -909,12 +983,22 @@ describe('画板状态存储', () => {
     const store = new StateStore(dataDir);
     store.pushDraft({ canvas: { width: 128, height: 128 } });
     pushMove(store);
+    const doc = store.state.document;
+    const suggestion = doc.critique.suggestions![0];
+    const item: CritiqueItem = { ...suggestion, id: 'accepted', status: 'open' };
+    store.sync({ document: { ...doc, critique: { ...doc.critique, items: [item] },
+      vectors: [{ id: 'anchored', kind: 'gaze', label: '', comment: '', from: [4, 8], to: [64, 64],
+        fromAnchor: { elementId: item.id, relX: 0, relY: 0 } }] } }, '测试');
     const resized = store.pushDraft({ canvas: { width: 256, height: 64 } }).document;
     expect(resized.critique.suggestions?.[0]).toMatchObject({ actualBbox: [8, 4, 40, 16], targetBbox: [80, 24, 120, 32] });
+    expect(resized.critique.items[0]).toMatchObject({ actualBbox: [8, 4, 40, 16], targetBbox: [80, 24, 120, 32] });
+    expect(resized.vectors?.[0].from).toEqual([8, 4]);
     const positivePrompt = JSON.stringify({ width: 128, height: 128, items: [{ label: '主体', bbox: [0, 0, 64, 64] }] });
     const synced = store.syncPromptFromAgent({ positivePrompt }).document;
     expect(synced.canvas).toMatchObject({ width: 128, height: 128 });
     expect(synced.critique.suggestions?.[0]).toMatchObject({ actualBbox: moveSuggestion.bbox, targetBbox: moveSuggestion.targetBbox });
+    expect(synced.critique.items[0]).toMatchObject({ actualBbox: moveSuggestion.bbox, targetBbox: moveSuggestion.targetBbox });
+    expect(synced.vectors?.[0].from).toEqual([4, 8]);
     const replaced = store.pushDraft(draftInput.parse({ canvas: { width: 64, height: 64 }, critiqueSuggestions: [moveSuggestion] }));
     expect(replaced.document.critique.suggestions?.[0]?.actualBbox).toEqual(moveSuggestion.bbox);
   });

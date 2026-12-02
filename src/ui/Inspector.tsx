@@ -53,15 +53,15 @@ function RotationFields({ label, value, disabled, onChange }: {
   </div>;
 }
 
-function BoxCoordinates({ box, canvas, rotation, onChange }: {
-  box: BBoxXYXY; canvas: AtelierBoardDocument['canvas']; rotation?: number; onChange: (box: BBoxXYXY) => void;
+function BoxCoordinates({ box, canvas, rotation, disabled, onChange }: {
+  box: BBoxXYXY; canvas: AtelierBoardDocument['canvas']; rotation?: number; disabled?: boolean; onChange: (box: BBoxXYXY) => void;
 }) {
   const { t } = useLocale();
   const [left, top, right, bottom] = rotatedBBoxBounds(box, rotation);
   const overflow = left < 0 || top < 0 || right > canvas.width || bottom > canvas.height;
   return <>
     <div className="coords">{['X1', 'Y1', 'X2', 'Y2'].map((label, index) =>
-      <NumberField key={label} label={label} value={box[index]} step="any" onChange={value => {
+      <NumberField key={label} label={label} value={box[index]} step="any" disabled={disabled} onChange={value => {
         const edited: BBoxXYXY = [...box];
         edited[index] = value;
         const fitted = fitCanvasBBox(edited, canvas.width, canvas.height);
@@ -454,7 +454,7 @@ export function Inspector({ doc, layer, item, suggestion, onAcceptSuggestion, on
         <Field label={t('appearance')}><textarea rows={2} value={layer.caption} onChange={event => updateLayer({ caption: event.target.value }, `layer:${layer.id}:caption`)} /></Field>
         <Field label={t('visibleText')}><textarea rows={2} value={layer.text ?? ''} onChange={event => updateLayer({ text: event.target.value }, `layer:${layer.id}:text`)} /></Field>
         <label className="check"><input type="checkbox" checked={layer.locked} onChange={event => updateLayer({ locked: event.target.checked })} /> {t('lockBox')}</label>
-        <BoxCoordinates box={layer.bbox} canvas={doc.canvas} rotation={layer.rotation} onChange={bbox => updateLayer({ bbox })} />
+        <BoxCoordinates box={layer.bbox} canvas={doc.canvas} rotation={layer.rotation} disabled={layer.locked} onChange={bbox => updateLayer({ bbox })} />
         <RotationFields label={t('rotationAngle')} value={layer.rotation ?? 0} disabled={layer.locked}
           onChange={(rotation, sliding) => updateLayer({ rotation }, sliding ? `layer:${layer.id}:rotation` : undefined)} />
         <FacingDial label={t('facingYaw')} value={layer.facingYaw} disabled={layer.locked}

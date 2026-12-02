@@ -6,7 +6,7 @@ import { deflateRawSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const version = pkg.version || '0.4.0';
+const version = pkg.version || '0.4.1';
 const releaseDir = join(root, 'release');
 
 const requiredArtifacts = [
@@ -168,6 +168,8 @@ function packMcpPlugin(harness, templateFiles, english, chinese) {
     ...templateFiles.map(path => [templateDir + '/' + path, path]),
     ...commonFiles,
     [skillTemplate, 'skills/atelier-board-workflow/SKILL.md'],
+    [skillTemplate, 'skills/atelier-board-workflow/SKILL_TEMPLATE.md'],
+    ['docs/SKILL_TEMPLATE.zh-CN.md', 'skills/atelier-board-workflow/SKILL_TEMPLATE.zh-CN.md'],
   ], bilingualGuide(english, chinese));
 }
 
@@ -178,6 +180,7 @@ const releaseDocs = [
   'docs/model-adaptation.zh-CN.md',
   'docs/harness-setup.md',
   'docs/harness-setup.zh-CN.md',
+  'docs/assets',
 ].filter(path => existsSync(join(root, path)));
 
 const universalZip = pack('atelier-board', [

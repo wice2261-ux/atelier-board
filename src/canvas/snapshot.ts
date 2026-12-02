@@ -10,6 +10,7 @@ import { boxCenter, facingIndicatorGeometry, horizonColor, horizonLabel, horizon
   vectorAppearance, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from './geometry';
 
 export interface SnapshotOptions {
+  maxPixels?: number;
   locale?: BoardLocale;
   viewScale?: number;
   showGrid?: boolean;
@@ -130,11 +131,14 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   const canvas = document.createElement('canvas');
   const swatches = doc.palette?.swatches ?? [];
   const stripWidth = Math.max(width, swatches.length);
-  canvas.width = stripWidth;
   const stripHeight = swatches.length ? Math.min(52, Math.max(28, Math.round(height * 0.045))) : 0;
-  canvas.height = height + stripHeight;
+  const fullHeight = height + stripHeight;
+  const scale = options.maxPixels ? Math.min(1, Math.sqrt(options.maxPixels / (stripWidth * fullHeight))) : 1;
+  canvas.width = Math.max(1, Math.floor(stripWidth * scale));
+  canvas.height = Math.max(1, Math.floor(fullHeight * scale));
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error(english ? 'Could not create a 2D canvas.' : '无法创建 Canvas 2D');
+  if (scale < 1) ctx.scale(canvas.width / stripWidth, canvas.height / fullHeight);
   if (stripHeight) {
     ctx.save();
     ctx.beginPath();

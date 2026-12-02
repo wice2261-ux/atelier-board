@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import type { ContentBlock } from '@modelcontextprotocol/sdk/types.js';
+import { version } from '../../package.json';
 import { effectiveCritiqueStrategy, resolveBoardLocale, type AtelierBoardDocument, type BoardLocale } from '../core/schema';
 import { buildCompactSubmissionSummary } from '../core/semantic-lens';
 import { translator } from '../i18n';
@@ -18,15 +19,19 @@ export function buildSubmissionContent(
   document: AtelierBoardDocument,
   annotatedPngBase64: string | undefined,
   referenceSheetPngBase64: string | undefined,
+  supportsImage = true,
 ): ContentBlock[] {
   const t = translator(resolveBoardLocale(document.locale));
   const content: ContentBlock[] = [{ type: 'text', text: buildCompactSubmissionSummary(document) }];
-  if (!referenceSheetPngBase64) return content;
+  if (!supportsImage) return content;
   const target = document.mode === 'critique' && effectiveCritiqueStrategy(document.critique) === 'iterative-restore'
     ? document.critique.targetImageDataUrl?.split(',', 2)[1] : undefined;
   const annotated = { label: target ? t('roundAnnotated') : t('annotatedCanvas'), data: annotatedPngBase64 };
-  const images = target ? [{ label: t('originalTarget'), data: target }, annotated]
-    : [annotated, { label: t('referenceCollage'), data: referenceSheetPngBase64 }];
+  const images = [
+    { label: t('originalTarget'), data: target },
+    annotated,
+    { label: t('referenceCollage'), data: referenceSheetPngBase64 },
+  ];
   const maxImageBytes = 3 * 1024 * 1024;
   let remainingBytes = 5 * 1024 * 1024;
   let number = 0;
@@ -49,7 +54,7 @@ export async function connectMcpApp(getLocale: () => BoardLocale = resolveBoardL
   const listeners = new Set<() => void>();
 
   async function connectOnce() {
-    const app = new App({ name: 'Atelier Board', version: '0.2.0' }, {});
+    const app = new App({ name: 'Atelier Board', version }, {});
     app.ontoolinput = () => listeners.forEach(listener => listener());
     app.ontoolresult = () => listeners.forEach(listener => listener());
     app.onhostcontextchanged = context => {
@@ -110,7 +115,7 @@ export async function connectMcpApp(getLocale: () => BoardLocale = resolveBoardL
       const t = translator(resolveBoardLocale(document.locale));
       const receipt = await pushState(wireDocument, { ...sync, submitted: true });
       const contentFor = (supportsImage: boolean) => buildSubmissionContent(document,
-        sync.annotatedPngBase64, supportsImage ? referenceSheetPngBase64 : undefined);
+        sync.annotatedPngBase64, referenceSheetPngBase64, supportsImage);
       try {
         if (attach && capabilities?.updateModelContext) {
           await app.updateModelContext({ content: contentFor(Boolean(capabilities.updateModelContext.image)) });

@@ -22,7 +22,7 @@ import { compileMossLayout, parseMossJsonToDraft } from './core/moss-compiler';
 import { compileRegionalLayout } from './core/regional-compiler';
 import { buildSemanticContext } from './core/semantic-lens';
 import { CANVAS_PRESETS, MAX_REFERENCE_ASSETS, canvasPresetName, canvasSizeError, draftKindLabel, critiqueOpLabel, vectorKindLabel, clampPoint, createId, createInitialDocument, draftOrder,
-  effectiveCritiqueStrategy, nextReferenceCode, resolveOpenItems, scaleBBox, scaleCritiqueSuggestions, type AtelierBoardDocument,
+  effectiveCritiqueStrategy, hasActivePalette, nextReferenceCode, resolveOpenItems, scaleBBox, scaleCritiqueItems, scaleCritiqueSuggestions, type AtelierBoardDocument,
   isValidCanvasSize, MAX_CANVAS_EDGE, MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, type BBoxXYXY, type BoardMode, type BoardSketchStroke, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
 import { createPosterExample } from './ui/example';
 import { Inspector, StudioActions, type UpdateDocument } from './ui/Inspector';
@@ -83,13 +83,14 @@ export function historyReducer(state: History, action: Action): History {
   };
 }
 
-function reconcileBoardGeometry(previous: AtelierBoardDocument, next: AtelierBoardDocument): AtelierBoardDocument {
+export function reconcileBoardGeometry(previous: AtelierBoardDocument, next: AtelierBoardDocument): AtelierBoardDocument {
   const { canvas, draftElements, critique } = next;
   const resized = canvas.width !== previous.canvas.width || canvas.height !== previous.canvas.height;
+  const items = scaleCritiqueItems(critique.items, previous.canvas, canvas);
   return sanitizeBoardBoxReferences({
     ...next,
-    critique: { ...critique, suggestions: scaleCritiqueSuggestions(critique.suggestions, previous.canvas, canvas) },
-    vectors: reconcileVectorsForCanvas(next.vectors, draftElements, critique.items, previous.canvas, canvas),
+    critique: { ...critique, items, suggestions: scaleCritiqueSuggestions(critique.suggestions, previous.canvas, canvas) },
+    vectors: reconcileVectorsForCanvas(next.vectors, draftElements, items, previous.canvas, canvas),
     sketches: resized ? next.sketches?.map(stroke => scaleSketchStroke(stroke, previous.canvas, canvas)) : next.sketches,
   });
 }
@@ -103,6 +104,30 @@ function applyGhostDraft(doc: AtelierBoardDocument, draft: ReturnType<typeof par
     ...doc, canvas, draftElements,
     summary: { ...doc.summary, meta: draft.summaryMeta, caption: draft.summaryCaption },
   });
+}
+
+const REALTIME_IMAGE_BUDGET = 24 * 1024 * 1024;
+const REALTIME_SNAPSHOT_PIXELS = 4 * 1024 * 1024;
+const compatibleBaseImage = /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml)[;,]/i;
+
+function encodeBaseImage(image: HTMLImageElement, mime: 'image/png' | 'image/jpeg', scale = 1): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.floor(image.naturalHeight * scale));
+  const context = canvas.getContext('2d');
+  if (!context) return '';
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const encoded = canvas.toDataURL(mime, mime === 'image/jpeg' ? 0.92 : undefined);
+  return encoded.startsWith(`data:${mime};base64,`) ? encoded : '';
+}
+
+export function templateWouldReplaceContent(doc: AtelierBoardDocument): boolean {
+  const { summary } = doc;
+  const hasCustomMeta = summary.meta.length > 0
+    && !(summary.meta.length === 1 && CANVAS_PRESETS.some(preset => preset.ratio === summary.meta[0]));
+  return Boolean(doc.draftElements.length || doc.vectors?.length || doc.sketches?.length
+    || hasActivePalette(doc.palette) || normalizeCamera(doc.camera)
+    || summary.caption || summary.visualFocus || summary.feeling || hasCustomMeta);
 }
 
 function imageData(file: File, errorMessage: string): Promise<string> {
@@ -196,12 +221,19 @@ function Board() {
   const imageRequest = useRef(0);
   const [referenceEditor, setReferenceEditor] = useState<ReferenceEditor | null>(null);
   const [loadingReferences, setLoadingReferences] = useState(false);
-  const referenceBatch = useRef<symbol | null>(null);
+  const referenceRequest = useRef(0);
+  const referenceBatch = useRef<number | null>(null);
   const resetReferenceUi = useCallback(() => {
+    referenceRequest.current++;
     referenceBatch.current = null;
     setLoadingReferences(false);
     setReferenceEditor(null);
   }, []);
+  const navigateHistory = useCallback((type: 'undo' | 'redo') => {
+    imageRequest.current++;
+    resetReferenceUi();
+    dispatch({ type });
+  }, [resetReferenceUi]);
   useEffect(() => {
     if (currentDocument.current.mode === 'critique' && doc.mode === 'draft' && doc.critique.imageDataUrl) {
       setUnderlay(previous => previous ?? true);
@@ -247,8 +279,13 @@ function Board() {
     showGrid: grid, ghostOpacity, underlayOpacity: visibleUnderlayOpacity,
   }), [grid, ghostOpacity, visibleUnderlayOpacity]);
   const snapshot = () => renderSnapshot(doc);
-  const realtime = useRealtimeBoard(doc, replaceRemote, renderSnapshot);
+  const renderLiveSnapshot = useCallback((document: AtelierBoardDocument) => renderAnnotatedSnapshot(document, {
+    showGrid: grid, ghostOpacity, underlayOpacity: visibleUnderlayOpacity, maxPixels: REALTIME_SNAPSHOT_PIXELS,
+  }), [grid, ghostOpacity, visibleUnderlayOpacity]);
+  const realtime = useRealtimeBoard(doc, replaceRemote, renderLiveSnapshot);
   const offline = !realtime.channel;
+  const realtimeConnected = useRef(!offline);
+  realtimeConnected.current = !offline;
   const bridgeUrl = realtime.channel?.mode === 'mcp-app' ? realtime.bridgeUrl : undefined;
   const connection = realtime.channel?.mode === 'mcp-app' ? t('liveAntigravity') : offline ? t('offline') : t('liveBridge');
   const sourceContext = doc.critique.sourceContext;
@@ -286,7 +323,7 @@ function Board() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         if (editing) return;
         event.preventDefault();
-        dispatch({ type: event.shiftKey ? 'redo' : 'undo' });
+        navigateHistory(event.shiftKey ? 'redo' : 'undo');
         return;
       }
       if (editing || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -304,7 +341,7 @@ function Board() {
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [draft, referenceEditor, historyOpen, templateOpen, tool]);
+  }, [draft, referenceEditor, historyOpen, templateOpen, navigateHistory, tool]);
 
   const showGhostDraft = useCallback(() => {
     setGhostSettings(previous => ({ ghost: true, opacity: previous.opacity || 0.35 }));
@@ -336,10 +373,10 @@ function Board() {
   const loadImage = useCallback(async (file: File) => {
     const request = ++imageRequest.current;
     try {
-      const imageDataUrl = await imageData(file, t('readBaseFailed'));
+      const originalDataUrl = await imageData(file, t('readBaseFailed'));
       if (request !== imageRequest.current || currentDocument.current.mode !== 'critique') return;
       const image = new Image();
-      image.src = imageDataUrl;
+      image.src = originalDataUrl;
       await image.decode();
       const latest = currentDocument.current;
       if (request !== imageRequest.current || latest.mode !== 'critique') return;
@@ -356,6 +393,24 @@ function Board() {
         metadata = await parseImageMetadata(new Uint8Array(buffer), { ...latest.canvas, ...dimensions });
         if (request !== imageRequest.current || currentDocument.current.mode !== 'critique') return;
       }
+      let imageDataUrl = originalDataUrl;
+      let optimized = realtimeConnected.current && originalDataUrl.length > REALTIME_IMAGE_BUDGET;
+      if (!optimized && !compatibleBaseImage.test(originalDataUrl)) {
+        imageDataUrl = encodeBaseImage(image, 'image/png');
+        optimized = realtimeConnected.current && imageDataUrl.length > REALTIME_IMAGE_BUDGET;
+      }
+      if (optimized) {
+        imageDataUrl = encodeBaseImage(image, 'image/jpeg');
+        if (!imageDataUrl || imageDataUrl.length > REALTIME_IMAGE_BUDGET) {
+          const scale = Math.min(0.8, Math.sqrt(REALTIME_SNAPSHOT_PIXELS / (naturalWidth * naturalHeight)));
+          imageDataUrl = encodeBaseImage(image, 'image/jpeg', scale);
+        }
+        if (!imageDataUrl || imageDataUrl.length > REALTIME_IMAGE_BUDGET) {
+          notify(t('baseImageOverBudget'), true);
+          return;
+        }
+      }
+      if (!imageDataUrl) throw new Error(t('decodeFailed'));
       const imageName = file.name || t('pastedBase');
       const ghostDraft = metadata?.mossDraft;
       const createdAt = new Date().toISOString();
@@ -395,11 +450,7 @@ function Board() {
             ...current.critique, imageDataUrl, imageName,
             suggestions: current.critique.imageDataUrl === imageDataUrl ? current.critique.suggestions : undefined,
             round: nextRound, history: promptHistory,
-            items: resized ? items.map(item => ({
-              ...item,
-              actualBbox: scaleBBox(item.actualBbox, current.canvas, canvas),
-              targetBbox: item.targetBbox && scaleBBox(item.targetBbox, current.canvas, canvas),
-            })) : items,
+            items,
             imageNaturalWidth: dimensions.width, imageNaturalHeight: dimensions.height,
             sourceContext, strategy,
           },
@@ -421,7 +472,8 @@ function Board() {
         const oversizedSnapshot = [oldContext !== next.critique.sourceContext ? oldContext : undefined, metadata?.context]
           .some(context => context && (context.positivePrompt.trim() || context.negativePrompt?.trim()) && !fitsPromptHistoryEntry(context));
         const snapshotMessage = oversizedSnapshot ? ` · ${t('promptSnapshotTooLarge')}` : '';
-        return { message: message + roundMessage + archiveMessage + snapshotMessage, showGhost, resetView: true };
+        const optimizationMessage = optimized ? ` · ${t(metadata?.context ? 'baseImageOptimizedWithMetadata' : 'baseImageOptimized')}` : '';
+        return { message: message + roundMessage + archiveMessage + snapshotMessage + optimizationMessage, showGhost, resetView: true };
       } });
     } catch {
       if (request === imageRequest.current && currentDocument.current.mode === 'critique') {
@@ -510,7 +562,7 @@ function Board() {
   }
 
   const addReferenceFiles = useCallback(async (files: File[]) => {
-    if (!files.length || referenceBatch.current) return;
+    if (!files.length || referenceBatch.current !== null) return;
     const available = MAX_REFERENCE_ASSETS - (currentDocument.current.references?.length ?? 0);
     if (available <= 0) {
       notify(t('referenceLimit', MAX_REFERENCE_ASSETS), true);
@@ -521,13 +573,13 @@ function Board() {
       notify(t('chooseImages'), true);
       return;
     }
-    const batch = Symbol();
+    const batch = ++referenceRequest.current;
     referenceBatch.current = batch;
     setLoadingReferences(true);
     const results = await Promise.allSettled(images.slice(0, available).map(async file => ({
       ...await loadCompressedReferenceFile(file, locale), id: createId('ref'),
     })));
-    if (referenceBatch.current !== batch) return;
+    if (referenceRequest.current !== batch) return;
     referenceBatch.current = null;
     setLoadingReferences(false);
     const loaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
@@ -612,8 +664,14 @@ function Board() {
     update(current => {
       const layer = current.draftElements.find(entry => entry.id === id);
       if (!layer) return current;
-      const next = { ...layer, ...patch };
-      const vectors = patch.bbox || Object.hasOwn(patch, 'rotation')
+      let allowedPatch = patch;
+      if (layer.locked && patch.locked !== false && (Object.hasOwn(patch, 'bbox') || Object.hasOwn(patch, 'rotation'))) {
+        const { bbox: _bbox, rotation: _rotation, ...rest } = patch;
+        if (!Object.keys(rest).length) return current;
+        allowedPatch = rest;
+      }
+      const next = { ...layer, ...allowedPatch };
+      const vectors = allowedPatch.bbox || Object.hasOwn(allowedPatch, 'rotation')
         ? syncVectorsForMovedBox(current.vectors, id, next.bbox, next.rotation, current.canvas) : current.vectors;
       return { ...current, vectors, draftElements: current.draftElements.map(entry => entry.id === id ? next : entry) };
     }, coalesceKey, sliding);
@@ -743,7 +801,7 @@ function Board() {
         await clipboard.copySemanticMarkdown(markdown);
         return t('offlineCopied');
       }
-      const result = await realtime.submit(snapshot, attach);
+      const result = await realtime.submit(() => renderLiveSnapshot(doc), attach);
       if (result?.deliveryFailed) notify(result.message, true);
       else return result?.message;
     });
@@ -818,9 +876,9 @@ function Board() {
         <button className="top-btn" aria-pressed={snap} onClick={() => setSnap(!snap)}>{t('snap')}</button>
         <div className="history-controls">
           <button className="icon-btn" title={t('undoTitle')} aria-label={t('undo')} disabled={!history.past.length}
-            onMouseDown={event => event.preventDefault()} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={17} /></button>
+            onMouseDown={event => event.preventDefault()} onClick={() => navigateHistory('undo')}><Undo2 size={17} /></button>
           <button className="icon-btn" title={t('redoTitle')} aria-label={t('redo')} disabled={!history.future.length}
-            onMouseDown={event => event.preventDefault()} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={17} /></button>
+            onMouseDown={event => event.preventDefault()} onClick={() => navigateHistory('redo')}><Redo2 size={17} /></button>
         </div>
         <button className="top-btn" onClick={() => { setMossError(''); dialog.current?.showModal(); }}>{t('importMoss')}</button>
         <button className="icon-btn" title={t('loadProject')} aria-label={t('loadProject')} onClick={() => void run(async () => {
@@ -969,7 +1027,7 @@ function Board() {
         </div>
       </form>
     </dialog>
-    {templateOpen && <TemplateModal occupied={!!(doc.draftElements.length || doc.vectors?.length || doc.sketches?.length)}
+    {templateOpen && <TemplateModal occupied={templateWouldReplaceContent(doc)}
       onClose={() => setTemplateOpen(false)} onApply={applyTemplate} />}
     {historyOpen && <PromptHistoryModal critique={doc.critique} copyPrompt={copyPrompt}
       onClose={() => setHistoryOpen(false)} onRestore={entry => {
