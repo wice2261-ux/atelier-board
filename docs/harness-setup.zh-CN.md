@@ -26,12 +26,12 @@ npm run build:all
 
 运行 `npm run pack:release` 会先清空旧目录并在 `release/` 生成六个唯一分发产物及校验文件 `SHA256SUMS.txt`：
 
-1. `atelier-board-v0.2.0.zip`（通用免构建包）
-2. `dsh-atelier-board-v0.2.0.zip`（DSH 原生侧栏插件包）
-3. `atelier-board-antigravity-plugin-v0.2.0.zip`（Antigravity 插件包）
-4. `atelier-board-codex-plugin-v0.2.0.zip`（Codex 桌面端插件包）
-5. `atelier-board-claude-code-plugin-v0.2.0.zip`（Claude Code 插件包）
-6. `atelier-board-standalone-v0.2.0.html`（纯离线单文件 HTML）
+1. `atelier-board-v0.3.0.zip`（通用免构建包）
+2. `dsh-atelier-board-v0.3.0.zip`（DSH 原生侧栏插件包）
+3. `atelier-board-antigravity-plugin-v0.3.0.zip`（Antigravity 插件包）
+4. `atelier-board-codex-plugin-v0.3.0.zip`（Codex 桌面端插件包）
+5. `atelier-board-claude-code-plugin-v0.3.0.zip`（Claude Code 插件包）
+6. `atelier-board-standalone-v0.3.0.html`（纯离线单文件 HTML）
 7. `SHA256SUMS.txt`（以上 6 个产物的 SHA-256 校验清单）
 
 > **路径自动发现**：当 `server/dist/mcp-server.mjs` 与 `dist-singlefile/index.html` 保持仓库默认相对目录时，服务端会自动定位前端 HTML，无需手动指定 `ATELIER_BOARD_HTML`。如需把单文件放到自定义位置，可通过环境变量 `ATELIER_BOARD_HTML=/path/to/index.html` 或参数 `--html=/path/to/index.html` 指定。
@@ -53,7 +53,7 @@ npm run build:all
 Antigravity 原生支持 MCP Apps 侧边栏（`aux_pane`）与全页入口（`global`），推荐以插件目录方式安装，使用 `${PLUGIN_ROOT}` 与 `${PLUGIN_DATA}` 变量消除任何绝对路径硬编码。
 
 ### 方式 A：直接使用预构建插件包（推荐）
-将 `atelier-board-antigravity-plugin-v0.2.0.zip` 直接解压到 `~/.gemini/config/plugins/atelier-board/`。
+将 `atelier-board-antigravity-plugin-v0.3.0.zip` 直接解压到 `~/.gemini/config/plugins/atelier-board/`。
 
 ### 方式 B：从源码手动组装
 1. 创建插件目录 `~/.gemini/config/plugins/atelier-board/`；
@@ -116,7 +116,7 @@ Antigravity 原生支持 MCP Apps 侧边栏（`aux_pane`）与全页入口（`gl
 ## 3. Claude Code
 
 ### 方式 A：直接使用插件包（推荐）
-解压 `atelier-board-claude-code-plugin-v0.2.0.zip`（内置 `${CLAUDE_PLUGIN_ROOT}` 与 `--no-app-tools`），通过插件目录加载 MCP 服务和工作流技能：
+解压 `atelier-board-claude-code-plugin-v0.3.0.zip`（内置 `${CLAUDE_PLUGIN_ROOT}` 与 `--no-app-tools`），通过插件目录加载 MCP 服务和工作流技能：
 
 ```bash
 claude --plugin-dir /path/to/atelier-board-claude-code-plugin
@@ -155,7 +155,7 @@ claude mcp add atelier-board -- node /path/to/atelier-board/server/dist/mcp-serv
 
 ### 桌面端插件（推荐）
 
-解压 `atelier-board-codex-plugin-v0.2.0.zip`（内置 `.agents/plugins/marketplace.json`、`.codex-plugin/plugin.json`、`cwd: "."` 及 `openai/ui` 侧栏与面板元信息），可通过官方 CLI 注册本地市场并安装，也可在桌面端插件市场添加：
+解压 `atelier-board-codex-plugin-v0.3.0.zip`（内置 `.agents/plugins/marketplace.json`、`.codex-plugin/plugin.json`、`cwd: "."` 及 `openai/ui` 侧栏与面板元信息），可通过官方 CLI 注册本地市场并安装，也可在桌面端插件市场添加：
 
 ```bash
 codex plugin marketplace add /path/to/atelier-board-codex-plugin
@@ -186,7 +186,7 @@ args = [
 
 ### 原生侧栏插件（推荐）
 
-解压 `dsh-atelier-board-v0.2.0.zip`，确认插件目录下直接包含 `package.json`。使用 DSH 官方命令（或 `pnpm`）安装到目标 profile：
+解压 `dsh-atelier-board-v0.3.0.zip`，确认插件目录下直接包含 `package.json`。使用 DSH 官方命令（或 `pnpm`）安装到目标 profile：
 
 ```bash
 dsh plugin --profile desktop add /path/to/dsh-atelier-board
@@ -231,7 +231,7 @@ dsh plugin --profile desktop add /path/to/dsh-atelier-board
 
 即使你的对话环境不支持任何 MCP（例如网页版 ChatGPT / Gemini / DeepSeek 网页端），Atelier Board 依然可以独立运行：
 
-- **双击打开**：直接用浏览器打开单文件 `atelier-board-standalone-v0.2.0.html`（或运行 `npm run bridge` 在 `http://127.0.0.1:4173` 打开）；
+- **双击打开**：直接用浏览器打开单文件 `atelier-board-standalone-v0.3.0.html`（或运行 `npm run bridge` 在 `http://127.0.0.1:4173` 打开）；
 - **剪贴板交互**：在画板右侧「手动导出 / 兜底工具」中一键复制语义稿（Markdown）、MOSS 单行 JSON、通用区域 JSON，以及复制/下载 `annotated.png` 与 `reference-sheet.png` 贴给任意 AI；
 - **本地目录同步**：在 Chrome / Edge 中点击「同步到本地目录」（基于 File System Access API），一键将 `atelier-context.md`、`annotated.png`、`reference-sheet.png` 等产物同步到指定目录；当参考图清空或切换输出意图时，画板会自动清理该目录中已失效的托管旧产物。
 

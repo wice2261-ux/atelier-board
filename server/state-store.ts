@@ -11,8 +11,12 @@ import { compileMossLayout, parseMossJsonToDraft } from '../src/core/moss-compil
 import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from '../src/core/prompt-history';
 import { referenceSheetInputs } from '../src/core/reference-sheet';
 import { compileRegionalLayout } from '../src/core/regional-compiler';
+import { scaleSketchStroke, simplifySketchPoints } from '../src/core/sketch';
+import { computeVectorAnchor, reconcileVectorsForCanvas, resolveAnchoredPoint } from '../src/core/vector-anchors';
 import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, isValidRegionStrength, MAX_CANVAS_EDGE, MAX_REGION_STRENGTH,
   MAX_PROMPT_LENGTH, MAX_PROMPT_LORAS, MIN_REGION_STRENGTH, PROMPT_LANGUAGE_KEYS, TARGET_MODEL_KEYS, createId, createInitialDocument, resolveBoardLocale, resolveOpenItems,
+  CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_KEYS, MAX_HORIZON_ROLL,
+  MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, SHOT_SIZE_KEYS, SKETCH_KIND_KEYS, clampPoint, normalizeFacingYaw,
   type AtelierBoardDocument, type BoardLocale, type BoardVector, type CritiqueSourceContext, type DraftElement } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { translator } from '../src/i18n';
@@ -56,6 +60,19 @@ export const draftInput = z.object({
   }).optional().describe('Optional target image model preset and prompt language preference.'),
   canvas: z.object({ width: z.number().int().positive().max(MAX_CANVAS_EDGE, CANVAS_SIZE_ERROR), height: z.number().int().positive().max(MAX_CANVAS_EDGE, CANVAS_SIZE_ERROR) })
     .refine(({ width, height }) => isValidCanvasSize(width, height), CANVAS_SIZE_ERROR).optional(),
+  camera: z.object({
+    shotSize: z.enum(SHOT_SIZE_KEYS).optional(),
+    angle: z.enum(CAMERA_ANGLE_KEYS).optional(),
+    lens: z.enum(LENS_FEEL_KEYS).optional(),
+    dof: z.enum(DOF_MODE_KEYS).optional(),
+    focusElementIndex: z.number().int().min(1).optional().describe('Optional 1-based element index to focus on.'),
+    horizon: z.object({
+      enabled: z.boolean(),
+      y: z.number().min(0).max(1),
+      rollDeg: z.number().min(-MAX_HORIZON_ROLL).max(MAX_HORIZON_ROLL).optional(),
+      vanishingPointX: z.number().min(0).max(1).optional(),
+    }).optional(),
+  }).optional().describe('Optional camera framing, depth of field, focus element index, horizon line, and 1-point vanishing point.'),
   summary: z.object({
     caption: z.string().optional(), visualFocus: z.string().optional(),
     feeling: z.string().optional(), meta: z.array(z.string()).optional(),
@@ -65,6 +82,8 @@ export const draftInput = z.object({
     label: z.string(), caption: z.string().optional(), text: z.string().optional(),
     bbox: z.array(z.number()).length(4).describe('Bounding box [x1, y1, x2, y2] in absolute pixels with a top-left origin. Requires x1 < x2 and y1 < y2. Use absolute coordinates here instead of centered MOSS yxyx coordinates.'),
     rotation: z.number().min(-180).max(180).optional().describe('Optional clockwise rotation in degrees around the box center (-180 to 180).'),
+    facingYaw: z.number().min(-180).max(180).optional()
+      .describe('Optional horizontal facing yaw in degrees (-180 to 180; 0 faces camera, negative turns left, positive turns right, 180 faces away).'),
     strength: z.number().min(MIN_REGION_STRENGTH).max(MAX_REGION_STRENGTH).optional()
       .describe('Optional regional strength (0.1 to 2.0, defaults to 1.0) for Regional Area output.'),
     locked: z.boolean().optional(),
@@ -76,8 +95,51 @@ export const draftInput = z.object({
     from: z.array(z.number()).length(2).describe('Arrow start [x, y] in absolute pixels with a top-left origin.'),
     to: z.array(z.number()).length(2).describe('Arrow end [x, y] in absolute pixels with a top-left origin.'),
     depthHint: z.enum(['neutral', 'toward-camera', 'away-from-camera']).optional(),
+    lightTemp: z.enum(LIGHT_TEMP_KEYS).optional(),
+    lightQuality: z.enum(LIGHT_QUALITY_KEYS).optional(),
+    lightColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('Optional #RRGGBB hex light tint when kind is light.'),
+    fromElementIndex: z.number().int().min(1).optional().describe('Optional 1-based element index to anchor the arrow start.'),
+    toElementIndex: z.number().int().min(1).optional().describe('Optional 1-based element index to anchor the arrow end.'),
   })).optional().describe('Optional composition arrows for key light, gaze, or direction. Both endpoints are [x, y] in pixels with a top-left origin.'),
+  sketches: z.array(z.object({
+    kind: z.enum(SKETCH_KIND_KEYS).optional(),
+    label: z.string().max(500).optional(),
+    comment: z.string().max(2000).optional(),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    points: z.array(z.object({ x: z.number(), y: z.number() })).min(2).max(200)
+      .describe('Stroke polyline points in canvas pixels (simplified to at most 64 points).'),
+  })).max(MAX_SKETCH_STROKES).optional().describe('Optional freehand flow curves or contour sketches.'),
 });
+
+function carryDraftAnnotations(current: AtelierBoardDocument, canvas: AtelierBoardDocument['canvas'], elements: DraftElement[]) {
+  let { camera, sketches } = current;
+  const resized = canvas.width !== current.canvas.width || canvas.height !== current.canvas.height;
+  const vectors = resized || elements !== current.draftElements
+    ? reconcileVectorsForCanvas(current.vectors, elements, current.critique.items, current.canvas, canvas) : current.vectors;
+  if (elements !== current.draftElements) {
+    const ids = new Set(elements.map(element => element.id));
+    if (camera?.focusElementId && !ids.has(camera.focusElementId)) {
+      camera = { ...camera };
+      delete camera.focusElementId;
+    }
+  }
+  if (resized) {
+    sketches = sketches?.map(stroke => scaleSketchStroke(stroke, current.canvas, canvas));
+  }
+  return {
+    ...(camera !== undefined && { camera }),
+    ...(vectors !== undefined && { vectors }),
+    ...(sketches !== undefined && { sketches }),
+  };
+}
+
+function indexedDraftElement(elements: DraftElement[], index: number, field: string, locale: BoardLocale): DraftElement {
+  const element = elements[index - 1];
+  if (!element) throw new Error(locale === 'en'
+    ? `${field} index ${index} is outside the draft element range (count: ${elements.length})`
+    : `${field} 索引 ${index} 超出草案元素范围（共 ${elements.length} 个元素）`);
+  return element;
+}
 
 export const agentPromptInput = z.object({
   positivePrompt: z.string().max(MAX_PROMPT_LENGTH).trim().min(1).describe('Full updated positive prompt in the requested language (English, Chinese, or mixed). Accepts MOSS JSON.'),
@@ -389,12 +451,20 @@ export class StateStore {
         ? `Element ${index + 1} strength must be between ${MIN_REGION_STRENGTH} and ${MAX_REGION_STRENGTH}`
         : `第 ${index + 1} 个元素的区域强度须在 ${MIN_REGION_STRENGTH} 到 ${MAX_REGION_STRENGTH} 之间`);
     });
-    input.vectors?.forEach(({ from, to }, index) => {
-      if (from[0] === to[0] && from[1] === to[1]) throw new Error(english ? `Arrow ${index + 1} must have distinct endpoints` : `第 ${index + 1} 个矢量箭头的起点与终点不能重合`);
-    });
     const fallbackCanvas = { ...current.canvas, ...input.canvas };
     if (!isValidCanvasSize(fallbackCanvas.width, fallbackCanvas.height)) throw new Error(canvasSizeError(locale));
     const imported = input.mossJson === undefined ? undefined : parseMossJsonToDraft(input.mossJson, fallbackCanvas, locale);
+    const canvas = imported?.canvas ?? fallbackCanvas;
+    const draftElements = input.elements?.map(({ rotation, strength, facingYaw, ...element }, index) => {
+      const roundedStrength = strength === undefined ? undefined : Math.round(strength * 100) / 100;
+      return {
+        ...element, ...(rotation !== undefined && rotation !== 0 ? { rotation } : {}),
+        ...(roundedStrength !== undefined && roundedStrength !== 1 ? { strength: roundedStrength } : {}),
+        ...(facingYaw !== undefined && { facingYaw: normalizeFacingYaw(facingYaw) }),
+        bbox: element.bbox as DraftElement['bbox'], id: createId('el'), kind: element.kind ?? (element.text ? 'text' : 'subject'),
+        caption: element.caption ?? '', locked: element.locked ?? false, zIndex: index + 1,
+      } satisfies DraftElement;
+    }) ?? imported?.elements ?? current.draftElements;
     const profile = input.promptProfile;
     const customModel = profile?.targetModel === 'custom' ? profile.customModel?.trim() : undefined;
     const document: AtelierBoardDocument = {
@@ -406,26 +476,61 @@ export class StateStore {
         ...(customModel && { customModel }),
       } }),
       outputIntent: input.outputIntent ?? (imported ? 'moss-layout-json' : current.outputIntent),
-      canvas: imported?.canvas ?? fallbackCanvas,
+      canvas,
       summary: {
         ...current.summary,
         ...(imported && { meta: imported.summaryMeta, caption: imported.summaryCaption }),
         ...input.summary,
       },
-      draftElements: input.elements?.map(({ rotation, strength, ...element }, index) => {
-        const roundedStrength = strength === undefined ? undefined : Math.round(strength * 100) / 100;
-        return {
-          ...element, ...(rotation !== undefined && rotation !== 0 ? { rotation } : {}),
-          ...(roundedStrength !== undefined && roundedStrength !== 1 ? { strength: roundedStrength } : {}),
-          bbox: element.bbox as DraftElement['bbox'], id: createId('el'), kind: element.kind ?? (element.text ? 'text' : 'subject'),
-          caption: element.caption ?? '', locked: element.locked ?? false, zIndex: index + 1,
-        };
-      }) ?? imported?.elements ?? current.draftElements,
-      vectors: input.vectors?.map(vector => ({
-        ...vector, id: createId('vector'), kind: vector.kind ?? 'direction', comment: vector.comment ?? '',
-        from: vector.from as BoardVector['from'], to: vector.to as BoardVector['to'],
-      })) ?? current.vectors,
+      draftElements,
+      ...carryDraftAnnotations(current, canvas, draftElements),
     };
+    if (input.camera) {
+      const { shotSize, angle, lens, dof, horizon, focusElementIndex } = input.camera;
+      const focusElementId = focusElementIndex === undefined ? undefined
+        : indexedDraftElement(draftElements, focusElementIndex, 'focusElementIndex', locale).id;
+      document.camera = [shotSize, angle, lens, dof].some(value => value && value !== 'auto') || horizon?.enabled || focusElementId
+        ? { shotSize, angle, lens, dof, horizon, focusElementId } : undefined;
+    }
+    if (input.vectors) {
+      const endpoint = (point: BoardVector['from'], index: number | undefined, field: string) => {
+        if (index === undefined) return { point, anchor: undefined };
+        const { bbox, rotation, id } = indexedDraftElement(draftElements, index, field, locale);
+        // 框外端点先投影到旋转框，再按画幅边界限制坐标。
+        const anchor = computeVectorAnchor(point, bbox, rotation, id, Infinity)!;
+        return { point: clampPoint(resolveAnchoredPoint(bbox, rotation, anchor), canvas.width, canvas.height), anchor };
+      };
+      document.vectors = input.vectors.map((vector, index) => {
+        const { label, kind = 'direction', comment = '', depthHint, fromElementIndex, toElementIndex, lightTemp, lightQuality, lightColor } = vector;
+        const { point: from, anchor: fromAnchor } = endpoint(vector.from as BoardVector['from'], fromElementIndex, 'fromElementIndex');
+        const { point: to, anchor: toAnchor } = endpoint(vector.to as BoardVector['to'], toElementIndex, 'toElementIndex');
+        if (from[0] === to[0] && from[1] === to[1]) {
+          throw new Error(english ? `Arrow ${index + 1} must have distinct endpoints after resolving anchors`
+            : `第 ${index + 1} 个矢量箭头解析锚点后，起点与终点不能重合`);
+        }
+        return {
+          id: createId('vector'), label, kind, comment, depthHint, from, to,
+          fromAnchor, toAnchor,
+          ...(kind === 'light' && {
+            lightTemp: lightTemp === 'auto' ? undefined : lightTemp,
+            lightQuality: lightQuality === 'auto' ? undefined : lightQuality,
+            lightColor,
+          }),
+        };
+      });
+    }
+    if (input.sketches) {
+      document.sketches = input.sketches.map(({ points, kind = 'flow', label = '', comment = '', color }, index) => {
+        const clamped = points.map(({ x, y }) => clampPoint([x, y], canvas.width, canvas.height));
+        const simplified = simplifySketchPoints(clamped, 4, MAX_SKETCH_POINTS);
+        const [first] = simplified;
+        if (!simplified.some(([x, y]) => x !== first[0] || y !== first[1])) {
+          throw new Error(english ? `Sketch ${index + 1} must contain at least two distinct points on the canvas`
+            : `第 ${index + 1} 条草图笔画须在画布内包含至少两个不同的点`);
+        }
+        return { id: createId('sketch'), kind, label, comment, color, points: simplified };
+      });
+    }
     return this.update(previous, parseDocument(JSON.stringify(document), locale), 'mcp');
   }
 
@@ -457,11 +562,12 @@ export class StateStore {
       history = appendPromptHistory(history, createPromptHistoryEntry(previousContext, { round: critique.round, imageName }));
     }
     history = appendPromptHistory(history, createPromptHistoryEntry(context, { round: nextRound, imageName, note: revisionNote }));
-    return this.update(previous, {
+    const nextDoc: AtelierBoardDocument = {
       ...current,
       canvas: blueprint?.canvas ?? current.canvas,
       draftElements: blueprint?.elements ?? current.draftElements,
       ...(blueprint && {
+        ...carryDraftAnnotations(current, blueprint.canvas, blueprint.elements),
         summary: { ...current.summary, meta: blueprint.summaryMeta, caption: blueprint.summaryCaption },
         outputIntent: 'moss-layout-json',
       }),
@@ -473,7 +579,9 @@ export class StateStore {
         sourceContext: context,
         history,
       },
-    }, 'mcp', { agentPromptNote: revisionNote });
+    };
+    const validated = parseDocument(JSON.stringify(nextDoc), resolveBoardLocale(current.locale));
+    return this.update(previous, validated, 'mcp', { agentPromptNote: revisionNote });
   }
 
   setMode(mode?: AtelierBoardDocument['mode']): BoardState {
@@ -497,6 +605,8 @@ export class StateStore {
       || (document.mode === 'draft' && document.outputIntent !== previous.outputIntent)
       || !isDeepStrictEqual(document.canvas, previous.canvas)
       || !isDeepStrictEqual(document.draftElements, previous.draftElements)
+      || !isDeepStrictEqual(document.camera, previous.camera)
+      || !isDeepStrictEqual(document.sketches ?? [], previous.sketches ?? [])
       || !isDeepStrictEqual(document.vectors ?? [], previous.vectors ?? [])
       || !isDeepStrictEqual(document.critique.items, previous.critique.items);
     const hasReferences = Boolean(document.references?.length);

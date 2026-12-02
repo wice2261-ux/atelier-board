@@ -73,7 +73,22 @@ describe('DeepSeek Harness 原生画板插件', () => {
           customModel: { type: 'string' },
           promptLanguage: { type: 'string', enum: ['auto', 'en', 'zh'] },
         } },
-        elements: { items: { properties: { strength: { type: 'number' } } } },
+        camera: { properties: {
+          shotSize: { type: 'string' }, angle: { type: 'string' }, lens: { type: 'string' }, dof: { type: 'string' },
+          focusElementIndex: { type: 'integer' },
+          horizon: { properties: {
+            enabled: { type: 'boolean' }, y: { type: 'number' }, rollDeg: { type: 'number' }, vanishingPointX: { type: 'number' },
+          } },
+        } },
+        elements: { items: { properties: { strength: { type: 'number' }, facingYaw: { type: 'number' } } } },
+        vectors: { items: { properties: {
+          fromElementIndex: { type: 'integer' }, toElementIndex: { type: 'integer' },
+          lightTemp: { type: 'string' }, lightQuality: { type: 'string' }, lightColor: { type: 'string' },
+        } } },
+        sketches: { items: { properties: {
+          kind: { type: 'string' }, label: { type: 'string' }, comment: { type: 'string' }, color: { type: 'string' },
+          points: { type: 'array', items: { properties: { x: { type: 'number' }, y: { type: 'number' } } } },
+        } } },
       } });
       expect(sync.parameters).toMatchObject({ properties: {
         positivePrompt: { description: expect.stringContaining('English, Chinese, or mixed') },
@@ -100,8 +115,11 @@ describe('DeepSeek Harness 原生画板插件', () => {
     const draft = {
       summary: { caption: '雾中的海边' },
       promptProfile: { targetModel: 'flux', promptLanguage: 'zh' },
-      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128], rotation: 25, strength: 1.25 }],
-      vectors: [{ label: '光束', from: [0, 0], to: [16, 32] }],
+      camera: { focusElementIndex: 1, horizon: { enabled: true, y: 0.5, vanishingPointX: 0.7 } },
+      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128], rotation: 25, strength: 1.25, facingYaw: 45 }],
+      vectors: [{ label: '光束', kind: 'light', from: [0, 0], to: [16, 32], fromElementIndex: 1, toElementIndex: 1,
+        lightQuality: 'soft', lightTemp: 'warm', lightColor: '#FFCC88' }],
+      sketches: [{ points: [{ x: 0, y: 0 }, { x: 16, y: 32 }] }],
     };
     const prompt = {
       positivePrompt: '雾中的灯塔', negativePrompt: 'heavy rain',

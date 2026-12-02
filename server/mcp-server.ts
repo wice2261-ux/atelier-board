@@ -67,6 +67,7 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
         schemaVersion: document.schemaVersion, mode, canvas, outputIntent,
         ...(document.locale && { locale: document.locale }),
         draftElementCount: draftElements.length,
+        sketchCount: document.sketches?.length ?? 0,
         critique: {
           round: critique.round, imageName: critique.imageName?.slice(0, 512),
           imageNaturalWidth: critique.imageNaturalWidth, imageNaturalHeight: critique.imageNaturalHeight,

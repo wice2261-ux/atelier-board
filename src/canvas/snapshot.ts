@@ -1,9 +1,11 @@
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
+import { translator } from '../i18n';
 import { referenceSheetInputs } from '../core/reference-sheet';
-import { draftOrder, openItems, draftKindLabel, referenceRoleShortLabel, resolveBoardLocale, vectorKindLabel,
+import { facingYawShortLabel, draftOrder, openItems, draftKindLabel, referenceRoleShortLabel, resolveBoardLocale, vectorKindLabel,
   clampBBox, normalizeRotation, rotatedBBoxBounds, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, canvasSizeError, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
-import { badgeMetrics, boxRect, colors, critiqueOpShortLabel, draftKinds, GRID, moveArrow, placeBadge,
+import { boxCenter, facingIndicatorGeometry, horizonColor, horizonLabel, horizonLineGeometry,
+  sketchColors, sketchCurves, sketchTipHead, annotationBadgeUnit, badgeMetrics, boxRect, colors, critiqueOpShortLabel, draftKinds, GRID, moveArrow, placeBadge,
   vectorAppearance, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from './geometry';
 
 export interface SnapshotOptions {
@@ -27,7 +29,7 @@ function drawVector(ctx: CanvasRenderingContext2D, vector: ReferenceSourceVector
   ctx.lineTo(...style.shaftEnd);
   if (style.glowWidth > 0) {
     ctx.lineWidth = style.glowWidth;
-    ctx.globalAlpha = 0.23;
+    ctx.globalAlpha = style.glowOpacity;
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
@@ -35,6 +37,20 @@ function drawVector(ctx: CanvasRenderingContext2D, vector: ReferenceSourceVector
   ctx.setLineDash(style.dash);
   ctx.stroke();
   ctx.setLineDash([]);
+  for (const [x, y] of style.railOffsets) {
+    ctx.lineWidth = unit;
+    ctx.beginPath();
+    ctx.moveTo(from[0] + x, from[1] + y);
+    ctx.lineTo(style.shaftEnd[0] + x, style.shaftEnd[1] + y);
+    ctx.stroke();
+  }
+  if (style.hardAccent) {
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = unit;
+    ctx.stroke();
+    ctx.strokeStyle = style.color;
+    ctx.lineWidth = style.shaftWidth;
+  }
 
   ctx.beginPath();
   ctx.moveTo(...style.head[0]);
@@ -79,6 +95,13 @@ function rotateAroundBox(ctx: CanvasRenderingContext2D, box: BBoxXYXY, rotation?
   ctx.translate(-cx, -cy);
 }
 
+function strokeSegment(ctx: CanvasRenderingContext2D, a: Point, b: Point) {
+  ctx.beginPath();
+  ctx.moveTo(...a);
+  ctx.lineTo(...b);
+  ctx.stroke();
+}
+
 async function decodeReference(asset: ReferenceAsset): Promise<HTMLImageElement | undefined> {
   try {
     const image = new Image();
@@ -102,7 +125,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   const english = locale === 'en';
   const { width, height } = doc.canvas;
   if (!isValidCanvasSize(width, height)) throw new Error(canvasSizeError(locale));
-  const exportUnit = Math.max(1, Math.min(width, height) / 720);
+  const exportUnit = annotationBadgeUnit(doc.canvas);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -167,6 +190,12 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     const rect = boxRect(box);
     ctx.save();
     rotateAroundBox(ctx, box, rotation);
+    if (reference.flipX || reference.flipY) {
+      const [cx, cy] = boxCenter(box);
+      ctx.translate(cx, cy);
+      ctx.scale(reference.flipX ? -1 : 1, reference.flipY ? -1 : 1);
+      ctx.translate(-cx, -cy);
+    }
     ctx.globalAlpha = reference.opacity;
     ctx.drawImage(image, x1, y1, x2 - x1, y2 - y1, rect.x, rect.y, rect.width, rect.height);
     ctx.restore();
@@ -191,6 +220,64 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       for (let y = GRID; y < height; y += GRID) { ctx.moveTo(0, y); ctx.lineTo(width, y); }
       ctx.stroke();
     }
+  }
+
+  const horizon = doc.camera?.horizon;
+  if (horizon?.enabled) {
+    const { start, end, vp, rays } = horizonLineGeometry(horizon, width, height);
+    ctx.save();
+    ctx.strokeStyle = ctx.fillStyle = horizonColor;
+    ctx.lineWidth = exportUnit;
+    ctx.globalAlpha = 0.16;
+    for (const [a, b] of rays) strokeSegment(ctx, a, b);
+    ctx.globalAlpha = 0.8;
+    ctx.setLineDash([8 * exportUnit, 5 * exportUnit]);
+    strokeSegment(ctx, start, end);
+    ctx.setLineDash([]);
+    if (vp) {
+      ctx.beginPath();
+      ctx.arc(...vp, 5 * exportUnit, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.font = `${12 * exportUnit}px system-ui, sans-serif`;
+    ctx.fillText(horizonLabel(horizon, translator(locale)('horizon')), 6 * exportUnit, Math.max(14 * exportUnit, Math.min(height - 4 * exportUnit, start[1] - 5 * exportUnit)));
+    ctx.restore();
+  }
+
+  function frameMarks(box: BBoxXYXY, rotation: number | undefined, focused: boolean, yaw?: number) {
+    if (!focused && yaw === undefined) return;
+    const { x, y, width, height } = boxRect(box);
+    const unit = Math.min(exportUnit, width / 58, height / 40);
+    ctx!.save();
+    rotateAroundBox(ctx!, box, rotation);
+    ctx!.fillStyle = '#f8fafc';
+    ctx!.textBaseline = 'alphabetic';
+    if (focused) {
+      ctx!.textAlign = 'right';
+      ctx!.font = `${15 * unit}px system-ui, sans-serif`;
+      ctx!.fillText('◎', x + width - 4 * unit, y + 15 * unit);
+    }
+    if (yaw !== undefined) {
+      ctx!.translate(x + 12 * unit, y + height - 12 * unit);
+      const { shoulders, tip } = facingIndicatorGeometry(yaw, 8 * unit);
+      ctx!.beginPath();
+      ctx!.arc(0, 0, 8 * unit, 0, Math.PI * 2);
+      ctx!.fillStyle = '#181921';
+      ctx!.fill();
+      ctx!.strokeStyle = '#f8fafc';
+      ctx!.lineWidth = unit;
+      ctx!.stroke();
+      strokeSegment(ctx!, ...shoulders);
+      ctx!.strokeStyle = horizonColor;
+      ctx!.lineWidth = 2 * unit;
+      strokeSegment(ctx!, [0, 0], tip);
+      ctx!.fillStyle = '#f8fafc';
+      ctx!.textAlign = 'left';
+      ctx!.font = `${11 * unit}px system-ui, sans-serif`;
+      ctx!.fillText(facingYawShortLabel(yaw, locale), 11 * unit, 4 * unit);
+    }
+    ctx!.restore();
   }
 
   function frame(box: BBoxXYXY, color: string, dashed = false, fill = true, rotation?: number, crossed = false) {
@@ -253,6 +340,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   if (draft) {
     layers.forEach(({ layer }) => frame(layer.bbox, errors.has(layer.id) ? colors.fix : colors[layer.kind], errors.has(layer.id), !layer.reference, layer.rotation));
     layers.forEach(({ layer }) => {
+      frameMarks(layer.bbox, layer.rotation, doc.camera?.focusElementId === layer.id, layer.facingYaw);
       if (layer.kind === 'text' && layer.text) {
         const rect = boxRect(layer.bbox);
         ctx.save();
@@ -294,8 +382,12 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     items.forEach(item => {
       const color = colors[item.op];
       frame(item.actualBbox, color, item.op === 'move', item.op === 'remove' || !item.reference?.visible, item.actualRotation, item.op === 'remove');
-      if (item.op !== 'move' || !item.targetBbox) return;
+      if (item.op !== 'move' || !item.targetBbox) {
+        frameMarks(item.actualBbox, item.actualRotation, false, item.targetFacingYaw);
+        return;
+      }
       frame(item.targetBbox, color, false, !item.reference?.visible, item.targetRotation);
+      frameMarks(item.targetBbox, item.targetRotation, false, item.targetFacingYaw);
       const { start, end, angle } = moveArrow(item.actualBbox, item.targetBbox);
       if (start[0] === end[0] && start[1] === end[1]) return;
       ctx.beginPath();
@@ -316,6 +408,28 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   }
   const vectors = doc.vectors ?? [];
   vectors.forEach(vector => drawVector(ctx, vector, exportUnit));
+  for (const { kind, points, color } of doc.sketches ?? []) {
+    if (points.length < 2) continue;
+    ctx.save();
+    ctx.strokeStyle = ctx.fillStyle = color ?? sketchColors[kind];
+    ctx.lineWidth = 2.5 * exportUnit;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(...points[0]);
+    if (points.length === 2) ctx.lineTo(...points[1]);
+    for (const [control, end] of sketchCurves(points)) ctx.quadraticCurveTo(...control, ...end);
+    ctx.stroke();
+    const head = kind === 'flow' ? sketchTipHead(points, exportUnit) : undefined;
+    if (head) {
+      ctx.beginPath();
+      ctx.moveTo(...head[0]);
+      ctx.lineTo(...head[1]);
+      ctx.lineTo(...head[2]);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
   if (draft) {
     layers.forEach(({ layer, number }) => {
       const color = errors.has(layer.id) ? colors.fix : colors[layer.kind];
@@ -332,6 +446,11 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     });
   }
   vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, english ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorColors[vector.kind]));
+  (doc.sketches ?? []).forEach(({ kind, points, color }, index) => {
+    if (!points.length) return;
+    const [x, y] = points[0];
+    badge([x, y, x, y], `S${index + 1}`, '', color ?? sketchColors[kind]);
+  });
   return exportPng(canvas, locale);
 }
 

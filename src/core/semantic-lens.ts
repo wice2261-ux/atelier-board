@@ -29,11 +29,20 @@ import {
   targetModelLabel,
   targetModelSyntaxHint,
   promptLanguageLabel,
+  shotSizeLabel,
+  cameraAngleLabel,
+  lensFeelLabel,
+  dofModeLabel,
+  describeFacingYaw,
+  lightTempLabel,
+  lightQualityLabel,
+  sketchKindLabel,
   type BoardLocale,
 } from './schema';
 import { parseSourceMossDraft } from './comfy-metadata';
 import { compileMossLayout } from './moss-compiler';
 import { compileRegionalLayout } from './regional-compiler';
+import { describeSketchGeometry } from './sketch';
 
 
 export function describeRotation(rotation: number | undefined, locale: BoardLocale): string {
@@ -104,6 +113,13 @@ function orderedReferences(doc: AtelierBoardDocument) {
   return [...(doc.references ?? [])].sort((a, b) => a.code.localeCompare(b.code));
 }
 
+function referenceFlipLabels(reference: ReferenceClipBinding | undefined, locale: BoardLocale): string[] {
+  const labels: string[] = [];
+  if (reference?.flipX) labels.push(locale === 'en' ? 'Flipped H' : '水平镜像');
+  if (reference?.flipY) labels.push(locale === 'en' ? 'Flipped V' : '垂直翻转');
+  return labels;
+}
+
 function referenceTag(doc: AtelierBoardDocument, assetId: string | undefined, reference?: ReferenceClipBinding) {
   const asset = doc.references?.find(asset => asset.id === assetId);
   if (!asset) return '';
@@ -111,7 +127,8 @@ function referenceTag(doc: AtelierBoardDocument, assetId: string | undefined, re
   const english = locale === 'en';
   const dimension = reference && reference.role !== 'none' ? ` · ${referenceRoleShortLabel(reference.role, locale)}` : '';
   const hidden = reference?.visible === false ? ` · ${english ? 'Hidden on canvas' : HIDDEN_REFERENCE}` : '';
-  return ` [${english ? 'Ref' : '参考 Ref'} ${asset.code}${dimension}${hidden}]`;
+  const flips = referenceFlipLabels(reference, locale).map(label => ` · ${label}`).join('');
+  return ` [${english ? 'Ref' : '参考 Ref'} ${asset.code}${dimension}${hidden}${flips}]`;
 }
 
 const DRAFT_MODE_EN: Record<AtelierBoardDocument['outputIntent'], string> = {
@@ -136,6 +153,51 @@ function draftReferenceTag(doc: AtelierBoardDocument, { reference }: DraftElemen
 
 function critiqueReferenceTag(doc: AtelierBoardDocument, { reference, referenceAssetId }: CritiqueItem) {
   return referenceTag(doc, reference?.assetId ?? referenceAssetId, reference);
+}
+
+function numberedLabel(element: Pick<DraftElement, 'label'>, index: number, fallback: string): string {
+  return `#${index + 1} ${element.label.trim() || fallback}`;
+}
+
+function appendCameraSection(lines: string[], doc: AtelierBoardDocument, locale: BoardLocale) {
+  const camera = doc.camera;
+  if (!camera) return;
+  const english = locale === 'en';
+  const { shotSize, angle, lens, dof, focusElementId, horizon } = camera;
+  const fields: string[] = [];
+  const add = (label: string, value: string) => fields.push(label + (english ? ': ' : '：') + value);
+  if (shotSize && shotSize !== 'auto') add(english ? 'Shot size' : '景别', shotSizeLabel(shotSize, locale));
+  if (angle && angle !== 'auto') add(english ? 'Camera angle' : '机位俯仰', cameraAngleLabel(angle, locale));
+  if (lens && lens !== 'auto') add(english ? 'Lens feel' : '焦段感', lensFeelLabel(lens, locale));
+  if (dof && dof !== 'auto') add(english ? 'Depth of field' : '景深', dofModeLabel(dof, locale));
+  if (focusElementId) {
+    const layers = draftOrder(doc);
+    const index = layers.findIndex(element => element.id === focusElementId);
+    if (index >= 0) add(english ? 'Focus' : '对焦', numberedLabel(layers[index], index, english ? 'Untitled' : '未命名'));
+  }
+  if (horizon?.enabled) {
+    const percent = (ratio: number) => `${Math.round(ratio * 1000) / 10}%`;
+    const pitch = horizon.y < 0.45 ? (english ? 'downward tilt' : '俯拍倾向')
+      : horizon.y > 0.55 ? (english ? 'upward tilt' : '仰拍倾向')
+        : (english ? 'near-level tilt' : '接近平视');
+    add(english ? 'Horizon' : '视平线', english ? `${percent(horizon.y)} down from the top (${pitch})`
+      : `距画幅顶部 ${percent(horizon.y)}（${pitch}）`);
+    if (horizon.rollDeg !== undefined) add(english ? 'Dutch angle' : '荷兰角', signedDegrees(horizon.rollDeg));
+    if (horizon.vanishingPointX !== undefined) {
+      const x = percent(horizon.vanishingPointX);
+      add(english ? 'One-point vanishing point' : '单点灭点',
+        english ? `${x} from the left along the horizon` : `沿视平线在距画幅左缘 ${x} 处汇聚`);
+    }
+  }
+  if (fields.length) {
+    lines.push('', english ? '### Camera and Perspective' : '### 摄影与透视', ...fields.map(field => `- ${field}`));
+  }
+}
+
+function appendDraftFacing(lines: string[], element: DraftElement, locale: BoardLocale) {
+  if (element.facingYaw !== undefined) {
+    lines.push(`${locale === 'en' ? '   - Subject facing: ' : '   - 主体水平朝向：'}${describeFacingYaw(element.facingYaw, locale)}`);
+  }
 }
 
 /**
@@ -193,6 +255,10 @@ export function buildCompactSubmissionSummary(doc: AtelierBoardDocument, overrid
     const kind = english ? vectorKindLabel(vector.kind, locale) : VECTOR_KIND_LABELS[vector.kind];
     lines.push(`- V${index + 1} [${kind}] ${oneLine(vector.label) || (english ? 'Untitled' : '未命名')} · ${direction}`);
   });
+  doc.sketches?.forEach((stroke, index) => {
+    const label = oneLine(stroke.label) || (english ? 'Untitled' : '未命名');
+    lines.push(`- S${index + 1} [${sketchKindLabel(stroke.kind, locale)}] ${label} · ${describeSketchGeometry(stroke, width, height, locale)}`);
+  });
   const references = orderedReferences(doc);
   if (references.length) {
     const items = openItems(doc);
@@ -225,6 +291,13 @@ function appendVectorsSection(lines: string[], doc: AtelierBoardDocument) {
   const locale = resolveBoardLocale(doc.locale);
   const english = locale === 'en';
   const { width, height } = doc.canvas;
+  const entries = doc.mode === 'draft' ? draftOrder(doc) : openItems(doc);
+  const entryIndex = new Map(entries.map((entry, index) => [entry.id, index]));
+  const anchorLabel = (id: string | undefined) => {
+    const index = id === undefined ? undefined : entryIndex.get(id);
+    const fallback = doc.mode === 'draft' ? (english ? 'Untitled' : '未命名') : (english ? 'Local area' : '局部区域');
+    return index === undefined ? undefined : numberedLabel(entries[index], index, fallback);
+  };
   lines.push('', english ? '### Lighting, Gaze, and Direction (Vector Arrows V1, V2, …)' : '### 光影、视线与物体指向（矢量箭头，对应标注图 V1/V2…）');
   doc.vectors.forEach((vector, index) => {
     const kind = english ? vectorKindLabel(vector.kind, locale) : VECTOR_KIND_LABELS[vector.kind];
@@ -234,6 +307,40 @@ function appendVectorsSection(lines: string[], doc: AtelierBoardDocument) {
       `${english ? '  - Endpoints: ' : '  - 起止坐标：'}\`[${vector.from.join(', ')}]\` → \`[${vector.to.join(', ')}]\``,
       `${english ? '  - Note: ' : '  - 说明：'}${vector.comment.trim() || (english ? '(none)' : '（未填写）')}`,
     );
+    const from = anchorLabel(vector.fromAnchor?.elementId);
+    const to = anchorLabel(vector.toAnchor?.elementId);
+    if (from || to) {
+      lines.push(`${english ? '  - Anchored: ' : '  - 绑定关系：'}${from ?? (english ? 'Start' : '起点')} → ${to ?? (english ? 'End' : '终点')}`);
+    }
+    if (doc.mode === 'draft' && vector.kind === 'gaze' && vector.fromAnchor) {
+      const subject = doc.draftElements.find(element => element.id === vector.fromAnchor?.elementId);
+      if (subject?.facingYaw !== undefined) {
+        lines.push(english ? '  - Treat body orientation and gaze direction separately (e.g. looking back or turning the head).'
+          : '  - 分别处理身体朝向与视线指向（如回眸或转头）。');
+      }
+    }
+    if (vector.kind === 'light') {
+      const { lightTemp, lightQuality, lightColor } = vector;
+      const character = [
+        lightTemp && lightTemp !== 'auto' ? lightTempLabel(lightTemp, locale) : '',
+        lightQuality && lightQuality !== 'auto' ? lightQualityLabel(lightQuality, locale) : '',
+        lightColor,
+      ].filter(Boolean);
+      if (character.length) lines.push(`${english ? '  - Light character: ' : '  - 光色与光质：'}${character.join(' · ')}`);
+    }
+  });
+}
+
+function appendSketchesSection(lines: string[], doc: AtelierBoardDocument) {
+  if (!doc.sketches?.length) return;
+  const locale = resolveBoardLocale(doc.locale);
+  const english = locale === 'en';
+  const { width, height } = doc.canvas;
+  lines.push('', english ? '### Freehand Sketches & Flow Curves (S1, S2, … on Annotated Image)' : '### 构图草图与动线（对应标注图 S1/S2…）');
+  doc.sketches.forEach((stroke, index) => {
+    lines.push(`- **S${index + 1} [${sketchKindLabel(stroke.kind, locale)}] ${stroke.label.trim() || (english ? 'Untitled' : '未命名')}**`,
+      `  - ${describeSketchGeometry(stroke, width, height, locale)}`);
+    if (stroke.comment.trim()) lines.push(`${english ? '  - Note: ' : '  - 说明：'}${stroke.comment.trim()}`);
   });
 }
 
@@ -257,10 +364,22 @@ function appendReferencesSection(lines: string[], doc: AtelierBoardDocument) {
         : `${english ? 'Partial crop' : '局部区'} · ${describeSpatialPosition(cropBbox, naturalWidth, naturalHeight, locale)}`;
       const position = visible ? describePlacement(box, rotation, width, height, locale) : hiddenReferenceText(reference, locale);
       const dimension = role === 'none' ? '' : ` · ${referenceRoleLabel(role, locale)}`;
-      lines.push(english ? `  - ${title}${dimension} · Crop: ${crop} · Canvas placement: ${position}`
-        : `  - ${title}${dimension} · 裁剪区：${crop} · 主画布落位：${position}`);
+      const flips = referenceFlipLabels(reference, locale).map(label => ` · ${label}`).join('');
+      lines.push(english ? `  - ${title}${dimension} · Crop: ${crop} · Canvas placement: ${position}${flips}`
+        : `  - ${title}${dimension} · 裁剪区：${crop} · 主画布落位：${position}${flips}`);
+      const sourceVectors = referenceSourceVectors(reference);
+      if (flips) {
+        const axes = [
+          reference.flipX && (english ? 'left/right' : '左右'),
+          reference.flipY && (english ? 'top/bottom' : '上下'),
+        ].filter(Boolean).join(english ? ' and ' : '及');
+        const sourceNote = english ? ' Source image arrows follow the original image direction.' : '源图箭头按原图方向计。';
+        lines.push((english
+          ? `    - On the main canvas, ${axes} are reversed relative to the original in reference-sheet.png.`
+          : `    - 主画布贴片与 reference-sheet.png 中的原图${axes}相反。`) + (sourceVectors.length ? sourceNote : ''));
+      }
       if (note?.trim()) lines.push(`${english ? '    - Reference note: ' : '    - 参考说明：'}${note.trim()}`);
-      for (const vector of referenceSourceVectors(reference)) {
+      for (const vector of sourceVectors) {
         const direction = describeVectorDirection(vector, naturalWidth, naturalHeight, locale);
         lines.push(english ? `    - Source image arrow (${vectorKindLabel(vector.kind, locale)}): ${direction}`
           : `    - 源图箭头（${VECTOR_KIND_LABELS[vector.kind]}）：${direction}`);
@@ -322,6 +441,7 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
     lines.push(`${english ? '- **Scene summary**: ' : '- **画面概述**：'}${summary.caption.trim()}`);
   }
 
+  appendCameraSection(lines, doc, locale);
   lines.push('', english ? '### Layout Elements (Back to Front, Numbered on the Annotated Image)' : '### 画面元素分布（按由后到前层级排列，对应标注图编号）');
 
   if (sorted.length === 0) {
@@ -338,6 +458,7 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
         `${english ? '   - Position and coverage: ' : '   - 位置与占比：'}${posDesc}`,
         `${english ? '   - Appearance/content: ' : '   - 外观/内容：'}${el.caption.trim() || (english ? '(To refine in Studio)' : '（待与画室共同补充）')}${textPart}`,
       );
+      appendDraftFacing(lines, el, locale);
     });
   }
 
@@ -348,6 +469,7 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
   }
 
   appendVectorsSection(lines, doc);
+  appendSketchesSection(lines, doc);
   appendReferencesSection(lines, doc);
   appendSourceContextSection(lines, doc);
   lines.push(
@@ -372,6 +494,7 @@ function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
     validationStatus(compiled.valid, locale),
   ];
   appendPromptProfile(lines, doc, locale);
+  appendCameraSection(lines, doc, locale);
 
   if (compiled.issues.length > 0) {
     lines.push('', english ? '### Validation Issues' : '### 校验提示');
@@ -389,9 +512,11 @@ function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
     lines.push(
       `${idx + 1}. **#${idx + 1} ${el.label || el.kind}${el.locked ? ' [LOCK]' : ''}${draftReferenceTag(doc, el)}**${english ? ': ' : '：'}${posDesc} — ${el.caption.trim() || (english ? '(English caption needed)' : '（待补英文 caption）')}${textPart}`,
     );
+    appendDraftFacing(lines, el, locale);
   });
 
   appendVectorsSection(lines, doc);
+  appendSketchesSection(lines, doc);
   appendReferencesSection(lines, doc);
   lines.push(
     '',
@@ -427,6 +552,7 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
     validationStatus(compiled.valid, locale),
   ];
   appendPromptProfile(lines, doc, locale);
+  appendCameraSection(lines, doc, locale);
 
   if (compiled.issues.length) {
     lines.push('', english ? '### Validation Issues' : '### 校验提示');
@@ -449,6 +575,7 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
       `${index + 1}. **#${index + 1} ${label}${lockTag}${draftReferenceTag(doc, element)}**${english ? ': ' : '：'}${position}`,
       `${english ? '   - Appearance/content: ' : '   - 外观/内容：'}${element.caption.trim() || (english ? '(none)' : '（未填写）')}${text}`,
     );
+    appendDraftFacing(lines, element, locale);
     const region = regionsByNumber.get(index + 1);
     if (region) {
       const { area_px_8: px, bbox_xyxy_norm: bbox } = region;
@@ -460,6 +587,7 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
   });
 
   appendVectorsSection(lines, doc);
+  appendSketchesSection(lines, doc);
   appendReferencesSection(lines, doc);
   if (compiled.valid) {
     lines.push('', english ? '### Regional Area JSON (atelier-regional-area/v1)' : '### 通用区域 JSON（atelier-regional-area/v1）', '```json', compiled.formattedJson, '```');
@@ -562,6 +690,7 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
     lines.push(`${english ? '- **Overall feedback**: ' : '- **整体感受与偏差**：'}${critique.globalNote.trim()}`);
   }
 
+  appendCameraSection(lines, doc, locale);
   const context = critique.sourceContext;
   if (!appendSourceContextSection(lines, doc)) {
     lines.push(english ? '- **Original prompt**: Unavailable (no PNG metadata or manual entry)' : '- **原图基底稿**：未提供（无 PNG 元数据且未手动填入）');
@@ -605,10 +734,14 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
       if (item.comment.trim()) {
         lines.push(`${english ? '   - Intended edit: ' : '   - 修改意图：'}${item.comment.trim()}`);
       }
+      if (item.targetFacingYaw !== undefined) {
+        lines.push(`${english ? '   - Target facing: ' : '   - 期望朝向：'}${describeFacingYaw(item.targetFacingYaw, locale)}`);
+      }
     });
   }
 
   appendVectorsSection(lines, doc);
+  appendSketchesSection(lines, doc);
   appendReferencesSection(lines, doc);
   if (english) {
     appendEnglishCritiqueGuidance(lines, critique, strategy);

@@ -39,6 +39,8 @@ describe('工程档案的矢量箭头', () => {
     ['空值字段', null],
     ['空值条目', [null]],
     ['重复标识', [vector, { ...vector, kind: 'gaze' }]],
+    ['空白标识', [{ ...vector, id: ' \t' }]],
+    ['零长矢量', [{ ...vector, to: vector.from }]],
     ['非法标识', [{ ...vector, id: 1 }]],
     ['非法类型', [{ ...vector, kind: 'constructor' }]],
     ['非法标签', [{ ...vector, label: 1 }]],
@@ -243,5 +245,131 @@ describe('工程档案 v0.1 的可选提示词字段', () => {
     const history = Array.from({ length: 50 }, (_, index) => ({ ...entry, id: String(index) }));
     expect(parseDocument(JSON.stringify({ ...project, critique: { ...project.critique, history } })).critique.history).toEqual(history);
     expect(() => parseDocument(JSON.stringify({ ...project, critique: { ...project.critique, history: [...history, entry] } }))).toThrow();
+  });
+});
+
+describe('工程档案的构图视觉语言', () => {
+  const doc = createInitialDocument();
+  const source = { kind: 'gaze', from: [0, 0], to: [10, 10] };
+  const reference = {
+    assetId: '素材', role: 'pose', cropBbox: [0, 0, 10, 10], opacity: 1, visible: true, flipX: true, flipY: false,
+    sourceVector: source, sourceVectors: [source],
+  };
+  const layer = {
+    id: '人物', kind: 'subject', label: '', caption: '', bbox: [0, 0, 16, 16], zIndex: 0, locked: false,
+    facingYaw: -180, reference,
+  };
+  const item = {
+    id: '评审', op: 'fix', label: '', comment: '', actualBbox: [0, 0, 16, 16], status: 'open',
+    targetFacingYaw: 45.24, reference: { ...reference, flipX: false, flipY: true },
+  };
+  const horizon = { enabled: true, y: 0, rollDeg: -45, vanishingPointX: 1 };
+  const camera = { shotSize: 'full', angle: 'low-angle', lens: 'telephoto', dof: 'shallow', focusElementId: layer.id, horizon };
+  const fromAnchor = { elementId: layer.id, relX: 0, relY: 1 };
+  const toAnchor = { elementId: item.id, relX: 0.5, relY: 0 };
+  const light = { ...vector, fromAnchor, toAnchor, lightTemp: 'neon', lightQuality: 'rim', lightColor: '#aBcDeF' };
+  const stroke = { id: '动线', kind: 'flow', label: '回转', comment: '', color: '#123ABC', points: [[0, 0], [doc.canvas.width, doc.canvas.height]] };
+  const project = {
+    ...doc,
+    draftElements: [layer],
+    critique: { ...doc.critique, items: [item] },
+    camera, vectors: [light], sketches: [stroke],
+    promptProfile: { targetModel: 'custom', customModel: '模型甲', promptLanguage: 'zh' },
+    references: [{
+      id: '素材', code: 'A', name: '源图', naturalWidth: 10, naturalHeight: 10, imageDataUrl: 'data:image/svg+xml,%3Csvg%2F%3E',
+    }],
+  };
+  const expected = {
+    ...project,
+    draftElements: [{ ...layer, facingYaw: 180 }],
+    critique: { ...project.critique, items: [{ ...item, targetFacingYaw: 45.2 }] },
+  };
+
+  it('保留合法摄影、朝向、镜像、锚点、主光和草图，归一化朝向角', () => {
+    expect(parseDocument(JSON.stringify(project))).toEqual(expected);
+  });
+
+  it('剥离新增与受影响结构里的未知字段', () => {
+    const unknown = { extra: { data: true } };
+    const dirtyReference = {
+      ...reference, ...unknown, sourceVector: { ...source, ...unknown }, sourceVectors: [{ ...source, ...unknown }],
+    };
+    const dirty = {
+      ...project,
+      ...unknown,
+      canvas: { ...project.canvas, ...unknown },
+      summary: { ...project.summary, ...unknown },
+      references: project.references.map(asset => ({ ...asset, ...unknown })),
+      promptProfile: { ...project.promptProfile, ...unknown },
+      camera: { ...camera, ...unknown, horizon: { ...horizon, ...unknown } },
+      draftElements: [{ ...layer, ...unknown, reference: dirtyReference }],
+      critique: { ...project.critique, ...unknown, items: [{ ...item, ...unknown, reference: { ...dirtyReference, flipX: false, flipY: true } }] },
+      vectors: [{ ...light, ...unknown, fromAnchor: { ...fromAnchor, ...unknown }, toAnchor: { ...toAnchor, ...unknown } }],
+      sketches: [{ ...stroke, ...unknown }],
+    };
+    expect(parseDocument(JSON.stringify(dirty))).toEqual(expected);
+  });
+
+  it.each([
+    { shotSize: 'unknown' }, { angle: 'constructor' }, { lens: null }, { dof: false },
+    { focusElementId: '' }, { focusElementId: '缺失' }, { focusElementId: item.id },
+    { horizon: null }, { horizon: { ...horizon, enabled: 1 } }, { horizon: { ...horizon, y: -0.01 } },
+    { horizon: { ...horizon, rollDeg: 45.1 } }, { horizon: { ...horizon, vanishingPointX: 1.01 } },
+  ])('拒绝非法摄影设置 %j', patch => {
+    expect(() => parseDocument(JSON.stringify({ ...project, camera: { ...camera, ...patch } }))).toThrow();
+  });
+
+  it.each([
+    { fromAnchor: null }, { fromAnchor: { ...fromAnchor, elementId: '缺失' } },
+    { fromAnchor: { ...fromAnchor, elementId: ' ' } }, { fromAnchor: { ...fromAnchor, relX: -0.01 } },
+    { toAnchor: { ...toAnchor, relY: 1.01 } }, { lightTemp: 'hot' },
+    { lightQuality: 'diffuse' }, { lightColor: '#abcd' }, { lightColor: '#abcdef\n' },
+  ])('拒绝非法锚点和主光设置 %j', patch => {
+    expect(() => parseDocument(JSON.stringify({ ...project, vectors: [{ ...light, ...patch }] }))).toThrow();
+  });
+
+  it('拒绝 Draft 与 Critique 共用 ID，即使没有矢量或摄影引用', () => {
+    const critique = { ...project.critique, items: [{ ...item, id: layer.id }] };
+    const clean = { ...project, critique, vectors: [], camera: undefined };
+    expect(() => parseDocument(JSON.stringify(clean))).toThrow();
+    for (const id of ['', ' \t']) {
+      expect(() => parseDocument(JSON.stringify({ ...clean, critique: project.critique, draftElements: [{ ...layer, id }] }))).toThrow();
+      expect(() => parseDocument(JSON.stringify({ ...clean, critique: { ...critique, items: [{ ...item, id }] } }))).toThrow();
+    }
+  });
+
+  it.each([null, -181, 181, '45'])('拒绝非法朝向 %j', yaw => {
+    expect(() => parseDocument(JSON.stringify({ ...project, draftElements: [{ ...layer, facingYaw: yaw }] }))).toThrow();
+    const critique = { ...project.critique, items: [{ ...item, targetFacingYaw: yaw }] };
+    expect(() => parseDocument(JSON.stringify({ ...project, critique }))).toThrow();
+  });
+
+  it('拒绝非布尔镜像以及非有限朝向和坐标', () => {
+    expect(() => parseDocument(JSON.stringify({ ...project, draftElements: [{ ...layer, reference: { ...reference, flipX: 0 } }] }))).toThrow();
+    const critique = { ...project.critique, items: [{ ...item, reference: { ...reference, flipY: 'true' } }] };
+    expect(() => parseDocument(JSON.stringify({ ...project, critique }))).toThrow();
+    const raw = JSON.stringify(project);
+    expect(() => parseDocument(raw.replace('"facingYaw":-180', '"facingYaw":1e309'))).toThrow();
+    expect(() => parseDocument(raw.replace('"points":[[0,0]', '"points":[[1e309,0]'))).toThrow();
+  });
+
+  it.each([
+    { id: ' ' }, { id: layer.id }, { id: item.id }, { id: light.id }, { kind: 'arrow' }, { color: 'red' },
+    { label: '字'.repeat(501) }, { comment: '字'.repeat(2001) }, { points: [] }, { points: [[1, 1]] },
+    { points: [[1, 1], [1, 1], [1, 1]] },
+    { points: [[1, 2, 3], [4, 5]] }, { points: [[-1, 0], [1, 1]] },
+    { points: [[0, 0], [doc.canvas.width + 1, 0]] }, { points: [[0, 0], [0, doc.canvas.height + 1]] },
+    { points: Array.from({ length: 65 }, (_, x) => [x, 0]) },
+  ])('拒绝非法草图条目 %#', patch => {
+    expect(() => parseDocument(JSON.stringify({ ...project, sketches: [{ ...stroke, ...patch }] }))).toThrow();
+  });
+
+  it('接受草图数量与点数的上限，拒绝超限、重复 ID 与非数组', () => {
+    const points = Array.from({ length: 64 }, (_, x) => [x, 0]);
+    const sketches = Array.from({ length: 30 }, (_, id) => ({ ...stroke, id: String(id), points }));
+    expect(parseDocument(JSON.stringify({ ...project, sketches })).sketches).toEqual(sketches);
+    for (const invalid of [[...sketches, stroke], [stroke, stroke], null, stroke]) {
+      expect(() => parseDocument(JSON.stringify({ ...project, sketches: invalid }))).toThrow();
+    }
   });
 });

@@ -5,6 +5,9 @@ import {
   CRITIQUE_OP_KEYS, CRITIQUE_SOURCE_ORIGINS, TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, isValidRegionStrength,
   canvasSizeError, isValidCanvasSize, isValidRotation, CRITIQUE_STRATEGY_LABELS, MAX_REFERENCE_ASSETS, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS,
   countPromptCharacters, MAX_PROMPT_HISTORY_CHARS, MAX_PROMPT_LORAS,
+  SHOT_SIZE_KEYS, CAMERA_ANGLE_KEYS, LENS_FEEL_KEYS, DOF_MODE_KEYS, SKETCH_KIND_KEYS, LIGHT_TEMP_KEYS, LIGHT_QUALITY_KEYS,
+  MAX_SKETCH_STROKES, MAX_SKETCH_POINTS, isValidUnitRatio, isValidHorizonRoll, isValidFacingYaw, normalizeFacingYaw, isValidHexColor,
+  type CameraSpec, type HorizonSpec, type VectorAnchor, type BoardSketchStroke,
   resolveBoardLocale, type BoardLocale, type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
   type CritiqueSourceContext, type PromptHistoryEntry,
 } from '../core/schema';
@@ -160,7 +163,8 @@ function parseReferences(value: unknown, t: ReturnType<typeof translator>): Refe
       || !positiveInteger(naturalWidth) || !positiveInteger(naturalHeight))) {
     throw new Error(t('invalidReferences'));
   }
-  return assets as unknown as ReferenceAsset[];
+  return assets.map(asset =>
+    pickFields(asset, ['id', 'code', 'name', 'imageDataUrl', 'naturalWidth', 'naturalHeight'])) as unknown as ReferenceAsset[];
 }
 
 function validSourceVector(value: unknown, { naturalWidth, naturalHeight }: ReferenceAsset) {
@@ -172,7 +176,7 @@ function validSourceVector(value: unknown, { naturalWidth, naturalHeight }: Refe
 }
 
 function validReferenceBinding(value: unknown, assets: Map<string, ReferenceAsset>): value is ReferenceClipBinding {
-  const { assetId, role, cropBbox, opacity, visible, sourceVector, sourceVectors } = record(value);
+  const { assetId, role, cropBbox, opacity, visible, sourceVector, sourceVectors, flipX, flipY } = record(value);
   const asset = typeof assetId === 'string' ? assets.get(assetId) : undefined;
   if (!asset || typeof role !== 'string' || !Object.hasOwn(REFERENCE_ROLE_LABELS, role) || !bbox(cropBbox)
     || !finite(opacity) || opacity < 0 || opacity > 1 || typeof visible !== 'boolean') {
@@ -180,8 +184,83 @@ function validReferenceBinding(value: unknown, assets: Map<string, ReferenceAsse
   }
   const [x1, y1, x2, y2] = cropBbox;
   return x1 >= 0 && y1 >= 0 && x2 > x1 && y2 > y1 && x2 <= asset.naturalWidth && y2 <= asset.naturalHeight
+    && (flipX === undefined || typeof flipX === 'boolean')
+    && (flipY === undefined || typeof flipY === 'boolean')
     && (sourceVector === undefined || validSourceVector(sourceVector, asset))
     && (sourceVectors === undefined || (Array.isArray(sourceVectors) && sourceVectors.every(vector => validSourceVector(vector, asset))));
+}
+
+function cleanReferenceBinding(reference: ReferenceClipBinding): ReferenceClipBinding {
+  const sourceKeys = ['kind', 'from', 'to', 'depthHint'] as const;
+  return {
+    ...pickFields(reference, ['assetId', 'role', 'cropBbox', 'opacity', 'visible', 'flipX', 'flipY']),
+    ...(reference.sourceVector && { sourceVector: pickFields(reference.sourceVector, sourceKeys) }),
+    ...(reference.sourceVectors && { sourceVectors: reference.sourceVectors.map(vector => pickFields(vector, sourceKeys)) }),
+  };
+}
+
+function enumValue<T extends string>(keys: readonly T[], value: unknown): value is T {
+  return keys.some(key => key === value);
+}
+
+function nonemptyId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function parseHorizon(value: unknown, t: ReturnType<typeof translator>): HorizonSpec {
+  const { enabled, y, rollDeg, vanishingPointX } = record(value, t);
+  if (typeof enabled !== 'boolean' || !isValidUnitRatio(y)
+    || (rollDeg !== undefined && !isValidHorizonRoll(rollDeg))
+    || (vanishingPointX !== undefined && !isValidUnitRatio(vanishingPointX))) {
+    throw new Error(t('invalidProjectFields'));
+  }
+  return { enabled, y, ...(rollDeg !== undefined && { rollDeg }), ...(vanishingPointX !== undefined && { vanishingPointX }) };
+}
+
+function parseCamera(value: unknown, layerIds: ReadonlySet<unknown>, t: ReturnType<typeof translator>): CameraSpec {
+  const { shotSize, angle, lens, dof, focusElementId, horizon } = record(value, t);
+  if ((shotSize !== undefined && !enumValue(SHOT_SIZE_KEYS, shotSize))
+    || (angle !== undefined && !enumValue(CAMERA_ANGLE_KEYS, angle))
+    || (lens !== undefined && !enumValue(LENS_FEEL_KEYS, lens))
+    || (dof !== undefined && !enumValue(DOF_MODE_KEYS, dof))
+    || (focusElementId !== undefined && (!nonemptyId(focusElementId) || !layerIds.has(focusElementId)))) {
+    throw new Error(t('invalidProjectFields'));
+  }
+  return {
+    ...(shotSize !== undefined && { shotSize }),
+    ...(angle !== undefined && { angle }),
+    ...(lens !== undefined && { lens }),
+    ...(dof !== undefined && { dof }),
+    ...(focusElementId !== undefined && { focusElementId }),
+    ...(horizon !== undefined && { horizon: parseHorizon(horizon, t) }),
+  };
+}
+
+function parseAnchor(value: unknown, boxIds: ReadonlySet<unknown>, t: ReturnType<typeof translator>): VectorAnchor {
+  const { elementId, relX, relY } = record(value, t);
+  if (!nonemptyId(elementId) || !boxIds.has(elementId) || !isValidUnitRatio(relX) || !isValidUnitRatio(relY)) {
+    throw new Error(t('invalidVectors'));
+  }
+  return { elementId, relX, relY };
+}
+
+function parseSketches(value: unknown, width: number, height: number, reservedIds: Set<unknown>,
+  t: ReturnType<typeof translator>): BoardSketchStroke[] {
+  if (!Array.isArray(value) || value.length > MAX_SKETCH_STROKES) throw new Error(t('invalidProjectFields'));
+  return value.map(entry => {
+    const { id, kind, label, comment, color, points } = record(entry, t);
+    if (!nonemptyId(id) || reservedIds.has(id) || !enumValue(SKETCH_KIND_KEYS, kind)
+      || typeof label !== 'string' || label.length > 500 || typeof comment !== 'string' || comment.length > 2000
+      || (color !== undefined && !isValidHexColor(color))
+      || !Array.isArray(points) || points.length < 2 || points.length > MAX_SKETCH_POINTS
+      || !points.every((p: unknown): p is [number, number] =>
+        point(p) && p[0] >= 0 && p[0] <= width && p[1] >= 0 && p[1] <= height)
+      || !points.some(([x, y]) => x !== points[0][0] || y !== points[0][1])) {
+      throw new Error(t('invalidProjectFields'));
+    }
+    reservedIds.add(id);
+    return { id, kind, label, comment, ...(color !== undefined && { color }), points };
+  });
 }
 
 export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierBoardDocument {
@@ -195,6 +274,7 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   const canvas = readRecord(value.canvas);
   const summary = readRecord(value.summary);
   const critique = readRecord(value.critique);
+  const promptProfile = value.promptProfile === undefined ? undefined : readRecord(value.promptProfile);
   if (value.schemaVersion !== '0.1') throw new Error(t('unsupportedProject'));
   if (!finite(canvas.width) || !finite(canvas.height) || !isValidCanvasSize(canvas.width, canvas.height)) {
     throw new Error(canvasSizeError(locale));
@@ -212,7 +292,7 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
     || (critique.imageDataUrl !== undefined && !validImage(critique.imageDataUrl))
     || (critique.imageNaturalWidth !== undefined && !positiveInteger(critique.imageNaturalWidth))
     || (critique.imageNaturalHeight !== undefined && !positiveInteger(critique.imageNaturalHeight))
-    || (value.promptProfile !== undefined && !validPromptProfile(readRecord(value.promptProfile)))
+    || (promptProfile !== undefined && !validPromptProfile(promptProfile))
     || !Array.isArray(value.draftElements) || !Array.isArray(critique.items)) {
     throw new Error(t('invalidProjectFields'));
   }
@@ -222,14 +302,16 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   const assets = new Map(references.map(asset => [asset.id, asset]));
   const layers = value.draftElements.map(readRecord);
   const items = critique.items.map(readRecord);
-  if (!uniqueIds(layers) || !uniqueIds(items)
+  if (!uniqueIds([...layers, ...items])
     || layers.some(layer => !strings(layer, ['id', 'label', 'caption', 'kind'])
-      || !Object.hasOwn(draftKinds, String(layer.kind)) || !bbox(layer.bbox) || !finite(layer.zIndex)
+      || !nonemptyId(layer.id) || !Object.hasOwn(draftKinds, String(layer.kind)) || !bbox(layer.bbox) || !finite(layer.zIndex)
       || (layer.strength !== undefined && !isValidRegionStrength(layer.strength))
+      || (layer.facingYaw !== undefined && !isValidFacingYaw(layer.facingYaw))
       || typeof layer.locked !== 'boolean' || (layer.text !== undefined && typeof layer.text !== 'string'))
     || items.some(item => !strings(item, ['id', 'label', 'comment', 'op'])
-      || !CRITIQUE_OP_KEYS.some(op => op === item.op) || !bbox(item.actualBbox)
+      || !nonemptyId(item.id) || !CRITIQUE_OP_KEYS.some(op => op === item.op) || !bbox(item.actualBbox)
       || (item.targetBbox !== undefined && !bbox(item.targetBbox))
+      || (item.targetFacingYaw !== undefined && !isValidFacingYaw(item.targetFacingYaw))
       || (item.status !== 'open' && item.status !== 'resolved'))) {
     throw new Error(t('invalidBoxes'));
   }
@@ -250,16 +332,49 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   const vectors = vectorValues.map(readRecord);
   const boxIds = new Set([...layers, ...items].map(box => box.id));
   if (!uniqueIds(vectors) || vectors.some(vector =>
-    boxIds.has(vector.id) || !strings(vector, ['id', 'kind', 'label', 'comment'])
+    boxIds.has(vector.id) || !nonemptyId(vector.id) || !strings(vector, ['id', 'kind', 'label', 'comment'])
     || !Object.hasOwn(VECTOR_KIND_LABELS, String(vector.kind))
     || !point(vector.from) || !point(vector.to)
+    || (vector.from[0] === vector.to[0] && vector.from[1] === vector.to[1])
+    || (vector.lightTemp !== undefined && !enumValue(LIGHT_TEMP_KEYS, vector.lightTemp))
+    || (vector.lightQuality !== undefined && !enumValue(LIGHT_QUALITY_KEYS, vector.lightQuality))
+    || (vector.lightColor !== undefined && !isValidHexColor(vector.lightColor))
     || (vector.depthHint !== undefined
       && (typeof vector.depthHint !== 'string' || !Object.hasOwn(VECTOR_DEPTH_LABELS, vector.depthHint))))) {
     throw new Error(t('invalidVectors'));
   }
+  const camera = value.camera === undefined ? undefined : parseCamera(value.camera, new Set(layers.map(layer => layer.id)), t);
+  const sketches = value.sketches === undefined ? undefined : parseSketches(value.sketches, canvas.width, canvas.height,
+    new Set([...boxIds, ...vectors.map(vector => vector.id)]), t);
+  const cleanVectors = vectors.map(vector => ({
+    ...pickFields(vector, ['id', 'kind', 'label', 'comment', 'from', 'to', 'depthHint', 'lightTemp', 'lightQuality', 'lightColor']),
+    ...(vector.fromAnchor !== undefined && { fromAnchor: parseAnchor(vector.fromAnchor, boxIds, t) }),
+    ...(vector.toAnchor !== undefined && { toAnchor: parseAnchor(vector.toAnchor, boxIds, t) }),
+  }));
+  const cleanLayers = layers.map(layer => ({
+    ...pickFields(layer, ['id', 'kind', 'label', 'caption', 'text', 'bbox', 'rotation', 'strength', 'zIndex', 'locked']),
+    ...(isValidFacingYaw(layer.facingYaw) && { facingYaw: normalizeFacingYaw(layer.facingYaw) }),
+    ...(layer.reference !== undefined && { reference: cleanReferenceBinding(layer.reference as ReferenceClipBinding) }),
+  }));
+  const cleanItems = items.map(item => ({
+    ...pickFields(item, ['id', 'op', 'label', 'comment', 'actualBbox', 'actualRotation', 'targetBbox', 'targetRotation', 'status', 'referenceAssetId']),
+    ...(isValidFacingYaw(item.targetFacingYaw) && { targetFacingYaw: normalizeFacingYaw(item.targetFacingYaw) }),
+    ...(item.reference !== undefined && { reference: cleanReferenceBinding(item.reference as ReferenceClipBinding) }),
+  }));
   return {
-    ...value, vectors, references,
-    critique: { ...critique, ...(sourceContext !== undefined && { sourceContext }), ...(history !== undefined && { history }) },
+    ...pickFields(value, ['schemaVersion', 'locale', 'mode', 'outputIntent']),
+    canvas: pickFields(canvas, ['width', 'height', 'gridMultiple']),
+    summary: pickFields(summary, ['meta', 'caption', 'visualFocus', 'feeling']),
+    ...(promptProfile && { promptProfile: pickFields(promptProfile, ['targetModel', 'customModel', 'promptLanguage']) }),
+    vectors: cleanVectors, references, draftElements: cleanLayers,
+    ...(camera !== undefined && { camera }), ...(sketches !== undefined && { sketches }),
+    critique: {
+      ...pickFields(critique, ['round', 'strategy', 'targetImageName', 'targetImageDataUrl', 'imageName',
+        'imageDataUrl', 'imageNaturalWidth', 'imageNaturalHeight', 'globalNote']),
+      items: cleanItems,
+      ...(sourceContext !== undefined && { sourceContext }),
+      ...(history !== undefined && { history }),
+    },
   } as unknown as AtelierBoardDocument;
 }
 

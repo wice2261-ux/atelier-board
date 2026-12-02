@@ -64,6 +64,8 @@ describe('board locale', () => {
     expect(english).toContain('Switch language (current: English)');
     expect(english).toContain('Load Poster Example');
     expect(english).toContain('Composition canvas');
+    expect(english).toContain('Camera &amp; Horizon');
+    expect(english).toContain('Sketch &amp; Flow');
     expect(english).not.toContain('加载示例海报');
 
     browser('?lang=zh', 'en', 'en-US');
@@ -71,6 +73,8 @@ describe('board locale', () => {
     expect(chinese).toContain('切换语言（当前：中文）');
     expect(chinese).toContain('加载示例海报');
     expect(chinese).toContain('构图画布');
+    expect(chinese).toContain('摄影与视平线');
+    expect(chinese).toContain('草图与动线');
   });
 
   it('pairs every Chinese and English message and preserves interpolation fields', () => {

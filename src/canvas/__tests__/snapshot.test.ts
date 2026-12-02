@@ -1,12 +1,36 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createInitialDocument, type AtelierBoardDocument } from '../../core/schema';
-import { colors, GRID, vectorColors } from '../geometry';
+import { facingYawShortLabel, createInitialDocument, type AtelierBoardDocument } from '../../core/schema';
+import { colors, GRID, vectorColors, horizonColor, sketchColors } from '../geometry';
 import { renderAnnotatedSnapshot, renderReferenceSheet } from '../snapshot';
 import { Stage } from '../Stage';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('舞台与标注 PNG 的草图徽章使用相同尺寸和避让位置', async () => {
+  const doc = createInitialDocument(undefined, 'zh');
+  doc.canvas = { ...doc.canvas, width: 1440, height: 1440 };
+  doc.vectors = [{ id: 'direction', kind: 'direction', label: '', comment: '', from: [50, 100], to: [150, 100] }];
+  doc.sketches = [
+    { id: 's1', kind: 'flow', points: [[100, 100], [110, 120]], label: '', comment: '' },
+    { id: 's2', kind: 'contour', points: [[100, 100], [120, 110]], label: '', comment: '' },
+  ];
+  const { ctx } = stubReferenceCanvas();
+  await renderAnnotatedSnapshot(doc, { locale: 'zh', showGrid: false });
+  const svg = renderToStaticMarkup(createElement(Stage, {
+    doc, tool: 'select', selected: null, snap: false, showGrid: false, ghostOpacity: 0,
+    onSelect() {}, onCreate() {}, onEdit() {}, onCreateVector() {}, onEditVector() {}, onImage() {},
+  }));
+  const positions = ctx.translate.mock.calls.slice(-2);
+  const scales = ctx.scale.mock.calls.slice(-2);
+  expect(positions[0]).not.toEqual(positions[1]);
+  positions.forEach(([x, y], index) => {
+    const [scale] = scales[index];
+    expect(svg).toContain(`<rect x="${x}" y="${y}" width="${28 * scale}" height="${22 * scale}"`);
+    expect(svg).toContain(`<text x="${x + 6 * scale}" y="${y + 15 * scale}" font-size="${12 * scale}" font-weight="700" fill="#171821">S${index + 1}</text>`);
+  });
+});
 
 it.each(['draft', 'critique'] as const)('在 %s 标注图中烘焙三种箭头和独立编号', async mode => {
   const doc: AtelierBoardDocument = {
@@ -27,7 +51,7 @@ it.each(['draft', 'critique'] as const)('在 %s 标注图中烘焙三种箭头�
     strokeStyle: '', lineWidth: 0, dash: [] as number[],
     fillRect: vi.fn(), createPattern: vi.fn(), strokeRect: vi.fn(),
     save: vi.fn(), restore: vi.fn(), translate: vi.fn(), scale: vi.fn(),
-    beginPath: vi.fn(), closePath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+    beginPath: vi.fn(), closePath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), quadraticCurveTo: vi.fn(), rotate: vi.fn(),
     arc: vi.fn(), fill: vi.fn(), rect: vi.fn(), clip: vi.fn(), fillText: vi.fn(),
     setLineDash(dash: number[]) { this.dash = dash; },
     stroke: vi.fn(function (this: { strokeStyle: string; lineWidth: number; dash: number[] }) {
@@ -84,8 +108,8 @@ function stubReferenceCanvas() {
     fillRect: vi.fn(), createPattern: vi.fn(), strokeStyle: '',
     strokeRect: vi.fn(function (this: { strokeStyle: string }) { return this.strokeStyle; }),
     save: vi.fn(), restore: vi.fn(), translate: vi.fn(), scale: vi.fn(),
-    beginPath: vi.fn(), closePath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
-    arc: vi.fn(), fill: vi.fn(), rect: vi.fn(), clip: vi.fn(), fillText: vi.fn(), stroke: vi.fn(), setLineDash: vi.fn(),
+    beginPath: vi.fn(), closePath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), quadraticCurveTo: vi.fn(), rotate: vi.fn(),
+    arc: vi.fn(), fill: vi.fn(), rect: vi.fn(), clip: vi.fn(), fillText: vi.fn(), stroke: vi.fn(function (this: { strokeStyle: string; lineWidth: number; globalAlpha: number }) { return [this.strokeStyle, this.lineWidth, this.globalAlpha]; }), setLineDash: vi.fn(),
     measureText: (text: string) => ({ width: text.length * 12 }),
     drawImage: vi.fn(function (this: { globalAlpha: number }, image: { src: string }, ...coordinates: number[]) {
       return { src: image.src, coordinates, alpha: this.globalAlpha };
@@ -187,8 +211,8 @@ it.each(['draft', 'critique'] as const)('在 %s 导出中旋转贴片与框线�
 it('评审舞台在框线下绘制贴片，按选中状态提示隐藏参考或淡化已解决贴片', () => {
   const doc = critiqueReferenceFixture();
   const onAction = vi.fn();
-  const render = (selected: string) => renderToStaticMarkup(createElement(Stage, {
-    doc, selected, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
+  const render = (id: string) => renderToStaticMarkup(createElement(Stage, {
+    doc, selected: { kind: 'item', id }, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
     onSelect: onAction, onCreate: onAction, onEdit: onAction, onCreateVector: onAction, onEditVector: onAction, onImage: onAction,
   }));
 
@@ -215,7 +239,7 @@ it.each(['draft', 'critique'] as const)('clips the rotated %s reference and leav
   const transform = mode === 'draft' ? 'rotate(45 90 45)' : 'rotate(45 120 62)';
   const onAction = vi.fn();
   const markup = renderToStaticMarkup(createElement(Stage, {
-    doc, selected, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
+    doc, selected: { kind: mode === 'draft' ? 'layer' : 'item', id: selected }, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
     onSelect: onAction, onCreate: onAction, onEdit: onAction,
     onCreateVector: onAction, onEditVector: onAction, onImage: onAction,
   }));
@@ -349,6 +373,7 @@ it('导出 DEL 的紫色填充、旋转虚线叉和水平徽章', async () => {
     expect(angle).toBe(Math.PI / 4);
     expect(ctx.strokeStyle).toBe('#c084fc');
     expect(ctx.setLineDash.mock.lastCall?.[0]).toHaveLength(2);
+    return [];
   });
   const fills: string[] = [];
   ctx.fillRect.mockImplementation(function (this: { fillStyle: string }) { fills.push(this.fillStyle); });
@@ -368,7 +393,7 @@ it('评审舞台在切换为 DEL 时停用贴片，恢复 FIX 时重新显示贴
   const item = doc.critique.items[0];
   const onAction = vi.fn();
   const render = () => renderToStaticMarkup(createElement(Stage, {
-    doc, selected: item.id, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
+    doc, selected: { kind: 'item', id: item.id }, tool: 'select', snap: false, showGrid: false, ghostOpacity: 0,
     onSelect: onAction, onCreate: onAction, onEdit: onAction, onCreateVector: onAction, onEditVector: onAction, onImage: onAction,
   }));
   const href = 'href="' + doc.references?.[0].imageDataUrl + '"';
@@ -380,4 +405,40 @@ it('评审舞台在切换为 DEL 时停用贴片，恢复 FIX 时重新显示贴
   item.op = 'fix';
   if (item.reference) item.reference.visible = true;
   expect(render()).toContain(href);
+});
+
+
+it('高清标注图同步视平线、镜像、主光、草图及人物标记', async () => {
+  const doc = referenceFixture();
+  doc.camera = { focusElementId: 'layer-A', horizon: { enabled: true, y: 0.6, rollDeg: 5, vanishingPointX: 0.25 } };
+  const [first, second] = doc.draftElements;
+  first.rotation = 30;
+  first.facingYaw = 90;
+  first.reference!.flipX = true;
+  second.reference!.flipY = true;
+  doc.vectors = [
+    { id: 'soft', kind: 'light', from: [20, 20], to: [80, 20], lightColor: '#123456', lightQuality: 'soft', label: '', comment: '' },
+    { id: 'hard', kind: 'light', from: [20, 50], to: [80, 50], lightQuality: 'hard', label: '', comment: '' },
+    { id: 'rim', kind: 'light', from: [20, 70], to: [80, 70], lightColor: '#abcdef', lightQuality: 'rim', label: '', comment: '' },
+  ];
+  doc.sketches = [
+    { id: 'flow', kind: 'flow', points: [[30, 30], [40, 50], [60, 50]], label: '', comment: '' },
+    { id: 'contour', kind: 'contour', points: [[30, 30], [40, 70], [60, 70]], label: '', comment: '' },
+  ];
+  const { ctx, png } = stubReferenceCanvas();
+  expect((await renderAnnotatedSnapshot(doc, { locale: 'en', showGrid: false })).blob).toBe(png);
+  expect(ctx.scale).toHaveBeenCalledWith(-1, 1);
+  expect(ctx.scale).toHaveBeenCalledWith(1, -1);
+  expect(ctx.rotate.mock.invocationCallOrder[0]).toBeLessThan(ctx.scale.mock.invocationCallOrder[0]);
+  expect(ctx.quadraticCurveTo.mock.calls).toEqual([[40, 50, 60, 50], [40, 70, 60, 70]]);
+  const strokes = ctx.stroke.mock.results.map(result => result.value);
+  expect(strokes.filter(([color, , alpha]) => color === horizonColor && alpha === 0.16)).toHaveLength(10);
+  const soft = strokes.find(([color, , alpha]) => color === '#123456' && alpha === 0.28);
+  expect(soft?.[1]).toBeGreaterThan(8);
+  expect(strokes.some(([color]) => color === '#fff')).toBe(true);
+  expect(strokes.filter(([color]) => color === '#abcdef')).toHaveLength(4);
+  expect(strokes.map(([color]) => color)).toEqual(expect.arrayContaining([sketchColors.flow, sketchColors.contour]));
+  expect(ctx.fillText.mock.calls.map(([label]) => label)).toEqual(expect.arrayContaining([
+    'Horizon 60% · 5°', '◎', facingYawShortLabel(90, 'en'), 'S1', 'S2',
+  ]));
 });

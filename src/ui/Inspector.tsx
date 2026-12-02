@@ -1,14 +1,19 @@
 import { Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
-import { critiqueOpShortLabel, critiqueOps, draftKinds, fitCanvasBBox } from '../canvas/geometry';
+import { critiqueOpShortLabel, critiqueOps, draftKinds, fitCanvasBBox, sketchColors, vectorColors } from '../canvas/geometry';
 import { parseSourceMossDraft } from '../core/comfy-metadata';
 import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from '../core/prompt-history';
 import { promptSourceMessage } from './prompt-baseline';
+import { normalizeCamera, setHorizonEnabled } from './camera';
+import { FacingDial } from './FacingDial';
 import { sourceParameterLabels } from '../core/semantic-lens';
 import { useLocale } from '../i18n/react';
 import { TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, targetModelLabel, promptLanguageLabel, critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds,
   type PromptProfile, type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSourceContext, type CritiqueStrategy,
-  type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind } from '../core/schema';
+  type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind,
+  CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_COLORS, LIGHT_TEMP_KEYS,
+  MAX_HORIZON_ROLL, SHOT_SIZE_KEYS, SKETCH_KIND_KEYS, cameraAngleLabel, dofModeLabel, draftOrder, lensFeelLabel, lightQualityLabel,
+  lightTempLabel, openItems, shotSizeLabel, sketchKindLabel, type BoardSketchStroke, type CameraSpec, type HorizonSpec } from '../core/schema';
 
 export type UpdateDocument = (change: (doc: AtelierBoardDocument) => AtelierBoardDocument, coalesceKey?: string) => void;
 
@@ -91,18 +96,153 @@ function ReferenceProperties({ reference, asset, recrop, patch, opacityKey }: {
         patch({ ...reference, visible: event.target.checked })} />
       {reference.visible ? <Eye size={15} /> : <EyeOff size={15} />} {t('visibleOnCanvas')}
     </label>
+    <div className="compact-controls">
+      <button type="button" className="action-btn" aria-pressed={reference.flipX === true}
+        onClick={() => patch({ ...reference, flipX: reference.flipX ? undefined : true })}>⇄ {t('flipX')}</button>
+      <button type="button" className="action-btn" aria-pressed={reference.flipY === true}
+        onClick={() => patch({ ...reference, flipY: reference.flipY ? undefined : true })}>⇅ {t('flipY')}</button>
+    </div>
   </div>;
 }
 
-export function Inspector({ doc, layer, item, vector, update, updateLayer, updateItem, updateVector, restoreSourceDraft, pinRestoreTarget, recropReference, notify, copyPrompt, openHistory }: {
+function OptionField<T extends string>({ label, value, options, optionLabel, onChange }: {
+  label: string;
+  value: T;
+  options: readonly T[];
+  optionLabel: (value: T) => string;
+  onChange: (value: T) => void;
+}) {
+  return <Field label={label}><select value={value} onChange={event => onChange(event.target.value as T)}>
+    {options.map(option => <option key={option} value={option}>{optionLabel(option)}</option>)}
+  </select></Field>;
+}
+
+function CameraProperties({ doc, update }: { doc: AtelierBoardDocument; update: UpdateDocument }) {
+  const { locale, t } = useLocale();
+  const { camera } = doc;
+  const { horizon } = camera ?? {};
+  const layers = draftOrder(doc);
+  const details = useRef<HTMLDetailsElement>(null);
+  const hasSettings = Boolean(normalizeCamera(camera));
+  useEffect(() => {
+    if (hasSettings && details.current) details.current.open = true;
+  }, [hasSettings, horizon?.enabled]);
+
+  function changeCamera(patch: Partial<CameraSpec>) {
+    update(current => ({ ...current, camera: normalizeCamera({ ...current.camera, ...patch }) }));
+  }
+
+  function changeHorizon(patch: Partial<HorizonSpec>, coalesceKey?: string) {
+    update(current => {
+      const horizon = current.camera?.horizon;
+      if (!horizon?.enabled) return current;
+      return { ...current, camera: normalizeCamera({ ...current.camera, horizon: { ...horizon, ...patch } }) };
+    }, coalesceKey);
+  }
+
+  return <details className="panel-section camera-panel" ref={details}>
+    <summary>{t('cameraHorizon')}</summary>
+    <div className="inspector-fields">
+      <OptionField label={t('shotSize')} value={camera?.shotSize ?? 'auto'} options={SHOT_SIZE_KEYS}
+        optionLabel={value => shotSizeLabel(value, locale)} onChange={shotSize => changeCamera({ shotSize })} />
+      <OptionField label={t('cameraAngle')} value={camera?.angle ?? 'auto'} options={CAMERA_ANGLE_KEYS}
+        optionLabel={value => cameraAngleLabel(value, locale)} onChange={angle => changeCamera({ angle })} />
+      <OptionField label={t('lensFeel')} value={camera?.lens ?? 'auto'} options={LENS_FEEL_KEYS}
+        optionLabel={value => lensFeelLabel(value, locale)} onChange={lens => changeCamera({ lens })} />
+      <OptionField label={t('dofMode')} value={camera?.dof ?? 'auto'} options={DOF_MODE_KEYS}
+        optionLabel={value => dofModeLabel(value, locale)} onChange={dof => changeCamera({ dof })} />
+      <Field label={t('focusElement')}>
+        <select value={camera?.focusElementId ?? ''} disabled={layers.length === 0}
+          onChange={event => changeCamera({ focusElementId: event.currentTarget.value || undefined })}>
+          <option value="">{t('focusUnspecified')}</option>
+          {layers.map((layer, index) => <option key={layer.id} value={layer.id}>
+            #{index + 1} {layer.label || draftKindLabel(layer.kind, locale)}
+          </option>)}
+        </select>
+      </Field>
+      <label className="check">
+        <input type="checkbox" checked={horizon?.enabled ?? false} onChange={event => {
+          const enabled = event.currentTarget.checked;
+          update(current => ({ ...current, camera: setHorizonEnabled(current.camera, enabled) }));
+        }} /> {t('enableHorizon')}
+      </label>
+      {horizon?.enabled && <div className="inspector-fields camera-horizon-fields">
+        <Field label={t('horizonHeight') + ' ' + Math.round(horizon.y * 100) + '%'}>
+          <input type="range" min={2} max={98} value={Math.round(horizon.y * 100)}
+            onChange={event => changeHorizon({ y: event.currentTarget.valueAsNumber / 100 }, 'camera:horizonY')} />
+        </Field>
+        <div className="compact-controls">
+          <Field label={t('horizonRoll') + ' ' + (horizon.rollDeg ?? 0) + '°'}>
+            <input type="range" min={-MAX_HORIZON_ROLL} max={MAX_HORIZON_ROLL} value={horizon.rollDeg ?? 0}
+              onChange={event => changeHorizon({ rollDeg: event.currentTarget.valueAsNumber || undefined }, 'camera:roll')} />
+          </Field>
+          <button type="button" className="action-btn" disabled={!horizon.rollDeg} aria-label={t('resetHorizonRoll')}
+            onClick={() => changeHorizon({ rollDeg: undefined })}>0°</button>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={horizon.vanishingPointX !== undefined} onChange={event =>
+            changeHorizon({ vanishingPointX: event.currentTarget.checked ? 0.5 : undefined })} /> {t('onePointVp')}
+        </label>
+        {horizon.vanishingPointX !== undefined && <Field label={t('vpPosition') + ' ' + Math.round(horizon.vanishingPointX * 100) + '%'}>
+          <input type="range" min={0} max={100} value={Math.round(horizon.vanishingPointX * 100)}
+            onChange={event => changeHorizon({ vanishingPointX: event.currentTarget.valueAsNumber / 100 }, 'camera:vp')} />
+        </Field>}
+      </div>}
+    </div>
+  </details>;
+}
+
+function ColorControl({ label, value, resetLabel, custom, onChange }: {
+  label: string;
+  value: string;
+  resetLabel: string;
+  custom: boolean;
+  onChange: (value: string | undefined) => void;
+}) {
+  return <div className="color-control">
+    <Field label={label}><input type="color" value={value} onChange={event => onChange(event.currentTarget.value)} /></Field>
+    <button type="button" className="action-btn" disabled={!custom} onClick={() => onChange(undefined)}>{resetLabel}</button>
+  </div>;
+}
+
+function VectorAnchorStatus({ doc, vector, endpoint, detach }: {
+  doc: AtelierBoardDocument;
+  vector: BoardVector;
+  endpoint: 'from' | 'to';
+  detach: () => void;
+}) {
+  const { locale, t } = useLocale();
+  const anchor = endpoint === 'from' ? vector.fromAnchor : vector.toAnchor;
+  if (!anchor) return null;
+  const layerIndex = draftOrder(doc).findIndex(entry => entry.id === anchor.elementId);
+  const layer = doc.draftElements.find(entry => entry.id === anchor.elementId);
+  const item = doc.critique.items.find(entry => entry.id === anchor.elementId);
+  const itemIndex = openItems(doc).findIndex(entry => entry.id === anchor.elementId);
+  const target = layer ? '#' + (layerIndex + 1) + ' ' + (layer.label || draftKindLabel(layer.kind, locale))
+    : item ? (itemIndex >= 0 ? '#' + (itemIndex + 1) : '✓') + ' ' + (item.label || critiqueOpLabel(item.op, locale))
+      : anchor.elementId;
+  const label = t(endpoint === 'from' ? 'start' : 'end') + ' · ' + target;
+  return <div className="vector-anchor-row">
+    <span title={label}>{label}</span>
+    <button type="button" className="action-btn" aria-label={t('detachAnchor') + ' ' + label}
+      onClick={detach}>{t('detachAnchor')}</button>
+  </div>;
+}
+
+
+export function Inspector({ doc, layer, item, vector, sketch, update, updateLayer, updateItem, updateVector, updateSketch, deleteSketch,
+  restoreSourceDraft, pinRestoreTarget, recropReference, notify, copyPrompt, openHistory }: {
   doc: AtelierBoardDocument;
   layer?: DraftElement;
   item?: CritiqueItem;
   vector?: BoardVector;
+  sketch?: BoardSketchStroke;
   update: UpdateDocument;
-  updateLayer: (patch: Partial<DraftElement>, coalesceKey?: string) => void;
-  updateItem: (patch: Partial<CritiqueItem>, coalesceKey?: string) => void;
+  updateLayer: (patch: Partial<DraftElement>, coalesceKey?: string, sliding?: boolean) => void;
+  updateItem: (patch: Partial<CritiqueItem>, coalesceKey?: string, sliding?: boolean) => void;
   updateVector: (patch: Partial<BoardVector>, coalesceKey?: string) => void;
+  updateSketch: (patch: Partial<BoardSketchStroke>, coalesceKey?: string) => void;
+  deleteSketch: (id: string) => void;
   restoreSourceDraft?: () => void;
   pinRestoreTarget: () => void;
   recropReference: (assetId: string) => void;
@@ -248,7 +388,18 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
     </details>
     <section className="panel-section inspector-fields">
       <h2>{t('properties')}</h2>
-      {vector ? <Fragment key={vector.id}>
+      {sketch ? <Fragment key={sketch.id}>
+        <OptionField label={t('type')} value={sketch.kind} options={SKETCH_KIND_KEYS}
+          optionLabel={value => sketchKindLabel(value, locale)} onChange={kind => updateSketch({ kind })} />
+        <Field label={t('label')}><input maxLength={500} value={sketch.label}
+          onChange={event => updateSketch({ label: event.currentTarget.value }, 'sketch:' + sketch.id + ':label')} /></Field>
+        <Field label={t('notes')}><textarea rows={3} maxLength={2000} value={sketch.comment}
+          onChange={event => updateSketch({ comment: event.currentTarget.value }, 'sketch:' + sketch.id + ':comment')} /></Field>
+        <ColorControl label={t('sketchColor')} value={sketch.color ?? sketchColors[sketch.kind]}
+          resetLabel={t('resetSketchColor')} custom={sketch.color !== undefined}
+          onChange={color => updateSketch({ color }, color === undefined ? undefined : 'sketch:' + sketch.id + ':color')} />
+        <button type="button" className="action-btn" onClick={() => deleteSketch(sketch.id)}>{t('deleteSketch')}</button>
+      </Fragment> : vector ? <Fragment key={vector.id}>
         <Field label={t('type')}><select value={vector.kind} onChange={event => updateVector({ kind: event.target.value as VectorKind })}>
           {Object.keys(VECTOR_KIND_LABELS).map(value =>
             <option key={value} value={value}>{vectorKindLabel(value as VectorKind, locale)}</option>)}
@@ -259,15 +410,34 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
         </select></Field>
         <Field label={t('notes')}><textarea rows={3} value={vector.comment}
           onChange={event => updateVector({ comment: event.target.value }, `vector:${vector.id}:comment`)} /></Field>
+        {(['from', 'to'] as const).map(endpoint => {
+          const anchorKey = endpoint === 'from' ? 'fromAnchor' : 'toAnchor';
+          return <VectorAnchorStatus key={endpoint} doc={doc} vector={vector} endpoint={endpoint}
+            detach={() => updateVector({ [anchorKey]: undefined })} />;
+        })}
+        {vector.kind === 'light' && <>
+          <OptionField label={t('lightTemp')} value={vector.lightTemp ?? 'auto'} options={LIGHT_TEMP_KEYS}
+            optionLabel={value => lightTempLabel(value, locale)} onChange={lightTemp =>
+              updateVector({ lightTemp: lightTemp === 'auto' ? undefined : lightTemp })} />
+          <OptionField label={t('lightQuality')} value={vector.lightQuality ?? 'auto'} options={LIGHT_QUALITY_KEYS}
+            optionLabel={value => lightQualityLabel(value, locale)} onChange={lightQuality =>
+              updateVector({ lightQuality: lightQuality === 'auto' ? undefined : lightQuality })} />
+          <ColorControl label={t('lightColor')}
+            value={vector.lightColor ?? (vector.lightTemp && vector.lightTemp !== 'auto' ? LIGHT_TEMP_COLORS[vector.lightTemp] : vectorColors.light)}
+            resetLabel={t('resetLightColor')} custom={vector.lightColor !== undefined}
+            onChange={lightColor => updateVector({ lightColor }, lightColor === undefined ? undefined : 'vector:' + vector.id + ':lightColor')} />
+        </>}
         {(['from', 'to'] as const).map(endpoint => <div className="coords" key={endpoint}>
           {(['X', 'Y'] as const).map((axis, index) => <NumberField key={axis}
             label={`${endpoint === 'from' ? t('start') : t('end')} ${axis}`} value={vector[endpoint][index]} step="any" onChange={value => {
               const point: BoardVector['from'] = [...vector[endpoint]];
               point[index] = value;
-              updateVector({ [endpoint]: point });
+              updateVector({ [endpoint]: point, [endpoint === 'from' ? 'fromAnchor' : 'toAnchor']: undefined });
             }} />)}
         </div>)}
-        <button className="action-btn" onClick={() => updateVector({ from: vector.to, to: vector.from })}>{t('reverseVector')}</button>
+        <button className="action-btn" onClick={() => updateVector({
+          from: vector.to, to: vector.from, fromAnchor: vector.toAnchor, toAnchor: vector.fromAnchor,
+        })}>{t('reverseVector')}</button>
       </Fragment> : draft && layer ? <Fragment key={layer.id}>
         {reference && referenceAsset && <ReferenceProperties reference={reference} asset={referenceAsset}
           recrop={() => recropReference(referenceAsset.id)}
@@ -282,6 +452,10 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
         <BoxCoordinates box={layer.bbox} canvas={doc.canvas} rotation={layer.rotation} onChange={bbox => updateLayer({ bbox })} />
         <RotationFields label={t('rotationAngle')} value={layer.rotation ?? 0} disabled={layer.locked}
           onChange={(rotation, sliding) => updateLayer({ rotation }, sliding ? `layer:${layer.id}:rotation` : undefined)} />
+        <FacingDial label={t('facingYaw')} value={layer.facingYaw} disabled={layer.locked}
+          onChange={(facingYaw, sliding) => updateLayer(
+            { facingYaw }, sliding === undefined ? undefined : 'layer:' + layer.id + ':facingYaw', sliding
+          )} />
         {doc.outputIntent === 'regional-area' && <div className="inspector-fields">
           <Field label={t('regionalStrength', (layer.strength ?? 1).toFixed(2))}>
             <input type="range" min={0.1} max={2} step={0.05} value={layer.strength ?? 1} disabled={layer.locked}
@@ -321,11 +495,16 @@ export function Inspector({ doc, layer, item, vector, update, updateLayer, updat
           <RotationFields label={t('targetRotation')} value={item.targetRotation ?? 0}
             onChange={(targetRotation, sliding) => updateItem({ targetRotation }, sliding ? `item:${item.id}:targetRotation` : undefined)} />
         </>}
+        {item.op !== 'remove' && item.op !== 'lock' && <FacingDial label={t('facingYaw')} value={item.targetFacingYaw}
+          onChange={(targetFacingYaw, sliding) => updateItem(
+            { targetFacingYaw }, sliding === undefined ? undefined : 'item:' + item.id + ':targetFacingYaw', sliding
+          )} />}
         <Field label={t('status')}><select value={item.status} onChange={event => updateItem({ status: event.target.value as CritiqueItem['status'] })}>
           <option value="open">{t('open')}</option><option value="resolved">{t('resolved')}</option>
         </select></Field>
       </Fragment> : <p className="muted">{t('propertiesHint')}</p>}
     </section>
+    <CameraProperties doc={doc} update={update} />
     <details className="panel-section" open>
       <summary>{t('imageInfo')}</summary>
       <div className="inspector-fields pt-3">

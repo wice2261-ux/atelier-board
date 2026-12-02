@@ -3,7 +3,7 @@ import { clampPoint, draftOrder, normalizeBBox, scalePoint, resolveBoardLocale, 
   type ReferenceSourceVector } from '../core/schema';
 import { initialTarget, moveBBox, vectorBadgeAnchor, type Point } from './geometry';
 
-export type ReferenceSelectionBox = Pick<ReferenceClipBinding, 'cropBbox' | 'role' | 'visible'> & {
+export type ReferenceSelectionBox = Pick<ReferenceClipBinding, 'cropBbox' | 'role' | 'visible' | 'flipX' | 'flipY'> & {
   kind: DraftElement['kind'] | Exclude<CritiqueItem['op'], 'remove'>;
   label: string;
   caption: string;
@@ -63,19 +63,19 @@ function closestCrop([x, y]: Point, boxes: ReferenceSelectionBox[]) {
 }
 
 function referenceCanvasVector(
-  source: ReferenceSourceVector, asset: ReferenceAsset, crop: BBoxXYXY, bbox: BBoxXYXY,
+  source: ReferenceSourceVector, asset: ReferenceAsset, { cropBbox, flipX, flipY }: ReferenceSelectionBox, bbox: BBoxXYXY,
   { width, height }: AtelierBoardDocument['canvas'], id: string, locale: BoardLocale,
 ): BoardVector {
   const [x, y, right, bottom] = normalizeBBox(bbox);
   function map(point: Point, sourceBbox: BBoxXYXY): Point {
     const [left, top, sourceRight, sourceBottom] = sourceBbox;
     return clampPoint([
-      x + (point[0] - left) * (right - x) / (sourceRight - left),
-      y + (point[1] - top) * (bottom - y) / (sourceBottom - top),
+      x + (flipX ? sourceRight - point[0] : point[0] - left) * (right - x) / (sourceRight - left),
+      y + (flipY ? sourceBottom - point[1] : point[1] - top) * (bottom - y) / (sourceBottom - top),
     ], width, height);
   }
-  let from = map(source.from, crop);
-  let to = map(source.to, crop);
+  let from = map(source.from, cropBbox);
+  let to = map(source.to, cropBbox);
   const collapsed = () => from[0] === to[0] && from[1] === to[1];
   // 两端压到同一点时，先将整张源图映射到贴片，再用整张画布承接越界旧框的箭头。
   if (collapsed()) {
@@ -86,8 +86,9 @@ function referenceCanvasVector(
   if (collapsed()) {
     const sourceSize = { width: asset.naturalWidth, height: asset.naturalHeight };
     const canvasSize = { width, height };
-    from = scalePoint(source.from, sourceSize, canvasSize);
-    to = scalePoint(source.to, sourceSize, canvasSize);
+    const reflect = ([px, py]: Point): Point => [flipX ? sourceSize.width - px : px, flipY ? sourceSize.height - py : py];
+    from = scalePoint(reflect(source.from), sourceSize, canvasSize);
+    to = scalePoint(reflect(source.to), sourceSize, canvasSize);
   }
   return { ...source, id, label: `Ref ${asset.code} · ${locale === 'en' ? vectorKindLabel(source.kind, locale) : VECTOR_KIND_LABELS[source.kind]}`, comment: '', from, to };
 }
@@ -113,17 +114,18 @@ export function applyReferenceSelection(
     const owner = closestCrop([x, y], boxes);
     buckets[owner].push(source);
     if (addCanvasVectors) {
-      placedVectors.push(referenceCanvasVector(source, asset, boxes[owner].cropBbox, bboxes[owner], doc.canvas, ids.vectors[index], resolveBoardLocale(doc.locale)));
+      placedVectors.push(referenceCanvasVector(source, asset, boxes[owner], bboxes[owner], doc.canvas, ids.vectors[index], resolveBoardLocale(doc.locale)));
     }
   });
   const next: AtelierBoardDocument = {
     ...doc, mode: targetMode,
     vectors: placedVectors.length > 0 ? [...(doc.vectors ?? []), ...placedVectors] : doc.vectors,
   };
-  const placements = boxes.map(({ kind, label, caption, cropBbox, role, visible }, index) => {
+  const placements = boxes.map(({ kind, label, caption, cropBbox, role, visible, flipX, flipY }, index) => {
     const arrows = buckets[index];
     const reference: ReferenceClipBinding = {
-      assetId, cropBbox, role, visible, opacity: (layer?.reference ?? item?.reference)?.opacity ?? 1,
+      assetId, cropBbox, role, visible, flipX: flipX || undefined, flipY: flipY || undefined,
+      opacity: (layer?.reference ?? item?.reference)?.opacity ?? 1,
       sourceVector: arrows.length === 1 ? arrows[0] : undefined,
       sourceVectors: arrows.length > 1 ? arrows : undefined,
     };

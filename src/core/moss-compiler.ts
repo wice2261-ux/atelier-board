@@ -294,6 +294,10 @@ export function parseMossJsonToDraft(
     const bbox: BBoxXYXY = isCentralizedYxyx
       ? centralizedYxyxToXyxy(tuple, width, height)
       : tuple;
+    if (!bbox.every(Number.isFinite) || bbox[0] >= bbox[2] || bbox[1] >= bbox[3]) {
+      throw new Error(locale === 'en' ? `Item ${idx + 1} bbox must have finite coordinates and satisfy x1 < x2 and y1 < y2.`
+        : `第 ${idx + 1} 个元素的 bbox 坐标须为有限数字，且满足 x1 < x2 和 y1 < y2`);
+    }
 
     const text = typeof item.text === 'string' ? item.text : undefined;
     const label = typeof item.label === 'string' ? item.label : `block_${idx + 1}`;

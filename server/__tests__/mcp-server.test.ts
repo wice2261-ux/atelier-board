@@ -394,6 +394,23 @@ describe('画板 MCP 下行协议', () => {
     await expectVectorEndpointSchema(client);
   });
 
+  it('推送摄影、朝向、锚定矢量和草图，并返回语义稿与草图计数', async () => {
+    const push = await client.callTool({ name: 'push_draft_to_board', arguments: {
+      camera: { lens: 'telephoto', focusElementIndex: 1, horizon: { enabled: true, y: 0.4, vanishingPointX: 0.7 } },
+      elements: [{ label: '灯塔', bbox: [0, 0, 64, 128], facingYaw: 45 }],
+      vectors: [{ label: '晨光', kind: 'light', from: [0, 0], to: [16, 32], toElementIndex: 1, lightQuality: 'soft' }],
+      sketches: [{ label: '海岸动线', points: [{ x: 0, y: 0 }, { x: 16, y: 32 }] }],
+    } });
+    expect(push.isError).toBeFalsy();
+    expect(push.structuredContent).toMatchObject({ document: { draftElementCount: 1, sketchCount: 1 } });
+    expect(push.content).toEqual([expect.objectContaining({ type: 'text', text: expect.stringMatching(/摄影与透视[\s\S]*主体水平朝向[\s\S]*海岸动线/) })]);
+    const { document } = store.state;
+    expect(document.camera?.focusElementId).toBe(document.draftElements[0].id);
+    expect(document.vectors?.[0]).toMatchObject({
+      lightQuality: 'soft', toAnchor: { elementId: document.draftElements[0].id, relX: 0.25, relY: 0.25 },
+    });
+  });
+
   it('报告通用区域 JSON 落盘路径与校验失败时的未落盘状态', async () => {
     const input = { outputIntent: 'regional-area', canvas: { width: 80, height: 80 },
       elements: [{ label: '主体', caption: 'A pine tree', bbox: [64, 16, 80, 32] }] };

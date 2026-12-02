@@ -10,7 +10,7 @@ import { clampPoint, REFERENCE_ROLE_LABELS, referenceRoleLabel, vectorDepthLabel
 import { Field } from './Inspector';
 import {
   applyReferenceGesture, canDeleteReferenceSelection, changeReferenceTarget, createReferenceEditor,
-  deleteReferenceSelection, referenceEditorSelection, selectWholeImage, setReferenceRole, setReferenceVisibility,
+  deleteReferenceSelection, referenceEditorSelection, selectWholeImage, setReferenceFlip, setReferenceRole, setReferenceVisibility,
   updateReferenceBox, updateReferenceVector, type EditorBox, type EditorVector, type ReferenceEditing,
   type ReferenceGesture, type ReferenceObject, type ReferenceTool,
 } from './reference-selection';
@@ -236,7 +236,11 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
                 x1={vector.from[0]} y1={vector.from[1]} x2={vector.to[0]} y2={vector.to[1]}
                 onPointerDown={event => start(event, { vector })} />
             </g>)}
-            {shown.boxes.map((box, index) => badge(`#${index + 1}`, t('selectCropNumber', index + 1), box.cropBbox, colors[box.kind], { box }))}
+            {shown.boxes.map((box, index) => {
+              const label = `#${index + 1}${box.flipX ? ' ⇄' : ''}${box.flipY ? ' ⇅' : ''}`;
+              const title = [t('selectCropNumber', index + 1), box.flipX && t('flipX'), box.flipY && t('flipY')].filter(Boolean).join(' · ');
+              return badge(label, title, box.cropBbox, colors[box.kind], { box });
+            })}
             {shown.vectors.map((vector, index) => badge(`V${index + 1}`, t('selectArrowNumber', index + 1, vectorTools[vector.kind]),
               vectorBadgeAnchor(vector), vectorColors[vector.kind], { vector }))}
             {shownBox && handleOffsets.map(([hx, hy], handle) => {
@@ -277,6 +281,12 @@ export function ReferenceModal({ asset, mode, editing, onClose, onConfirm }: {
               const caption = event.target.value;
               setState(current => updateReferenceBox(current, selectedBox.id, { caption }));
             }} /></Field>
+            {(['flipX', 'flipY'] as const).map(axis => <label key={axis} className="check">
+              <input type="checkbox" checked={!!selectedBox[axis]} onChange={event => {
+                const enabled = event.target.checked;
+                setState(current => setReferenceFlip(current, selectedBox.id, axis, enabled));
+              }} />{t(axis)}
+            </label>)}
             <label className="check"><input type="checkbox" checked={!selectedBox.visible} onChange={event => {
               const visible = !event.target.checked;
               setState(current => setReferenceVisibility(current, selectedBox.id, visible));

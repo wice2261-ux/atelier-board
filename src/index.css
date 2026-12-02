@@ -137,6 +137,42 @@
   .field { @apply grid min-w-0 gap-1; }
   .field > span { color: #b2b2c4; font-size: 12px; }
   .check { @apply flex cursor-pointer items-center gap-2; }
+  .camera-panel[open] > summary { @apply mb-3; }
+  .camera-horizon-fields { @apply grid min-w-0 gap-2 border-t pt-2; border-color: var(--edge); }
+  .camera-panel :is(select, input[type=range]), .compact-controls input[type=range] { max-width: 100%; min-width: 0; }
+  .compact-controls, .color-control, .vector-anchor-row, .facing-dial-heading {
+    @apply flex min-w-0 flex-wrap items-center gap-2;
+  }
+  .compact-controls > .field { flex: 1 1 8rem; min-width: 0; }
+  .compact-controls .action-btn, .color-control .action-btn, .vector-anchor-row .action-btn { @apply min-h-7 px-2 text-xs; }
+  .compact-controls button[aria-pressed=true], .facing-dial-presets button[aria-pressed=true] {
+    color: #eeedff; background: #36365a; border-color: #777bb7;
+  }
+  .vector-anchor-row { @apply justify-between; overflow-wrap: anywhere; }
+  .color-control input[type=color] {
+    @apply h-8 w-10 cursor-pointer rounded-md border p-0.5;
+    background: #111117; border-color: var(--edge);
+  }
+  .facing-dial {
+    @apply grid min-w-0 gap-2 rounded-lg border p-2;
+    border-color: var(--edge); background: #15151c;
+  }
+  .facing-dial-heading strong { @apply mr-auto; }
+  .facing-dial-heading .action-btn { @apply min-h-7 px-2 text-xs; }
+  .facing-dial-status { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .facing-dial-plate {
+    @apply mx-auto block h-[88px] w-[88px] max-w-full select-none;
+    cursor: crosshair; touch-action: none; color: var(--accent);
+  }
+  .facing-dial-plate[aria-disabled=true] { cursor: default; opacity: .48; }
+  .facing-dial-plate:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 50%; }
+  .facing-dial-presets { @apply grid gap-1; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .facing-dial-presets button {
+    @apply min-h-6 rounded-full border px-0.5;
+    background: #22222c; border-color: var(--edge);
+    font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .sketch-tools .tool-dot { flex-shrink: 0; }
   .coords, .export-pair { @apply grid grid-cols-2 gap-2; }
   .upload { @apply flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-3 text-center; border-color: #555575; }
   .upload:focus-within { outline: 2px solid var(--accent); }
@@ -250,5 +286,8 @@
   .workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .canvas-column { grid-area: 1 / 1 / 2 / 3; min-height: 54dvh; }
   .panel-section { padding: 10px; }
+  .facing-dial { padding: 5px; }
+  .facing-dial-presets { gap: 2px; }
+  .facing-dial-presets button { font-size: 9px; padding-inline: 0; }
 }
 

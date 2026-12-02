@@ -6,7 +6,7 @@ import { clampPoint, referenceSourceVectors, type BBoxXYXY, type BoardMode, type
 export type ReferenceEditing = { targetMode: 'draft'; layer: DraftElement } | { targetMode: 'critique'; item: CritiqueItem };
 type BoxKind = ReferenceSelectionBox['kind'];
 type BoxTool = Extract<Tool, BoxKind>;
-export type ReferenceTool = Exclude<Tool, 'remove'>;
+export type ReferenceTool = Exclude<Tool, 'remove' | 'flow' | 'contour'>;
 export type EditorBox = ReferenceSelectionBox & { id: number; visibilityChosen: boolean };
 export type EditorVector = ReferenceSourceVector & { id: number };
 export type ReferenceObject = { type: 'box' | 'vector'; id: number };
@@ -59,6 +59,7 @@ export function createReferenceEditor(asset: ReferenceAsset, mode: BoardMode, ed
     label: targetMode === 'draft' ? editing.layer.label : editing.item.label,
     caption: targetMode === 'draft' ? editing.layer.caption : editing.item.comment,
     cropBbox: reference?.cropBbox ?? wholeImage(asset),
+    flipX: reference?.flipX || undefined, flipY: reference?.flipY || undefined,
     role, visible, visibilityChosen: visible !== defaultVisibility(role),
   };
   const vectors = reference ? referenceSourceVectors(reference).map((vector, index) => ({ ...vector, id: index + 2 })) : [];
@@ -96,6 +97,10 @@ export function setReferenceRole(state: ReferenceEditorState, id: number, role: 
 
 export function setReferenceVisibility(state: ReferenceEditorState, id: number, visible: boolean): ReferenceEditorState {
   return updateReferenceBox(state, id, { visible, visibilityChosen: true });
+}
+
+export function setReferenceFlip(state: ReferenceEditorState, id: number, axis: 'flipX' | 'flipY', enabled: boolean): ReferenceEditorState {
+  return updateReferenceBox(state, id, { [axis]: enabled || undefined });
 }
 
 function addReferenceBox(state: ReferenceEditorState, kind: BoxKind, cropBbox: BBoxXYXY): ReferenceEditorState {
@@ -168,8 +173,8 @@ export function applyReferenceGesture(
 export function referenceEditorSelection(state: ReferenceEditorState): ReferenceSelection {
   return {
     targetMode: state.targetMode,
-    boxes: state.boxes.map(({ kind, role, cropBbox, label, caption, visible }) => ({
-      kind, role, cropBbox, visible, label: label.trim(), caption: caption.trim(),
+    boxes: state.boxes.map(({ kind, role, cropBbox, label, caption, visible, flipX, flipY }) => ({
+      kind, role, cropBbox, visible, flipX, flipY, label: label.trim(), caption: caption.trim(),
     })),
     sourceVectors: state.vectors.map(({ kind, from, to, depthHint }) => ({ kind, from, to, depthHint })),
     addCanvasVectors: state.vectors.length > 0 && state.addCanvasVectors,

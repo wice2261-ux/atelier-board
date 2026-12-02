@@ -18,18 +18,21 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
 - Both UI labels, exported semantic Markdown, compiler diagnostics, and annotated PNG / reference-sheet badges adapt to your selected language, while saved project JSON stays 100% cross-language compatible.
 
 ### 2. Draft Layout Mode
-- **Spatial framing & free rotation**: 4 element kinds (`Subject / Region / Text / Accent`), z-order controls, `LOCK` pins, 4 composition guides (`None / Rule of Thirds / Diagonal / Golden Ratio`), and **free box rotation** (`-180°` to `180°` via canvas rotation handle with `Shift` 15° snapping, local-axis 8-handle resize, and off-canvas bleed support for Dutch angles / tilted typography).
-- **3 directional vector arrows**:
-  - **Key Light (`light`)**: primary light direction and highlight side;
+- **Spatial framing, free rotation & subject facing dial**: 4 element kinds (`Subject / Region / Text / Accent`), z-order controls, `LOCK` pins, 4 composition guides (`None / Rule of Thirds / Diagonal / Golden Ratio`), **free box rotation** (`-180°` to `180°` via canvas rotation handle with `Shift` 15° snapping, local-axis 8-handle resize, and off-canvas bleed support), and a **top-down Subject Facing Dial** (`-180°` to `180°` horizontal yaw with 6-tier semantic phrasing from front view / slightly angled / 3/4 view to profile / back view, combinable with `gaze` arrows for over-the-shoulder looks).
+- **Camera framing, horizon line & 1-point vanishing point**: Configure shot size, camera angle, lens feel, depth of field (with per-element `◎` focus binding), and a draggable canvas **horizon line** (height, Dutch-angle roll with `Shift` 5° snap, and optional **1-point vanishing point** rays).
+- **2 freehand SVG sketch brushes (`F` / `C`)**: Draw smooth **Flow Curves** (auto-arrowed S/C composition leading lines) and **Freehand Contours** (rough poses, foreground silhouettes, or irregular critique outlines), RDP-simplified to compact vectors with `S1/S2…` badges and geometric trend descriptions.
+- **3 directional vector arrows with box anchoring & light character**:
+  - **Key Light (`light`)**: primary light direction, highlight side, plus **color temperature** (`Warm / Neutral / Cool / Neon` or custom tint) and **light quality** (`Soft / Hard / Rim Light`);
   - **Gaze (`gaze`)**: character sightline and visual interaction;
-  - **Object Direction (`direction`)**: paired with depth hints (`Flat / Toward Camera / Away from Camera`) to express foreshortening, weapon/prop aim, and dynamic motion.
+  - **Object Direction (`direction`)**: paired with depth hints (`Flat / Toward Camera / Away from Camera`);
+  - **Dual-end box anchoring**: snap arrow endpoints directly onto Draft or Critique boxes (hold `Alt` to bypass) so arrows follow box move/scale/rotation and output explicit subject relationships.
 - **Agent-to-board drafting & shared prompt baseline**: Describe your idea in chat and let your AI call `push_draft_to_board` to populate an editable initial layout directly on the canvas (including target model / prompt language presets and regional strengths). Both Draft and Critique modes share the **Prompt Baseline card** with one-click copy, manual snapshot saving, and history Diff access; press `Ctrl+V` anywhere in Draft to paste reference images straight into `Ref A–F`.
 
 ### 3. Multi-Reference Collage (`Ref A–F`, works in both Draft & Critique)
 - Load up to 6 reference images (auto-resized to max 1024px edge) and open any image in a full **multi-object crop workbench**:
   - Reuses the main canvas box & 3-vector tools—draw **multiple crop boxes** and **multiple directional arrows** on a single reference image (move, 8-handle resize, endpoint drag, or one-click "Select Full Image");
   - Reference dimension defaults to **`None`** (relying purely on your own label and note), with optional quick tags (`Background / Character / Outfit / Lighting / Style / Pose`);
-  - Place cropped patches onto either the **Draft canvas** or directly over a **Critique output image**, with per-patch opacity and visibility toggles (hide pure lighting/style layers so they don't clutter the composition while keeping them in the reference sheet and semantic brief);
+  - Place cropped patches onto either the **Draft canvas** or directly over a **Critique output image**, with per-patch opacity, visibility toggles, and **horizontal/vertical mirror flip (`Flip X / Flip Y`)** synced across canvas, snapshots, source arrows, and semantic briefs;
   - Automatically exports both `annotated.png` and `reference-sheet.png` for multimodal agents.
 
 ### 4. Critique & Diff Iteration Loop

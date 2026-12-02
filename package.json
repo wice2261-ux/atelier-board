@@ -1,6 +1,6 @@
 {
   "name": "atelier-board",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "description": "Real-time interactive composition & critique board for AI image prompting (bilingual EN/ZH, multi-reference collage, ComfyUI metadata recovery, MOSS / regional area compilers & multi-harness MCP sync).",

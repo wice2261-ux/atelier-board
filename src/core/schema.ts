@@ -14,6 +14,153 @@ export type BoardMode = 'draft' | 'critique';
 
 export type BoardLocale = 'zh' | 'en';
 
+export const SHOT_SIZE_KEYS = ['auto', 'ecu', 'closeup', 'medium', 'full', 'wide'] as const;
+export const CAMERA_ANGLE_KEYS = ['auto', 'worms-eye', 'low-angle', 'eye-level', 'high-angle', 'birds-eye'] as const;
+export const LENS_FEEL_KEYS = ['auto', 'wide', 'standard', 'telephoto'] as const;
+export const DOF_MODE_KEYS = ['auto', 'deep', 'shallow'] as const;
+export const MAX_HORIZON_ROLL = 45;
+
+export type ShotSize = typeof SHOT_SIZE_KEYS[number];
+export type CameraAngle = typeof CAMERA_ANGLE_KEYS[number];
+export type LensFeel = typeof LENS_FEEL_KEYS[number];
+export type DepthOfFieldMode = typeof DOF_MODE_KEYS[number];
+
+export interface HorizonSpec {
+  enabled: boolean;
+  /** 从画布顶部量起的相对高度。 */
+  y: number;
+  rollDeg?: number;
+  /** 从画布左侧量起的单点灭点横坐标。 */
+  vanishingPointX?: number;
+}
+
+export interface CameraSpec {
+  shotSize?: ShotSize;
+  angle?: CameraAngle;
+  lens?: LensFeel;
+  dof?: DepthOfFieldMode;
+  focusElementId?: string;
+  horizon?: HorizonSpec;
+}
+
+const SHOT_SIZE_LABELS = {
+  auto: { zh: '自动', en: 'Auto' },
+  ecu: { zh: '大特写', en: 'Extreme Close-up' },
+  closeup: { zh: '特写', en: 'Close-up' },
+  medium: { zh: '中景', en: 'Medium Shot' },
+  full: { zh: '全身景', en: 'Full Shot' },
+  wide: { zh: '远景', en: 'Wide Shot' },
+};
+
+const CAMERA_ANGLE_LABELS = {
+  auto: { zh: '自动', en: 'Auto' },
+  'worms-eye': { zh: '贴地仰视', en: "Worm’s-eye View" },
+  'low-angle': { zh: '低机位仰拍', en: 'Low Angle' },
+  'eye-level': { zh: '平视', en: 'Eye Level' },
+  'high-angle': { zh: '高机位俯拍', en: 'High Angle' },
+  'birds-eye': { zh: '鸟瞰', en: "Bird’s-eye View" },
+};
+
+const LENS_FEEL_LABELS = {
+  auto: { zh: '自动', en: 'Auto' },
+  wide: { zh: '广角', en: 'Wide Angle' },
+  standard: { zh: '标准', en: 'Standard' },
+  telephoto: { zh: '长焦', en: 'Telephoto' },
+};
+
+const DOF_MODE_LABELS = {
+  auto: { zh: '自动', en: 'Auto' },
+  deep: { zh: '深景深', en: 'Deep Depth of Field' },
+  shallow: { zh: '浅景深', en: 'Shallow Depth of Field' },
+};
+
+export function shotSizeLabel(size: ShotSize, locale: BoardLocale): string {
+  return SHOT_SIZE_LABELS[size][locale];
+}
+
+export function cameraAngleLabel(angle: CameraAngle, locale: BoardLocale): string {
+  return CAMERA_ANGLE_LABELS[angle][locale];
+}
+
+export function lensFeelLabel(lens: LensFeel, locale: BoardLocale): string {
+  return LENS_FEEL_LABELS[lens][locale];
+}
+
+export function dofModeLabel(dof: DepthOfFieldMode, locale: BoardLocale): string {
+  return DOF_MODE_LABELS[dof][locale];
+}
+
+export function isValidUnitRatio(value: unknown): value is number {
+  return typeof value === 'number' && value >= 0 && value <= 1;
+}
+
+export function isValidHorizonRoll(value: unknown): value is number {
+  return typeof value === 'number' && value >= -MAX_HORIZON_ROLL && value <= MAX_HORIZON_ROLL;
+}
+
+export function isValidFacingYaw(value: unknown): value is number {
+  return typeof value === 'number' && value >= -180 && value <= 180;
+}
+
+/** 将水平朝向归一化为 (-180, 180]，保留一位小数。 */
+export function normalizeFacingYaw(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  const turn = normalizeRotation(value);
+  const rounded = Math.sign(turn) * Math.round(Math.abs(turn) * 10) / 10;
+  return normalizeRotation(rounded);
+}
+
+export function describeFacingYaw(yaw: number, locale: BoardLocale): string {
+  const angle = Math.abs(yaw);
+  const side = yaw < 0 ? 'left' : 'right';
+  const sideZh = yaw < 0 ? '左' : '右';
+  const approx = `(~${angle}°)`;
+  const approxZh = `（约 ${angle}°）`;
+  if (angle < 12) return locale === 'en' ? 'front view, facing camera directly (0°)' : '正对镜头';
+  if (angle < 33) return locale === 'en'
+    ? `slightly angled ${side} ${approx}, mostly front-facing` : `微微侧身朝${sideZh}${approxZh}`;
+  if (angle < 66) return locale === 'en'
+    ? `three-quarter view facing ${side} ${approx}` : `经典 3/4 侧面朝${sideZh}${approxZh}`;
+  if (angle < 113) return locale === 'en'
+    ? `side profile facing ${side} ${approx}` : `正侧面朝${sideZh}${approxZh}`;
+  if (angle < 156) return locale === 'en'
+    ? `three-quarter back view angled ${side} ${approx}` : `斜背影朝${sideZh}${approxZh}`;
+  return locale === 'en' ? 'full back view, facing away from camera (180°)' : '纯背影（180°）';
+}
+
+export function facingYawShortLabel(yaw: number, locale: BoardLocale): string {
+  const angle = Math.abs(yaw);
+  if (angle < 12) return locale === 'en' ? 'Front' : '正面';
+  if (angle >= 156) return locale === 'en' ? 'Back' : '背影';
+  if (locale === 'en') return `${angle}° ${yaw < 0 ? 'L' : 'R'}`;
+  const side = yaw < 0 ? '左' : '右';
+  const view = angle >= 113 ? '背' : angle >= 66 ? '侧' : '';
+  return `${side}${view}${angle}°`;
+}
+
+export const SKETCH_KIND_KEYS = ['flow', 'contour'] as const;
+export const MAX_SKETCH_STROKES = 30;
+export const MAX_SKETCH_POINTS = 64;
+export type SketchKind = typeof SKETCH_KIND_KEYS[number];
+
+export interface BoardSketchStroke {
+  id: string;
+  kind: SketchKind;
+  label: string;
+  comment: string;
+  color?: string;
+  points: [number, number][];
+}
+
+export function sketchKindLabel(kind: SketchKind, locale: BoardLocale): string {
+  if (kind === 'flow') return locale === 'en' ? 'Flow Curve' : '引导动线';
+  return locale === 'en' ? 'Freehand Contour' : '自由轮廓';
+}
+
+export function isValidHexColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value);
+}
+
 export function resolveBoardLocale(locale?: unknown): BoardLocale {
   return locale === 'en' ? 'en' : 'zh';
 }
@@ -88,6 +235,47 @@ export type VectorKind = 'light' | 'gaze' | 'direction';
 
 export type VectorDepthHint = 'neutral' | 'toward-camera' | 'away-from-camera';
 
+export interface VectorAnchor {
+  elementId: string;
+  relX: number;
+  relY: number;
+}
+
+export const LIGHT_TEMP_KEYS = ['auto', 'warm', 'neutral', 'cool', 'neon'] as const;
+export const LIGHT_QUALITY_KEYS = ['auto', 'soft', 'hard', 'rim'] as const;
+export type LightTemp = typeof LIGHT_TEMP_KEYS[number];
+export type LightQuality = typeof LIGHT_QUALITY_KEYS[number];
+
+export const LIGHT_TEMP_COLORS: Record<Exclude<LightTemp, 'auto'>, string> = {
+  warm: '#FFC66D',
+  neutral: '#FFFFFF',
+  cool: '#75DCEB',
+  neon: '#F075E4',
+};
+
+const LIGHT_TEMP_LABELS = {
+  auto: { zh: '自动', en: 'Auto' },
+  warm: { zh: '暖金', en: 'Warm Gold' },
+  neutral: { zh: '中性白', en: 'Neutral White' },
+  cool: { zh: '冷青', en: 'Cool Cyan' },
+  neon: { zh: '霓虹紫粉', en: 'Neon Magenta' },
+};
+
+const LIGHT_QUALITY_LABELS = {
+  auto: { zh: '自动', en: 'Auto' },
+  soft: { zh: '柔光', en: 'Soft Light' },
+  hard: { zh: '硬光', en: 'Hard Light' },
+  rim: { zh: '轮廓光', en: 'Rim Light' },
+};
+
+export function lightTempLabel(temp: LightTemp, locale: BoardLocale): string {
+  return LIGHT_TEMP_LABELS[temp][locale];
+}
+
+export function lightQualityLabel(quality: LightQuality, locale: BoardLocale): string {
+  return LIGHT_QUALITY_LABELS[quality][locale];
+}
+
 export const VECTOR_KIND_LABELS: Record<VectorKind, string> = {
   light: '主光来向',
   gaze: '视线 / 朝向',
@@ -111,6 +299,11 @@ export interface BoardVector {
   to: [number, number];
   /** 纵深透视倾向：平面 / 冲向镜头 / 远离镜头 */
   depthHint?: VectorDepthHint;
+  fromAnchor?: VectorAnchor;
+  toAnchor?: VectorAnchor;
+  lightTemp?: LightTemp;
+  lightQuality?: LightQuality;
+  lightColor?: string;
 }
 
 export type ReferenceRole = 'none' | 'background' | 'character' | 'outfit' | 'lighting' | 'style' | 'pose';
@@ -163,6 +356,8 @@ export interface ReferenceClipBinding {
   visible: boolean;
   sourceVector?: ReferenceSourceVector;
   sourceVectors?: ReferenceSourceVector[];
+  flipX?: boolean;
+  flipY?: boolean;
 }
 
 export function referenceSourceVectors(binding: Pick<ReferenceClipBinding, 'sourceVector' | 'sourceVectors'>): ReferenceSourceVector[] {
@@ -218,6 +413,8 @@ export interface DraftElement {
   rotation?: number;
   /** 区域条件权重，缺省为 1。 */
   strength?: number;
+  /** 主体的水平朝向，负角朝左，正角朝右。 */
+  facingYaw?: number;
   /** 层级顺序（越大越靠前） */
   zIndex: number;
   /** 是否为 prompt-atelier LOCK 锁定项 */
@@ -251,6 +448,7 @@ export interface CritiqueItem {
   /** 仅当 op === 'move' 时使用：用户期望移动/缩放后的目标位置 */
   targetBbox?: BBoxXYXY;
   targetRotation?: number;
+  targetFacingYaw?: number;
   status: CritiqueStatus;
   referenceAssetId?: string;
   reference?: ReferenceClipBinding;
@@ -344,6 +542,8 @@ export interface AtelierBoardDocument {
   summary: BoardSummary;
   draftElements: DraftElement[];
   vectors?: BoardVector[];
+  camera?: CameraSpec;
+  sketches?: BoardSketchStroke[];
   references?: ReferenceAsset[];
   critique: CritiqueSession;
 }

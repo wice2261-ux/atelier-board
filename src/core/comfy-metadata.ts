@@ -100,8 +100,7 @@ export function parseSourceMossDraft(
       height: context.height ?? fallbackCanvas.height,
       gridMultiple: 16,
     });
-    if (isValidCanvasSize(draft.canvas.width, draft.canvas.height)
-      && draft.elements.every(element => element.bbox.every(Number.isFinite))) return draft;
+    if (isValidCanvasSize(draft.canvas.width, draft.canvas.height)) return draft;
   } catch {
     // 普通提示词可以包含 JSON，不一定是 MOSS 版式。
   }

@@ -1,4 +1,4 @@
-import { clampBBox, clampPoint, normalizeBBox, normalizeRotation, type BBoxXYXY, type BoardVector, type VectorKind } from '../core/schema';
+import { LIGHT_TEMP_COLORS, MAX_HORIZON_ROLL, type HorizonSpec, type SketchKind, clampBBox, clampPoint, normalizeBBox, normalizeRotation, type BBoxXYXY, type BoardVector, type VectorKind } from '../core/schema';
 
 export const draftKinds = { subject: '主体', text: '文字块', region: '区域', foreground: '前景遮挡' } as const;
 export const critiqueOps = { fix: '修正', move: '位移 / 缩放', lock: '保持', add: '新增', remove: '移除' } as const;
@@ -29,7 +29,7 @@ export function resizeBox(box: BBoxXYXY, handle: number, dx: number, dy: number,
 }
 
 export const GRID = 16;
-export type Tool = 'select' | keyof typeof draftKinds | keyof typeof critiqueOps | VectorKind;
+export type Tool = SketchKind | 'select' | keyof typeof draftKinds | keyof typeof critiqueOps | VectorKind;
 export type Point = [number, number];
 export type VectorEndpoints = Pick<BoardVector, 'from' | 'to'>;
 type Rectangle = ReturnType<typeof boxRect>;
@@ -182,6 +182,10 @@ export function placeBadge(box: BBoxXYXY, width: number, height: number, used: R
   return place(best.x, best.y);
 }
 
+export function annotationBadgeUnit({ width, height }: { width: number; height: number }) {
+  return Math.max(1, Math.min(width, height) / 720);
+}
+
 export function badgeMetrics(number: string, label: string, unit: number, bounds: { width: number; height: number }) {
   const numberWidth = number.length * 8 + 12;
   const labelWidth = label ? Math.min(214, [...label].reduce((sum, char) => sum + (/[\u3000-\uffff]/.test(char) ? 12 : 7.5), 14)) : 0;
@@ -211,7 +215,7 @@ export function vectorBadgeAnchor({ from, to }: VectorEndpoints): BBoxXYXY {
   return [x, y, x, y];
 }
 
-export function vectorAppearance(vector: VectorEndpoints & Pick<BoardVector, 'kind' | 'depthHint'>, unit: number) {
+export function vectorAppearance(vector: VectorEndpoints & Pick<BoardVector, 'kind' | 'depthHint' | 'lightTemp' | 'lightQuality' | 'lightColor'>, unit: number) {
   const { from, to, kind, depthHint } = vector;
   const [dx, dy] = [to[0] - from[0], to[1] - from[1]];
   const distance = Math.hypot(dx, dy);
@@ -226,14 +230,24 @@ export function vectorAppearance(vector: VectorEndpoints & Pick<BoardVector, 'ki
     to[1] - headLength * Math.sin(angle + offset),
   ]);
   const shaftEnd: Point = gaze ? to : [(wings[0][0] + wings[1][0]) / 2, (wings[0][1] + wings[1][1]) / 2];
+  const quality = light ? vector.lightQuality : undefined;
+  const temp = vector.lightTemp;
+  const custom = vector.lightColor;
+  const color = light && custom && /^#[\da-f]{6}$/i.test(custom) ? custom
+    : light && temp && temp !== 'auto' ? LIGHT_TEMP_COLORS[temp] : vectorColors[kind];
+  const normal: Point = [-Math.sin(angle) * 3 * unit, Math.cos(angle) * 3 * unit];
   return {
-    color: vectorColors[kind],
-    shaftWidth: (gaze ? 1.8 : light ? 2.8 : 4.2) * unit,
+    color,
+    hardAccent: quality === 'hard',
+    rimRail: quality === 'rim',
+    railOffsets: quality === 'rim' ? [normal, [-normal[0], -normal[1]] as Point] : [],
+    glowOpacity: quality === 'soft' ? 0.28 : 0.23,
+    shaftWidth: (gaze ? 1.8 : light ? quality === 'hard' ? 4 : 2.8 : 4.2) * unit,
     shaftEnd,
     dash: gaze ? [6 * unit, 5 * unit] : [],
     head: [wings[0], to, wings[1]],
     openHead: gaze,
-    glowWidth: light ? 9 * unit : 0,
+    glowWidth: light ? (quality === 'soft' ? 16 : quality === 'hard' ? 0 : 9) * unit : 0,
     sourceDotRadius: light ? 3.5 * unit : 0,
     sourceRingRadius: away ? 7 * unit : 0,
     tipRingRadii: toward ? [7 * unit, 11 * unit] : [],
@@ -250,4 +264,89 @@ export function boardBoxTools(draft: boolean) {
 
 export function boardTools(draft: boolean) {
   return [...boardBoxTools(draft), ...Object.keys(vectorKinds) as VectorKind[]];
+}
+
+export const sketchKinds = { flow: '引导动线', contour: '自由轮廓' } as const satisfies Record<SketchKind, string>;
+export const sketchColors = { flow: '#34d399', contour: '#f472b6' } as const satisfies Record<SketchKind, string>;
+
+export function isSketchTool(tool: Tool): tool is SketchKind {
+  return Object.hasOwn(sketchKinds, tool);
+}
+
+export type HorizonHandle = 'center' | 'left' | 'right' | 'vp';
+export const horizonColor = '#7dd3cf';
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+export function horizonLineGeometry(horizon: HorizonSpec, width: number, height: number) {
+  const center: Point = [width / 2, horizon.y * height];
+  const slope = Math.tan((horizon.rollDeg ?? 0) * Math.PI / 180);
+  const at = (x: number): Point => [x, center[1] + (x - center[0]) * slope];
+  const vp = horizon.vanishingPointX === undefined ? undefined : at(horizon.vanishingPointX * width);
+  const edges: Point[] = [[0, 0], [width, 0], [width, height], [0, height],
+    [width / 2, 0], [width / 2, height], [0, height / 3], [0, height * 2 / 3],
+    [width, height / 3], [width, height * 2 / 3]];
+  const rays: [Point, Point][] = vp ? edges.map(edge => [vp, edge]) : [];
+  return { center, start: at(0), end: at(width), vp, rays };
+}
+
+export function horizonDragUpdate(horizon: HorizonSpec, handle: HorizonHandle, point: Point,
+  width: number, height: number, snapRoll: boolean): HorizonSpec {
+  if (handle === 'center') return { ...horizon, y: clamp(point[1] / height, 0.02, 0.98) };
+  const dx = point[0] - width / 2;
+  const dy = point[1] - horizon.y * height;
+  if (handle === 'vp') {
+    const slope = Math.tan((horizon.rollDeg ?? 0) * Math.PI / 180);
+    const x = width / 2 + (dx + dy * slope) / (1 + slope * slope);
+    return { ...horizon, vanishingPointX: clamp(x / width, 0, 1) };
+  }
+  if (!dx && !dy) return horizon;
+  const direction = handle === 'left' ? -1 : 1;
+  const roll = Math.atan2(direction * dy, Math.max(0, direction * dx)) * 180 / Math.PI;
+  return { ...horizon, rollDeg: clamp(snapRoll ? Math.round(roll / 5) * 5 : roll, -MAX_HORIZON_ROLL, MAX_HORIZON_ROLL) };
+}
+
+export function horizonLabel(horizon: HorizonSpec, label: string) {
+  return `${label} ${Math.round(horizon.y * 100)}% · ${Math.round(horizon.rollDeg ?? 0)}°`;
+}
+
+export function sketchCurves(points: Point[]): [Point, Point][] {
+  return points.slice(1, -1).map((control, index) => {
+    const next = points[index + 2];
+    return [control, index + 2 === points.length - 1 ? next
+      : [(control[0] + next[0]) / 2, (control[1] + next[1]) / 2]];
+  });
+}
+
+export function sketchSvgPath(points: Point[]): string {
+  if (!points.length) return '';
+  const start = `M ${points[0].join(' ')}`;
+  if (points.length === 2) return `${start} L ${points[1].join(' ')}`;
+  return start + sketchCurves(points).map(([control, end]) => ` Q ${control.join(' ')} ${end.join(' ')}`).join('');
+}
+
+export function sketchTipHead(points: Point[], unit: number): [Point, Point, Point] | undefined {
+  const to = points.at(-1);
+  if (!to) return;
+  const from = points.slice(0, -1).reverse().find(point => point[0] !== to[0] || point[1] !== to[1]);
+  if (!from) return;
+  const { head } = vectorAppearance({ from, to, kind: 'direction' }, unit);
+  return [head[0], head[1], head[2]];
+}
+
+export function moveSketchPoints(points: Point[], dx: number, dy: number, width: number, height: number): Point[] {
+  if (!points.length) return [];
+  const xs = points.map(point => point[0]);
+  const ys = points.map(point => point[1]);
+  const x = clamp(dx, -Math.min(...xs), width - Math.max(...xs));
+  const y = clamp(dy, -Math.min(...ys), height - Math.max(...ys));
+  return points.map(([px, py]) => [px + x, py + y]);
+}
+
+export function facingIndicatorGeometry(yaw: number, radius: number) {
+  const angle = yaw * Math.PI / 180;
+  const x = Math.sin(angle) * radius;
+  const y = Math.cos(angle) * radius;
+  const shoulders: [Point, Point] = [[-y * 0.65, x * 0.65], [y * 0.65, -x * 0.65]];
+  const tip: Point = [x * 0.8, y * 0.8];
+  return { shoulders, tip };
 }

@@ -1,10 +1,12 @@
 import { useRef } from 'react';
 import { ArrowDown, ArrowUp, Check, Eye, EyeOff, LockKeyhole, LockKeyholeOpen, MousePointer2, Plus, Trash2, Upload, X } from 'lucide-react';
-import { boardBoxTools, boardTools, colors, critiqueOpShortLabel, critiqueOps, draftKinds, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
+import { boardBoxTools, boardTools, colors, critiqueOpShortLabel, critiqueOps, draftKinds, sketchColors, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
 import { useLocale } from '../i18n/react';
-import { MAX_REFERENCE_ASSETS, referenceRoleShortLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, draftOrder, openItems, type AtelierBoardDocument,
+import { MAX_REFERENCE_ASSETS, SKETCH_KIND_KEYS, referenceRoleShortLabel, draftKindLabel, critiqueOpLabel, sketchKindLabel, vectorKindLabel, draftOrder, openItems, type AtelierBoardDocument,
   type ReferenceAsset, type ReferenceRole, type VectorKind } from '../core/schema';
+import type { BoardSelection } from '../canvas/Stage';
 import type { UpdateDocument } from './Inspector';
+import { removeBoardBox } from './board-objects';
 
 type ReferenceActions = {
   loadingReferences: boolean;
@@ -76,13 +78,13 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
   setTool, select, setGhost, setOpacity, setUnderlay, setUnderlayOpacity, image, update, ...referenceActions }: ReferenceActions & {
   doc: AtelierBoardDocument;
   tool: Tool;
-  selected: string | null;
+  selected: BoardSelection | null;
   ghost: boolean;
   opacity: number;
   underlay: boolean;
   underlayOpacity: number;
   setTool: (tool: Tool) => void;
-  select: (id: string) => void;
+  select: (selection: BoardSelection) => void;
   setGhost: (value: boolean) => void;
   setOpacity: (value: number) => void;
   setUnderlay: (value: boolean) => void;
@@ -94,6 +96,7 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
   const draft = doc.mode === 'draft';
   const layers = draftOrder(doc);
   const vectors = doc.vectors ?? [];
+  const sketches = doc.sketches ?? [];
   const numbers = new Map(openItems(doc).map((item, index) => [item.id, index + 1]));
   const references = doc.references ?? [];
   const referenceCodes = new Map(references.map(asset => [asset.id, asset.code]));
@@ -140,6 +143,14 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
         })}
       </div>
     </section>
+    <section className="panel-section">
+      <h2>{t('sketchTools')}</h2>
+      <div className="tools-list sketch-tools">
+        {SKETCH_KIND_KEYS.map(kind => <button key={kind} type="button" aria-pressed={tool === kind} onClick={() => setTool(kind)}>
+          <span className="tool-dot" style={{ color: sketchColors[kind] }} />{sketchKindLabel(kind, locale)} <kbd>{kind === 'flow' ? 'F' : 'C'}</kbd>
+        </button>)}
+      </div>
+    </section>
     {!draft && <section className="panel-section inspector-fields">
       <h2>{t('critiqueBase')}</h2>
       <div className="round-controls">
@@ -174,8 +185,8 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
       <div className="layers-list">{draft ? layers.map((layer, index) => {
         const reference = layer.reference;
         const code = reference && referenceCodes.get(reference.assetId);
-        return <div className="layer-row" data-selected={selected === layer.id} data-reference={!!reference} key={layer.id}>
-          <button className="row-title" onClick={() => select(layer.id)} title={layer.label || draftKindLabel(layer.kind, locale)}>
+        return <div className="layer-row" data-selected={selected?.kind === 'layer' && selected.id === layer.id} data-reference={!!reference} key={layer.id}>
+          <button className="row-title" onClick={() => select({ kind: 'layer', id: layer.id })} title={layer.label || draftKindLabel(layer.kind, locale)}>
             <span className="truncate"><span style={{ color: colors[layer.kind] }}>#{index + 1}</span> {layer.label || draftKindLabel(layer.kind, locale)}</span>
             {reference && code && <ReferenceBadge code={code} role={reference.role} />}
           </button>
@@ -188,14 +199,15 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
             update(current => ({ ...current, draftElements: current.draftElements.map(entry => entry.id === layer.id ? { ...entry, locked: !entry.locked } : entry) }))}>
             {layer.locked ? <LockKeyhole size={13} /> : <LockKeyholeOpen size={13} />}
           </button>
-          <button className="icon-btn" title={t('deleteLayer')} aria-label={t('deleteLayer')} onClick={() => update(current => ({ ...current, draftElements: current.draftElements.filter(entry => entry.id !== layer.id) }))}><Trash2 size={13} /></button>
+          <button className="icon-btn" title={t('deleteLayer')} aria-label={t('deleteLayer')} onClick={() =>
+            update(current => removeBoardBox(current, 'draft', layer.id))}><Trash2 size={13} /></button>
         </div>;
       }) : doc.critique.items.map(item => {
         const reference = item.reference;
         const assetId = reference?.assetId ?? item.referenceAssetId;
         const code = assetId === undefined ? undefined : referenceCodes.get(assetId);
-        return <div className="layer-row" data-selected={selected === item.id} data-reference={!!code} key={item.id}>
-          <button className="row-title" onClick={() => select(item.id)} title={item.label || critiqueOpLabel(item.op, locale)}>
+        return <div className="layer-row" data-selected={selected?.kind === 'item' && selected.id === item.id} data-reference={!!code} key={item.id}>
+          <button className="row-title" onClick={() => select({ kind: 'item', id: item.id })} title={item.label || critiqueOpLabel(item.op, locale)}>
             <span className="truncate"><span style={{ color: colors[item.op] }}>
               {numbers.has(item.id) ? `#${numbers.get(item.id)}` : '✓'} {critiqueOpShortLabel(item.op)}
             </span> {item.label}</span>
@@ -209,7 +221,7 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
             onClick={() => update(current => ({ ...current, critique: { ...current.critique, items: current.critique.items.map(entry => entry.id === item.id
               ? { ...entry, status: entry.status === 'open' ? 'resolved' : 'open' } : entry) } }))}><Check size={14} /></button>
           <button className="icon-btn" title={t('deleteItem')} aria-label={t('deleteItem')} onClick={() =>
-            update(current => ({ ...current, critique: { ...current.critique, items: current.critique.items.filter(entry => entry.id !== item.id) } }))}><Trash2 size={13} /></button>
+            update(current => removeBoardBox(current, 'critique', item.id))}><Trash2 size={13} /></button>
         </div>;
       })}</div>
       {(draft ? layers.length === 0 : doc.critique.items.length === 0) && <p className="muted">{t('drawHint')}</p>}
@@ -219,12 +231,29 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
       <div className="layers-list">{vectors.map((vector, index) => {
         const title = vector.label || vectorKindLabel(vector.kind, locale);
         const number = `V${index + 1}`;
-        return <div className="layer-row" data-selected={selected === vector.id} key={vector.id}>
-          <button className="row-title" title={title} onClick={() => select(vector.id)}>
+        return <div className="layer-row" data-selected={selected?.kind === 'vector' && selected.id === vector.id} key={vector.id}>
+          <button className="row-title" title={title} onClick={() => select({ kind: 'vector', id: vector.id })}>
             <span style={{ color: vectorColors[vector.kind] }}>{number}</span> {title}
           </button>
           <button className="icon-btn" title={t('deleteVector')} aria-label={t('deleteVectorNumber', number)} onClick={() =>
             update(current => ({ ...current, vectors: current.vectors?.filter(entry => entry.id !== vector.id) }))}><Trash2 size={13} /></button>
+        </div>;
+      })}</div>
+    </section>}
+    {sketches.length > 0 && <section className="panel-section">
+      <h2>{t('sketchList')} <span className="muted">{sketches.length}</span></h2>
+      <div className="layers-list">{sketches.map((sketch, index) => {
+        const title = sketch.label || sketchKindLabel(sketch.kind, locale);
+        const number = `S${index + 1}`;
+        return <div className="layer-row" data-selected={selected?.kind === 'sketch' && selected.id === sketch.id} key={sketch.id}>
+          <button className="row-title" title={title} onClick={() => select({ kind: 'sketch', id: sketch.id })}>
+            <span className="truncate"><span style={{ color: sketch.color ?? sketchColors[sketch.kind] }}>{number}</span> {title}</span>
+          </button>
+          <button className="icon-btn" title={t('deleteSketch')} aria-label={t('deleteSketchNumber', number)} onClick={() =>
+            update(current => {
+              const remaining = current.sketches?.filter(entry => entry.id !== sketch.id);
+              return { ...current, sketches: remaining?.length ? remaining : undefined };
+            })}><Trash2 size={13} /></button>
         </div>;
       })}</div>
     </section>}

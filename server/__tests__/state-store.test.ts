@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
+import { parseDocument } from '../../src/adapters/clipboard-file';
 import { CRITIQUE_SOURCE_ORIGINS, createInitialDocument, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
 import { createPromptHistoryEntry } from '../../src/core/prompt-history';
 import { buildSemanticContext } from '../../src/core/semantic-lens';
@@ -19,6 +20,134 @@ const reference: ReferenceAsset = {
 describe('画板状态存储', () => {
   let testRoot: string;
   let dataDir: string;
+
+  const elements = [
+    { label: '主体', bbox: [10, 10, 30, 30], rotation: 90, facingYaw: -180 },
+    { label: '背景', bbox: [40, 40, 60, 60] },
+  ];
+  const camera = { lens: 'telephoto', focusElementIndex: 1, horizon: { enabled: true, y: 0.4, rollDeg: 5, vanishingPointX: 0.7 } } as const;
+  const light = { label: '主光', kind: 'light', from: [5, 25], to: [50, 50], fromElementIndex: 1, toElementIndex: 2,
+    lightTemp: 'warm', lightQuality: 'soft', lightColor: '#FFCC88' } as const;
+  const vector = { ...light, from: [...light.from], to: [...light.to] };
+  const sketches = [{ points: Array.from({ length: 100 }, (_, x) => ({ x: x - 1, y: x % 2 ? 80 : 10 })) }];
+
+  it('透传摄影、朝向、双端锚定与主光属性，并抽稀草图', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft(draftInput.parse({ elements, camera, vectors: [
+      vector, { ...vector, kind: 'gaze' }, { ...vector, lightTemp: 'auto', lightQuality: 'auto', lightColor: undefined },
+    ], sketches }));
+    const [first, second] = document.draftElements;
+    expect(first.facingYaw).toBe(180);
+    expect(document.camera).toEqual({ lens: 'telephoto', focusElementId: first.id, horizon: camera.horizon });
+    expect(document.vectors?.[0]).toMatchObject({
+      from: [10, 25], to: vector.to, lightTemp: 'warm', lightQuality: 'soft', lightColor: '#FFCC88',
+      fromAnchor: { elementId: first.id, relX: 0.75, relY: 1 },
+      toAnchor: { elementId: second.id, relX: 0.5, relY: 0.5 },
+    });
+    for (const noLightFields of document.vectors?.slice(1) ?? []) {
+      expect(noLightFields).not.toHaveProperty('lightTemp');
+      expect(noLightFields).not.toHaveProperty('lightQuality');
+      expect(noLightFields).not.toHaveProperty('lightColor');
+    }
+    const stroke = document.sketches![0];
+    expect(stroke).toMatchObject({ kind: 'flow', label: '', comment: '' });
+    expect(stroke.points.length).toBeLessThanOrEqual(64);
+    expect(stroke.points[0]).toEqual([0, 10]);
+    expect(stroke.points.at(-1)).toEqual([98, 80]);
+    expect(store.pushDraft({ sketches: [] }).document.sketches).toEqual([]);
+  });
+
+  it('拒绝无效索引和退化笔画，且不提交新版本', () => {
+    const store = new StateStore(dataDir);
+    store.pushDraft({ elements });
+    const revision = store.state.revision;
+    expect(() => store.pushDraft({ camera: { focusElementIndex: 3 } })).toThrow(/focusElementIndex.*3/);
+    for (const field of ['fromElementIndex', 'toElementIndex'] as const) {
+      expect(() => store.pushDraft({ vectors: [{ ...vector, [field]: 3 }] })).toThrow(new RegExp(field + '.*3'));
+    }
+    expect(draftInput.safeParse({ sketches: [{ points: [] }] }).success).toBe(false);
+    expect(() => store.pushDraft({ sketches: [{ points: [] }] })).toThrow(/草图/);
+    expect(() => store.pushDraft({ sketches: [{ points: [{ x: -1, y: 4 }, { x: -2, y: 4 }] }] })).toThrow(/草图/);
+    expect(store.state.revision).toBe(revision);
+  });
+
+  it.each(['elements', 'mossJson', 'blueprint'] as const)('替换 %s 时清理悬空引用并缩放沿用的标注', replacement => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ canvas: { width: 256, height: 256 }, elements, camera, vectors: [vector],
+      sketches: [{ points: [{ x: 80, y: 80 }, { x: 160, y: 160 }] }] });
+    const item: CritiqueItem = { id: 'keep', op: 'remove', label: '保留锚点', comment: '', actualBbox: [0, 0, 8, 8], status: 'open' };
+    const anchor = { elementId: item.id, relX: 0.5, relY: 0.5 };
+    store.sync({ document: { ...document, critique: { ...document.critique, items: [item] },
+      vectors: [{ ...document.vectors![0], toAnchor: anchor }] } }, 'test');
+    const mossJson = JSON.stringify({ width: 128, height: 192, items: [{ label: '新版', caption: '新版', bbox: [0, 0, 16, 16] }] });
+    const next = (replacement === 'blueprint' ? store.syncPromptFromAgent({ positivePrompt: mossJson })
+      : store.pushDraft(replacement === 'mossJson' ? { mossJson } : { elements: [], canvas: { width: 128, height: 192 } })).document;
+    expect(next.canvas).toMatchObject({ width: 128, height: 192 });
+    expect(next.camera).toEqual({ lens: 'telephoto', horizon: camera.horizon });
+    expect(next.vectors?.[0]).not.toHaveProperty('fromAnchor');
+    expect(next.vectors?.[0]).toMatchObject({ from: [5, 18.75], to: [4, 4], toAnchor: anchor });
+    expect(next.sketches?.[0]).toMatchObject({ id: document.sketches![0].id, points: [[40, 40], [80, 80]] });
+    expect(() => parseDocument(JSON.stringify(next))).not.toThrow();
+  });
+
+  it.each(['zh', 'en'] as const)('解析锚点后重合时以 %s 报错并保留已提交版本', locale => {
+    const store = new StateStore(dataDir);
+    const initial = store.state.document;
+    store.sync({ document: { ...initial, locale } }, 'test');
+    const before = store.pushDraft({ elements });
+    const bothOutside = { ...vector, from: [5, 25], to: [0, 25], toElementIndex: 1 };
+    expect(() => store.pushDraft({ vectors: [bothOutside] }))
+      .toThrow(locale === 'en' ? /distinct endpoints after resolving anchors/ : /解析锚点后.*不能重合/);
+    expect(new StateStore(dataDir).state.revision).toBe(before.revision);
+  });
+
+  it.each([[0, 0, 0, 16], [0, 16, 16, 0]])('非法 MOSS 框不替换持久化蓝图 %j', (...bbox) => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ elements });
+    const positivePrompt = JSON.stringify({ width: 128, height: 192, items: [{ bbox }] });
+    expect(() => store.pushDraft({ mossJson: positivePrompt })).toThrow(/x1 < x2/);
+    const next = store.syncPromptFromAgent({ positivePrompt }).document;
+    expect(next.critique.sourceContext).toMatchObject({ positivePrompt, hasMossLayout: false });
+    const saved = new StateStore(dataDir).state.document;
+    expect(saved.draftElements).toEqual(document.draftElements);
+    expect(saved.canvas).toEqual(document.canvas);
+  });
+
+  it('整档校验拒绝语法合法但生成了重复 ID 的蓝图，磁盘状态保持原样', () => {
+    const store = new StateStore(dataDir);
+    const before = store.pushDraft({ elements });
+    const path = join(dataDir, 'atelier-state.json');
+    const saved = readFileSync(path);
+    const positivePrompt = JSON.stringify({ items: [{ bbox: [0, 0, 16, 16] }, { bbox: [16, 16, 32, 32] }] });
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      expect(() => store.syncPromptFromAgent({ positivePrompt })).toThrow();
+    } finally {
+      random.mockRestore();
+    }
+    expect(readFileSync(path)).toEqual(saved);
+    expect(store.state).toEqual(before);
+  });
+
+  it('摄影和草图各自使标注 PNG 过期，重载保留完整构图字段', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ elements, vectors: [vector] });
+    const binding = { assetId: reference.id, role: 'none', cropBbox: [0, 0, 1, 1], opacity: 1, visible: true, flipX: true, flipY: false };
+    store.sync({ document: { ...document, references: [reference],
+      draftElements: [{ ...document.draftElements[0], reference: binding }, document.draftElements[1]],
+      critique: { ...document.critique, items: [{ id: 'target', op: 'add', label: '目标', comment: '',
+        actualBbox: [0, 0, 10, 10], status: 'open', targetFacingYaw: 45, reference: { ...binding, flipX: false, flipY: true } }] },
+    }, annotatedPngBase64: pngBase64 }, 'test');
+    const withCamera = store.pushDraft({ camera });
+    expect(withCamera.annotatedPngStale).toBe(true);
+    expect(store.sync({ document: { ...withCamera.document }, annotatedPngBase64: pngBase64 }, 'test').annotatedPngStale).toBe(false);
+    const withSketches = store.pushDraft({ sketches });
+    expect(withSketches.annotatedPngStale).toBe(true);
+    const reloaded = new StateStore(dataDir).state.document;
+    expect(reloaded).toEqual(withSketches.document);
+    expect(reloaded.draftElements[0]).toMatchObject({ facingYaw: 180, reference: { flipX: true, flipY: false } });
+    expect(reloaded.critique.items[0]).toMatchObject({ targetFacingYaw: 45, reference: { flipX: false, flipY: true } });
+  });
 
   it('首次回写保留原图基线，并归档后续中文及中英混合提示词', () => {
     const store = new StateStore(dataDir);

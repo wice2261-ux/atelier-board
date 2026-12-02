@@ -2,6 +2,8 @@ import { createElement, type useReducer } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App, { historyReducer } from '../App';
+import type { Stage, StageHandle } from '../canvas/Stage';
+import type { useRealtimeBoard } from '../adapters/use-realtime-board';
 import { MAX_SCAN_BYTES } from '../core/comfy-metadata';
 import { createPromptHistoryEntry } from '../core/prompt-history';
 import { createInitialDocument } from '../core/schema';
@@ -11,6 +13,9 @@ type Action = Parameters<typeof historyReducer>[1];
 const board = vi.hoisted(() => ({
   history: undefined as History | undefined,
   load: undefined as ((file: File) => Promise<void>) | undefined,
+  cancelGesture: vi.fn(() => true),
+  replaceRemote: undefined as Parameters<typeof useRealtimeBoard>[1] | undefined,
+  stage: undefined as Parameters<typeof Stage>[0] | undefined,
   parse: vi.fn(),
   decode: vi.fn(),
 }));
@@ -22,6 +27,19 @@ vi.mock('react', async importOriginal => ({
     (action: Action) => { board.history = reducer(board.history!, action); },
   ]) as unknown as typeof useReducer,
 }));
+vi.mock('../canvas/Stage', () => ({
+  Stage: (props: Parameters<typeof Stage>[0]) => {
+    board.stage = props;
+    (props.ref as { current: StageHandle }).current = { cancelGesture: board.cancelGesture };
+    return null;
+  },
+}));
+vi.mock('../adapters/use-realtime-board', () => ({
+  useRealtimeBoard: (_doc: History['present'], replaceRemote: Parameters<typeof useRealtimeBoard>[1]) => {
+    board.replaceRemote = replaceRemote;
+    return {};
+  },
+}));
 vi.mock('../core/image-metadata', () => ({ parseImageMetadata: board.parse }));
 vi.mock('../ui/Sidebar', () => ({
   Sidebar: ({ image }: { image: typeof board.load }) => {
@@ -30,7 +48,7 @@ vi.mock('../ui/Sidebar', () => ({
   },
 }));
 
-function openBoard() {
+function openBoard(amend?: (doc: History['present']) => void) {
   const initial = createInitialDocument(undefined, 'zh');
   const sourceContext = { source: 'a1111-png' as const, positivePrompt: '待归档基线' };
   board.history = {
@@ -43,6 +61,7 @@ function openBoard() {
       },
     },
   };
+  amend?.(board.history.present);
   renderToStaticMarkup(createElement(App));
   return board.load!;
 }
@@ -54,6 +73,7 @@ function imageFile(size: number, name = '新图.png') {
 const pendingReads: (() => void)[] = [];
 beforeEach(() => {
   pendingReads.length = 0;
+  board.cancelGesture.mockClear();
   board.decode.mockReset().mockResolvedValue(undefined);
   board.parse.mockReset().mockResolvedValue(null);
   vi.stubGlobal('FileReader', class {
@@ -68,6 +88,45 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('同画幅远端替换先取消活动手势，再替换文档', () => {
+  openBoard();
+  const present = board.history!.present;
+  const next = { ...present, summary: { ...present.summary, caption: '远端' } };
+  board.cancelGesture.mockImplementationOnce(() => {
+    expect(board.history!.present).toBe(present);
+    return true;
+  });
+  board.replaceRemote!(next, { overwroteLocalEdits: false });
+  expect(board.cancelGesture).toHaveBeenCalledOnce();
+  expect(board.history!.present).toBe(next);
+});
+
+it('App 提交前限制草图坐标，并拒绝限制后重合的笔画', () => {
+  openBoard();
+  const initial = board.history!.present;
+  board.stage!.onCreateSketch!('flow', [[-10, 5], [-1, 5]]);
+  expect(board.history!.present).toBe(initial);
+  board.stage!.onCreateSketch!('flow', [[-10, 5], [initial.canvas.width + 10, 5]]);
+  expect(board.history!.present.sketches?.[0].points).toEqual([[0, 5], [initial.canvas.width, 5]]);
+});
+
+it('换底图后按最终旋转框重算锚点并按比例缩放自由端点', async () => {
+  const load = openBoard(doc => {
+    doc.canvas = { width: 256, height: 256, gridMultiple: 16 };
+    doc.critique.items = [{
+      id: 'box', op: 'fix', label: '', comment: '', actualBbox: [32, 32, 96, 64], actualRotation: 90, status: 'open',
+    }];
+    doc.vectors = [{
+      id: 'arrow', kind: 'gaze', label: '', comment: '', from: [64, 16], to: [128, 128],
+      fromAnchor: { elementId: 'box', relX: 0, relY: 0.5 },
+    }];
+  });
+  const pending = load(imageFile(MAX_SCAN_BYTES + 1));
+  pendingReads[0]();
+  await pending;
+  expect(board.history!.present.vectors?.[0]).toMatchObject({ from: [128, 80], to: [256, 384] });
+});
 
 it('大于扫描上限的图片仍然解码，清除自动基线前先归档', async () => {
   const load = openBoard();

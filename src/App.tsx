@@ -4,8 +4,12 @@ import { Aperture, FolderOpen, Grid2X2, Redo2, Save, Undo2 } from 'lucide-react'
 import { ClipboardFileAdapter } from './adapters/clipboard-file';
 import { LocalDirectoryAdapter } from './adapters/local-fs';
 import { useRealtimeBoard } from './adapters/use-realtime-board';
-import { boardTools, critiqueOps, draftKinds, initialTarget, isVectorTool, moveFreeBBox, type Tool } from './canvas/geometry';
-import { Stage, type BoxPart, type StageHandle } from './canvas/Stage';
+import { reconcileVectorsForCanvas, syncVectorsForMovedBox } from './core/vector-anchors';
+import { prepareSketchPoints, scaleSketchStroke } from './core/sketch';
+import { sanitizeBoardBoxReferences } from './ui/board-objects';
+import { normalizeCamera, setHorizonEnabled } from './ui/camera';
+import { boardTools, critiqueOps, draftKinds, initialTarget, isSketchTool, isVectorTool, moveFreeBBox, type Tool } from './canvas/geometry';
+import { Stage, type BoardSelection, type BoxPart, type StageHandle } from './canvas/Stage';
 import { applyReferenceSelection, removeReferenceAsset, type ReferenceEditTarget, type ReferenceSelection } from './canvas/reference-placement';
 import { loadCompressedReferenceFile } from './canvas/reference-image';
 import { renderAnnotatedSnapshot, renderReferenceSheet } from './canvas/snapshot';
@@ -18,8 +22,8 @@ import { compileMossLayout, parseMossJsonToDraft } from './core/moss-compiler';
 import { compileRegionalLayout } from './core/regional-compiler';
 import { buildSemanticContext } from './core/semantic-lens';
 import { CANVAS_PRESETS, MAX_REFERENCE_ASSETS, canvasPresetName, canvasSizeError, draftKindLabel, critiqueOpLabel, vectorKindLabel, clampPoint, createId, createInitialDocument, draftOrder,
-  effectiveCritiqueStrategy, nextReferenceCode, resolveOpenItems, scaleBBox, scaleVector, type AtelierBoardDocument,
-  isValidCanvasSize, MAX_CANVAS_EDGE, type BBoxXYXY, type BoardMode, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
+  effectiveCritiqueStrategy, nextReferenceCode, resolveOpenItems, scaleBBox, type AtelierBoardDocument,
+  isValidCanvasSize, MAX_CANVAS_EDGE, MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, type BBoxXYXY, type BoardMode, type BoardSketchStroke, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
 import { createPosterExample } from './ui/example';
 import { Inspector, StudioActions, type UpdateDocument } from './ui/Inspector';
 import { ReferenceModal } from './ui/ReferenceModal';
@@ -33,7 +37,7 @@ type History = {
   present: AtelierBoardDocument;
   future: AtelierBoardDocument[];
   coldStart?: boolean;
-  coalescing?: { key: string; at: number };
+  coalescing?: { key: string; at: number; sliding?: boolean };
   imageNotice?: ImageNotice;
 };
 type Action = { type: 'remote'; doc: AtelierBoardDocument } | { type: 'undo' | 'redo' } | {
@@ -41,6 +45,7 @@ type Action = { type: 'remote'; doc: AtelierBoardDocument } | { type: 'undo' | '
   change: Parameters<UpdateDocument>[0];
   coalesceKey?: string;
   editedAt?: number;
+  sliding?: boolean;
   imageNotice?: (previous: AtelierBoardDocument, next: AtelierBoardDocument) => ImageNotice;
 };
 
@@ -55,11 +60,14 @@ export function historyReducer(state: History, action: Action): History {
   }
   if (action.type !== 'edit') return state;
   const next = action.change(present);
-  if (next === present) return state;
-  const { coalesceKey, editedAt } = action;
-  const coalescing = coalesceKey !== undefined && editedAt !== undefined ? { key: coalesceKey, at: editedAt } : undefined;
-  const merge = coalescing && state.coalescing?.key === coalescing.key
-    && coalescing.at >= state.coalescing.at && coalescing.at - state.coalescing.at <= 1500;
+  const { coalesceKey, editedAt, sliding } = action;
+  const previous = state.coalescing;
+  const sameKey = coalesceKey !== undefined && previous?.key === coalesceKey;
+  if (next === present) return sliding === false && sameKey ? { ...state, coalescing: undefined } : state;
+  const coalescing = coalesceKey !== undefined && editedAt !== undefined && sliding !== false
+    ? { key: coalesceKey, at: editedAt, sliding } : undefined;
+  const merge = sameKey && (sliding !== undefined ? previous.sliding === true
+    : coalescing && !previous.sliding && coalescing.at >= previous.at && coalescing.at - previous.at <= 1500);
   return {
     past: merge ? past : [...past, present].slice(-40),
     present: next,
@@ -69,20 +77,25 @@ export function historyReducer(state: History, action: Action): History {
   };
 }
 
-function vectorsForCanvas(doc: AtelierBoardDocument, canvas: AtelierBoardDocument['canvas']) {
-  return canvas.width === doc.canvas.width && canvas.height === doc.canvas.height
-    ? doc.vectors : doc.vectors?.map(vector => scaleVector(vector, doc.canvas, canvas));
+function reconcileBoardGeometry(previous: AtelierBoardDocument, next: AtelierBoardDocument): AtelierBoardDocument {
+  const { canvas, draftElements, critique } = next;
+  const resized = canvas.width !== previous.canvas.width || canvas.height !== previous.canvas.height;
+  return sanitizeBoardBoxReferences({
+    ...next,
+    vectors: reconcileVectorsForCanvas(next.vectors, draftElements, critique.items, previous.canvas, canvas),
+    sketches: resized ? next.sketches?.map(stroke => scaleSketchStroke(stroke, previous.canvas, canvas)) : next.sketches,
+  });
 }
 
-function applyGhostDraft(doc: AtelierBoardDocument, draft: ReturnType<typeof parseMossJsonToDraft>, canvas = draft.canvas): AtelierBoardDocument {
+function applyGhostDraft(doc: AtelierBoardDocument, draft: ReturnType<typeof parseMossJsonToDraft>, canvas = draft.canvas, previous = doc): AtelierBoardDocument {
   const sameSize = canvas.width === draft.canvas.width && canvas.height === draft.canvas.height;
   const draftElements = sameSize ? draft.elements : draft.elements.map(element => ({
     ...element, bbox: scaleBBox(element.bbox, draft.canvas, canvas),
   }));
-  return {
-    ...doc, canvas, draftElements, vectors: vectorsForCanvas(doc, canvas),
+  return reconcileBoardGeometry(previous, {
+    ...doc, canvas, draftElements,
     summary: { ...doc.summary, meta: draft.summaryMeta, caption: draft.summaryCaption },
-  };
+  });
 }
 
 function imageData(file: File, errorMessage: string): Promise<string> {
@@ -136,15 +149,15 @@ function Board() {
   const doc = useMemo(() => history.present.locale === locale
     ? history.present : { ...history.present, locale }, [history.present, locale]);
   const currentDocument = useRef(doc);
-  const update: UpdateDocument = useCallback((change, coalesceKey) => dispatch({
-    type: 'edit', coalesceKey, editedAt: performance.now(),
+  const update = useCallback((change: Parameters<UpdateDocument>[0], coalesceKey?: string, sliding?: boolean) => dispatch({
+    type: 'edit', coalesceKey, sliding, editedAt: performance.now(),
     change(current) {
       const localized = current.locale === locale ? current : { ...current, locale };
       const next = change(localized);
       return next === localized ? current : next;
     },
   }), [locale]);
-  const [selection, select] = useState<string | null>(null);
+  const [selection, select] = useState<BoardSelection | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [snap, setSnap] = useState(true);
   const [grid, setGrid] = useState(true);
@@ -181,6 +194,7 @@ function Board() {
   }, [doc]);
   const notify = useCallback((message: string, error = false) => setToast(previous => ({ message, error, id: previous.id + 1 })), []);
   const replaceRemote = useCallback((next: AtelierBoardDocument, meta: { overwroteLocalEdits: boolean }) => {
+    stage.current?.cancelGesture();
     imageRequest.current++;
     resetReferenceUi();
     if (next.mode === 'critique' && next.draftElements.length > 0
@@ -195,11 +209,12 @@ function Board() {
   const mossMode = draft && doc.outputIntent === 'moss-layout-json';
   const regionalMode = draft && doc.outputIntent === 'regional-area';
   const currentTools = draft ? draftKinds : critiqueOps;
-  const activeTool = tool === 'select' || isVectorTool(tool) || Object.hasOwn(currentTools, tool) ? tool : 'select';
-  const layer = draft ? doc.draftElements.find(entry => entry.id === selection) : undefined;
-  const item = draft ? undefined : doc.critique.items.find(entry => entry.id === selection);
-  const vector = doc.vectors?.find(entry => entry.id === selection);
-  const selected = vector?.id ?? layer?.id ?? item?.id ?? null;
+  const activeTool = tool === 'select' || isVectorTool(tool) || isSketchTool(tool) || Object.hasOwn(currentTools, tool) ? tool : 'select';
+  const layer = draft && selection?.kind === 'layer' ? doc.draftElements.find(entry => entry.id === selection.id) : undefined;
+  const item = !draft && selection?.kind === 'item' ? doc.critique.items.find(entry => entry.id === selection.id) : undefined;
+  const vector = selection?.kind === 'vector' ? doc.vectors?.find(entry => entry.id === selection.id) : undefined;
+  const sketch = selection?.kind === 'sketch' ? doc.sketches?.find(entry => entry.id === selection.id) : undefined;
+  const selected = layer || item || vector || sketch ? selection : null;
   const referenceAsset = doc.references?.find(asset => asset.id === referenceEditor?.assetId);
   const referenceLayer = referenceEditor?.targetMode === 'draft'
     ? doc.draftElements.find(entry => entry.id === referenceEditor.layerId) : undefined;
@@ -250,6 +265,8 @@ function Board() {
       const index = Number(event.key) - 1;
       const kind = boardTools(draft)[index];
       if (event.key.toLowerCase() === 'v') setTool('select');
+      else if (event.key.toLowerCase() === 'f') setTool('flow');
+      else if (event.key.toLowerCase() === 'c') setTool('contour');
       else if (kind) setTool(kind);
       else if (event.key === 'Escape') {
         if (stage.current?.cancelGesture()) return;
@@ -343,7 +360,6 @@ function Board() {
         const next = {
           ...current,
           canvas,
-          vectors: vectorsForCanvas(current, canvas),
           draftElements: resized ? current.draftElements.map(element => ({
             ...element, bbox: scaleBBox(element.bbox, current.canvas, canvas),
           })) : current.draftElements,
@@ -360,7 +376,7 @@ function Board() {
           },
         };
         return ghostDraft && current.draftElements.length === 0
-          ? applyGhostDraft(next, ghostDraft, canvas) : next;
+          ? applyGhostDraft(next, ghostDraft, canvas, current) : reconcileBoardGeometry(current, next);
       }, imageNotice: (previous, next) => {
         const showGhost = Boolean(ghostDraft && previous.draftElements.length === 0);
         const source = metadata?.context.source;
@@ -495,7 +511,7 @@ function Board() {
   }, [addReferenceFiles, loadImage, referenceEditor, historyOpen]);
 
   function removeReference(id: string) {
-    update(current => removeReferenceAsset(current, id));
+    update(current => sanitizeBoardBoxReferences(removeReferenceAsset(current, id)));
   }
 
   function placeReference(editor: ReferenceEditor, selection: ReferenceSelection) {
@@ -507,7 +523,8 @@ function Board() {
     };
     if (doc.mode !== selection.targetMode) imageRequest.current++;
     update(current => applyReferenceSelection(current, editor.assetId, selection, ids, editing));
-    select(editing?.targetMode === 'draft' ? editing.layerId : editing?.itemId ?? ids.boxes[0]);
+    select({ kind: selection.targetMode === 'draft' ? 'layer' : 'item',
+      id: editing?.targetMode === 'draft' ? editing.layerId : editing?.itemId ?? ids.boxes[0] });
     setTool('select');
   }
 
@@ -528,28 +545,38 @@ function Board() {
     update(current => {
       if (value === current.canvas[key]) return current;
       const canvas = { ...current.canvas, [key]: value };
-      return { ...current, canvas, vectors: vectorsForCanvas(current, canvas) };
+      return reconcileBoardGeometry(current, { ...current, canvas });
     });
     if (value !== doc.canvas[key]) setViewKey(previous => previous + 1);
   }
 
-  function patchLayer(id: string, patch: Partial<DraftElement>, coalesceKey?: string) {
-    update(current => ({ ...current, draftElements: current.draftElements.map(entry => entry.id === id ? { ...entry, ...patch } : entry) }), coalesceKey);
+  function patchLayer(id: string, patch: Partial<DraftElement>, coalesceKey?: string, sliding?: boolean) {
+    update(current => {
+      const layer = current.draftElements.find(entry => entry.id === id);
+      if (!layer) return current;
+      const next = { ...layer, ...patch };
+      const vectors = patch.bbox || Object.hasOwn(patch, 'rotation')
+        ? syncVectorsForMovedBox(current.vectors, id, next.bbox, next.rotation, current.canvas) : current.vectors;
+      return { ...current, vectors, draftElements: current.draftElements.map(entry => entry.id === id ? next : entry) };
+    }, coalesceKey, sliding);
   }
 
-  function patchItem(id: string, patch: Partial<CritiqueItem>, coalesceKey?: string) {
-    update(current => ({ ...current, critique: { ...current.critique, items: current.critique.items.map(entry => {
-      if (entry.id !== id) return entry;
-      if (patch.op === undefined || patch.op === entry.op) return { ...entry, ...patch };
-      const { width, height } = current.canvas;
-      return {
-        ...entry, ...patch,
-        targetBbox: patch.op === 'move'
-          ? entry.targetBbox ?? moveFreeBBox(initialTarget(entry.actualBbox), 0, 0, width, height)
-          : undefined,
-        targetRotation: patch.op === 'move' ? entry.actualRotation : undefined,
-      };
-    }) } }), coalesceKey);
+  function patchItem(id: string, patch: Partial<CritiqueItem>, coalesceKey?: string, sliding?: boolean) {
+    update(current => {
+      const item = current.critique.items.find(entry => entry.id === id);
+      if (!item) return current;
+      const next = { ...item, ...patch };
+      if (patch.op !== undefined && patch.op !== item.op) {
+        const { width, height } = current.canvas;
+        next.targetBbox = patch.op === 'move'
+          ? item.targetBbox ?? moveFreeBBox(initialTarget(item.actualBbox), 0, 0, width, height) : undefined;
+        next.targetRotation = patch.op === 'move' ? item.actualRotation : undefined;
+      }
+      const vectors = patch.actualBbox || Object.hasOwn(patch, 'actualRotation')
+        ? syncVectorsForMovedBox(current.vectors, id, next.actualBbox, next.actualRotation, current.canvas) : current.vectors;
+      const items = current.critique.items.map(entry => entry.id === id ? next : entry);
+      return { ...current, vectors, critique: { ...current.critique, items } };
+    }, coalesceKey, sliding);
   }
 
   function patchVector(id: string, patch: Partial<BoardVector>, coalesceKey?: string) {
@@ -566,19 +593,44 @@ function Board() {
     }, coalesceKey);
   }
 
-  function createVector(from: BoardVector['from'], to: BoardVector['to']) {
+  function createVector(from: BoardVector['from'], to: BoardVector['to'], anchors?: Pick<BoardVector, 'fromAnchor' | 'toAnchor'>) {
     if (!isVectorTool(activeTool)) return;
     const kind = activeTool;
     const id = createId('vector');
     update(current => ({ ...current, vectors: [...(current.vectors ?? []), {
-      id, kind, from, to, label: vectorKindLabel(kind, locale), comment: '',
+      id, kind, from, to, ...anchors, label: vectorKindLabel(kind, locale), comment: '',
     }] }));
-    select(id);
+    select({ kind: 'vector', id });
     setTool('select');
   }
 
+  function createSketch(kind: BoardSketchStroke['kind'], points: BoardSketchStroke['points']) {
+    const latest = currentDocument.current;
+    if ((latest.sketches?.length ?? 0) >= MAX_SKETCH_STROKES) {
+      notify(t('sketchLimit', MAX_SKETCH_STROKES), true);
+      return;
+    }
+    const checked = prepareSketchPoints(points, latest.canvas);
+    if (checked.length < 2 || checked.length > MAX_SKETCH_POINTS) {
+      notify(t('invalidSketch'), true);
+      return;
+    }
+    const id = createId('sketch');
+    update(current => {
+      if ((current.sketches?.length ?? 0) >= MAX_SKETCH_STROKES) return current;
+      const prepared = current.canvas === latest.canvas ? checked : prepareSketchPoints(points, current.canvas);
+      if (prepared.length < 2 || prepared.length > MAX_SKETCH_POINTS) return current;
+      return { ...current, sketches: [...(current.sketches ?? []), { id, kind, points: prepared, label: '', comment: '' }] };
+    });
+    select({ kind: 'sketch', id });
+  }
+
+  function patchSketch(id: string, patch: Partial<BoardSketchStroke>, coalesceKey?: string) {
+    update(current => ({ ...current, sketches: current.sketches?.map(entry => entry.id === id ? { ...entry, ...patch } : entry) }), coalesceKey);
+  }
+
   function createBox(bbox: BBoxXYXY) {
-    if (activeTool === 'select' || isVectorTool(activeTool)) return;
+    if (activeTool === 'select' || isVectorTool(activeTool) || isSketchTool(activeTool)) return;
     const id = createId(draft ? 'el' : 'review');
     if (draft) {
       const kind = activeTool as DraftElement['kind'];
@@ -596,15 +648,14 @@ function Board() {
         }] },
       }));
     }
-    select(id);
+    select({ kind: draft ? 'layer' : 'item', id });
     setTool('select');
   }
 
   function editBox(id: string, part: BoxPart, bbox: BBoxXYXY, rotation?: number) {
-    if (draft) patchLayer(id, { bbox, ...(rotation === undefined ? {} : { rotation }) });
-    else patchItem(id, part === 'target'
-      ? { targetBbox: bbox, ...(rotation === undefined ? {} : { targetRotation: rotation }) }
-      : { actualBbox: bbox, ...(rotation === undefined ? {} : { actualRotation: rotation }) });
+    if (draft) patchLayer(id, { bbox, ...(rotation !== undefined && { rotation }) });
+    else if (part === 'target') patchItem(id, { targetBbox: bbox, ...(rotation !== undefined && { targetRotation: rotation }) });
+    else patchItem(id, { actualBbox: bbox, ...(rotation !== undefined && { actualRotation: rotation }) });
   }
 
   function importMoss(event: FormEvent) {
@@ -613,14 +664,10 @@ function Board() {
       const imported = parseMossJsonToDraft(mossText, doc.canvas, locale);
       const { width, height } = imported.canvas;
       if (!isValidCanvasSize(width, height)) throw new Error(canvasSizeError(locale));
-      if (imported.elements.some(element => !element.bbox.every(Number.isFinite))) {
-        throw new Error(t('finiteBox'));
-      }
-      replace({
+      replace(reconcileBoardGeometry(doc, {
         ...doc, mode: 'draft', outputIntent: 'moss-layout-json', canvas: imported.canvas, draftElements: imported.elements,
-        vectors: vectorsForCanvas(doc, imported.canvas),
         summary: { ...doc.summary, meta: imported.summaryMeta, caption: imported.summaryCaption },
-      });
+      }));
       dialog.current?.close();
       notify(t('mossImported'));
     } catch (error) {
@@ -687,7 +734,7 @@ function Board() {
           if (!next) return;
           update(current => {
             const canvas = { ...current.canvas, width: next.width, height: next.height };
-            return { ...current, canvas, vectors: vectorsForCanvas(current, canvas) };
+            return reconcileBoardGeometry(current, { ...current, canvas });
           });
           setViewKey(previous => previous + 1);
         }}>
@@ -706,6 +753,10 @@ function Board() {
           <option value="diagonal">{t('diagonal')}</option>
           <option value="golden">{t('golden')}</option>
         </select>
+        <button className="top-btn" aria-pressed={doc.camera?.horizon?.enabled === true} onClick={() => {
+          update(current => ({ ...current, camera: setHorizonEnabled(current.camera, !current.camera?.horizon?.enabled) }));
+          if (!doc.camera?.horizon?.enabled) setTool('select');
+        }}>{t('horizon')}</button>
         <button className="top-btn" aria-pressed={snap} onClick={() => setSnap(!snap)}>{t('snap')}</button>
         <div className="history-controls">
           <button className="icon-btn" title={t('undoTitle')} aria-label={t('undo')} disabled={!history.past.length}
@@ -746,23 +797,27 @@ function Board() {
             <button onClick={() => { replace({ ...createInitialDocument(preset, locale), mode: doc.mode, canvas: doc.canvas }); notify(t('canvasCleared')); }}>{t('clearCanvas')}</button></div>
         </div>
         <Stage ref={stage} key={viewKey} doc={doc} tool={activeTool} selected={selected} snap={snap} showGrid={grid} guide={guide} ghostOpacity={ghostOpacity}
-          underlayOpacity={visibleUnderlayOpacity} onSelect={id => {
-            select(id);
-            if (doc.vectors?.some(entry => entry.id === id)) setTool('select');
+          underlayOpacity={visibleUnderlayOpacity} onSelect={next => {
+            select(next);
+            if (next?.kind === 'vector') setTool('select');
           }} onCreate={createBox} onEdit={editBox} onImage={loadImage}
-          onCreateVector={createVector} onEditVector={patchVector} />
+          onCreateVector={createVector} onEditVector={patchVector}
+          onEditCamera={camera => update(current => ({ ...current, camera: normalizeCamera({ ...current.camera, horizon: camera.horizon }) }), 'camera:horizon')}
+          onSketchRejected={message => notify(message, true)} onCreateSketch={createSketch} onEditSketch={(id, points) => patchSketch(id, { points })} />
         <div className="canvas-footer"><span>{doc.canvas.width} × {doc.canvas.height} px</span><span>{t('canvasHelp')}</span></div>
       </div>
       <aside className="right-panel" aria-label={t('propertiesAndStudio')}>
-        <Inspector doc={doc} layer={layer} item={item} vector={vector} update={update}
+        <Inspector doc={doc} layer={layer} item={item} vector={vector} sketch={sketch} update={update}
+          updateSketch={(patch, key) => { if (sketch) patchSketch(sketch.id, patch, key); }}
+          deleteSketch={id => update(current => ({ ...current, sketches: current.sketches?.filter(entry => entry.id !== id) }))}
           pinRestoreTarget={pinRestoreTarget} notify={notify} copyPrompt={copyPrompt} openHistory={() => setHistoryOpen(true)}
           recropReference={assetId => {
             if (layer) setReferenceEditor({ assetId, targetMode: 'draft', layerId: layer.id });
             else if (item) setReferenceEditor({ assetId, targetMode: 'critique', itemId: item.id });
           }}
           restoreSourceDraft={sourceDraft ? restoreSourceDraft : undefined}
-          updateLayer={(patch, key) => { if (layer) patchLayer(layer.id, patch, key); }}
-          updateItem={(patch, key) => { if (item) patchItem(item.id, patch, key); }}
+          updateLayer={(patch, key, sliding) => { if (layer) patchLayer(layer.id, patch, key, sliding); }}
+          updateItem={(patch, key, sliding) => { if (item) patchItem(item.id, patch, key, sliding); }}
           updateVector={(patch, key) => { if (vector) patchVector(vector.id, patch, key); }} />
         <StudioActions offline={offline} canAttach={!!realtime.channel?.canAttach} submitting={realtime.submitting} onSubmit={submit}>
           {bridgeUrl && <div className="bridge-address">

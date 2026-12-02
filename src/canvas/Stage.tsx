@@ -1,15 +1,19 @@
 import { useLocale } from '../i18n/react';
-import { draftKindLabel, vectorKindLabel } from '../core/schema';
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
+import { computeVectorAnchor, resolveAnchoredPoint, syncVectorsForMovedBox } from '../core/vector-anchors';
+import { appendSketchSample, prepareSketchPoints } from '../core/sketch';
+import { MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, facingYawShortLabel, type CameraSpec, type HorizonSpec, type SketchKind, draftKindLabel, vectorKindLabel } from '../core/schema';
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { clampBBox, clampPoint, draftOrder, effectiveCritiqueStrategy, normalizeBBox, normalizeRotation, openItems, rotatedBBoxBounds, snapValue,
   type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CompositionGuide, type ReferenceClipBinding } from '../core/schema';
-import { badgeMetrics, boxCenter, boxRect, critiqueOpShortLabel, colors, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
-  isVectorTool, moveArrow, moveFreeBBox, moveVector, placeBadge, resizeRotatedBox, rotatePoint, vectorBadgeAnchor, vectorColors,
+import { facingIndicatorGeometry, horizonColor, horizonDragUpdate, horizonLabel, horizonLineGeometry,
+  isSketchTool, moveSketchPoints, sketchColors, sketchSvgPath, sketchTipHead, type HorizonHandle, annotationBadgeUnit, badgeMetrics, boxCenter, boxRect, critiqueOpShortLabel, colors, draftKinds, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
+  isVectorTool, moveArrow, moveFreeBBox, moveVector, placeBadge, resizeRotatedBox, rotatePoint, vectorBadgeAnchor, vectorColors, vectorKinds,
   type Point, type Tool, type VectorEndpoints } from './geometry';
 import { VectorArrow } from './VectorArrow';
 
+export type BoardSelection = { kind: 'layer' | 'item' | 'vector' | 'sketch'; id: string };
 export type BoxPart = 'actual' | 'target';
 type View = { x: number; y: number; scale: number };
 type Edit = { id: string; part: BoxPart; box: BBoxXYXY; rotation?: number };
@@ -17,11 +21,18 @@ type VectorEdit = { vector: BoardVector; endpoint?: keyof VectorEndpoints };
 type BoxGesture =
   | { type: 'draw'; start: Point }
   | ({ type: 'edit'; start: Point; handle?: number | 'rotate'; lastPoint?: Point } & Edit);
+type VectorAnchors = Pick<BoardVector, 'fromAnchor' | 'toAnchor'>;
+type VectorPlacement = VectorEndpoints & VectorAnchors & { highlights: Edit[] };
+type SketchGesture = { type: 'draw-sketch'; kind: SketchKind; start: Point; points: Point[] }
+  | { type: 'edit-sketch'; id: string; start: Point; points: Point[] };
+type HorizonGesture = { type: 'horizon'; start: Point; handle: HorizonHandle; horizon: HorizonSpec; origin: Point };
 type VectorGesture =
-  | { type: 'draw-vector'; start: Point }
+  | { type: 'draw-vector'; start: Point; fromAlt: boolean }
   | ({ type: 'edit-vector'; start: Point } & VectorEdit);
-type Gesture = BoxGesture | VectorGesture | { type: 'pan'; start: Point; view: View };
-type Preview = ({ type: 'box'; rotating?: boolean } & Edit) | ({ type: 'vector'; id: string | null } & VectorEndpoints);
+type Gesture = SketchGesture | HorizonGesture | BoxGesture | VectorGesture | { type: 'pan'; start: Point; view: View };
+type Preview = ({ type: 'box'; rotating?: boolean } & Edit) | ({ type: 'vector'; id: string | null } & VectorPlacement)
+  | { type: 'sketch'; id?: string; kind?: SketchKind; points: Point[] }
+  | { type: 'horizon'; horizon: HorizonSpec };
 
 export type StageHandle = { cancelGesture: () => boolean };
 
@@ -29,16 +40,20 @@ interface StageProps {
   ref?: Ref<StageHandle>;
   doc: AtelierBoardDocument;
   tool: Tool;
-  selected: string | null;
+  selected: BoardSelection | null;
   snap: boolean;
   showGrid: boolean;
   guide?: CompositionGuide;
   ghostOpacity: number;
   underlayOpacity?: number;
-  onSelect: (id: string | null) => void;
+  onSelect: (selection: BoardSelection | null) => void;
   onCreate: (box: BBoxXYXY) => void;
   onEdit: (id: string, part: BoxPart, box: BBoxXYXY, rotation?: number) => void;
-  onCreateVector: (from: Point, to: Point) => void;
+  onCreateVector: (from: Point, to: Point, anchors?: VectorAnchors) => void;
+  onEditCamera?: (camera: CameraSpec) => void;
+  onSketchRejected?: (message: string) => void;
+  onCreateSketch?: (kind: SketchKind, points: Point[]) => void;
+  onEditSketch?: (id: string, points: Point[]) => void;
   onEditVector: (id: string, patch: Partial<BoardVector>) => void;
   onImage: (file: File) => void;
 }
@@ -69,10 +84,11 @@ function CompositionGuides({ guide, width, height, unit }: { guide: CompositionG
 }
 
 export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none', ghostOpacity, underlayOpacity = 0,
-  onSelect, onCreate, onEdit, onCreateVector, onEditVector, onImage }: StageProps) {
+  onSelect, onCreate, onEdit, onCreateVector, onEditVector, onImage, onEditCamera, onSketchRejected, onCreateSketch, onEditSketch }: StageProps) {
   const { locale, t } = useLocale();
   const svg = useRef<SVGSVGElement>(null);
   const gesture = useRef<Gesture | null>(null);
+  const activePointer = useRef<number | null>(null);
   const space = useRef(false);
   const uid = useId();
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
@@ -94,20 +110,19 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
 
   useEffect(() => { setPeekingTarget(false); }, [targetImage]);
 
-  useLayoutEffect(() => { setCustomView(null); }, [width, height]);
-  useLayoutEffect(() => {
+  const cancelGesture = useCallback(() => {
+    if (!gesture.current) return false;
+    const pointer = activePointer.current;
     gesture.current = null;
+    activePointer.current = null;
+    if (pointer !== null && svg.current?.hasPointerCapture(pointer)) svg.current.releasePointerCapture(pointer);
     setPreview(null);
-  }, [doc.mode, tool]);
+    return true;
+  }, []);
 
-  useImperativeHandle(ref, () => ({
-    cancelGesture() {
-      if (!gesture.current) return false;
-      gesture.current = null;
-      setPreview(null);
-      return true;
-    },
-  }), []);
+  useLayoutEffect(() => { setCustomView(null); }, [width, height]);
+  useLayoutEffect(() => { cancelGesture(); }, [cancelGesture, doc.mode, tool, width, height]);
+  useImperativeHandle(ref, () => ({ cancelGesture }), [cancelGesture]);
 
   useEffect(() => {
     const node = svg.current!;
@@ -180,20 +195,23 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     return [(x - view.x) / view.scale, (y - view.y) / view.scale];
   }
 
-  function start(event: ReactPointerEvent, edit?: Edit | VectorEdit, handle?: number | 'rotate', locked = false, fromBadge = false) {
+  function start(event: ReactPointerEvent, edit?: Edit | VectorEdit, handle?: number | 'rotate', locked = false, fromBadge = false, overlay?: SketchGesture | HorizonGesture) {
     if (gesture.current || (event.button !== 0 && event.button !== 1)) return;
     event.stopPropagation();
     if (event.button === 1 || space.current) {
       gesture.current = { type: 'pan', start: screen(event), view };
     } else if (showTarget) {
       return;
+    } else if (overlay) {
+      if (overlay.type === 'edit-sketch') onSelect({ kind: 'sketch', id: overlay.id });
+      gesture.current = overlay;
     } else if (tool === 'select' || fromBadge) {
       if (edit && 'vector' in edit) {
-        onSelect(edit.vector.id);
+        onSelect({ kind: 'vector', id: edit.vector.id });
         if (tool !== 'select') return;
         gesture.current = { type: 'edit-vector', ...edit, start: world(event) };
       } else {
-        onSelect(edit?.id ?? null);
+        onSelect(edit ? { kind: isDraft ? 'layer' : 'item', id: edit.id } : null);
         if (!edit || locked) return;
         setActivePart(edit.part);
         gesture.current = { type: 'edit', ...edit, start: world(event), handle };
@@ -201,12 +219,19 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     } else {
       const [x, y] = world(event);
       if (x < 0 || x > width || y < 0 || y > height) return;
+      if (isSketchTool(tool) && (doc.sketches?.length ?? 0) >= MAX_SKETCH_STROKES) {
+        onSketchRejected?.(t('sketchLimit', MAX_SKETCH_STROKES));
+        return;
+      }
       onSelect(null);
-      gesture.current = { type: isVectorTool(tool) ? 'draw-vector' : 'draw', start: [x, y] };
+      const start: Point = [x, y];
+      gesture.current = isSketchTool(tool) ? { type: 'draw-sketch', kind: tool, start, points: [start] }
+        : isVectorTool(tool) ? { type: 'draw-vector', start, fromAlt: event.altKey } : { type: 'draw', start };
     }
     event.preventDefault();
     svg.current!.focus({ preventScroll: true });
     svg.current!.setPointerCapture(event.pointerId);
+    activePointer.current = event.pointerId;
   }
 
   function updatedBox(event: ReactPointerEvent, current: BoxGesture): Pick<Edit, 'box' | 'rotation'> {
@@ -232,35 +257,58 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     return { box: resizeRotatedBox(box, rotation ?? 0, handle, x - sx, y - sy, width, height, snap ? align : undefined), rotation };
   }
 
-  function updatedVector(event: ReactPointerEvent, current: VectorGesture): VectorEndpoints {
-    const [x, y] = world(event);
+  function updatedVector(event: ReactPointerEvent, current: VectorGesture): VectorPlacement {
+    const point = world(event);
+    const [x, y] = point;
     const [sx, sy] = current.start;
     const align = (value: number) => snapValue(value, snap ? GRID : 1);
+    const highlights: Edit[] = [];
+    function place(raw: Point, aligned: Point, alt: boolean) {
+      if (!alt) {
+        for (const frame of anchorFrames) {
+          const anchor = computeVectorAnchor(raw, frame.box, frame.rotation, frame.id);
+          if (!anchor) continue;
+          highlights.push(frame);
+          return { point: clampPoint(resolveAnchoredPoint(frame.box, frame.rotation, anchor), width, height), anchor };
+        }
+      }
+      return { point: clampPoint(aligned, width, height), anchor: undefined };
+    }
     if (current.type === 'draw-vector') {
-      return {
-        from: clampPoint([align(sx), align(sy)], width, height),
-        to: clampPoint([align(x), align(y)], width, height),
-      };
+      const from = place(current.start, [align(sx), align(sy)], current.fromAlt);
+      const to = place(point, [align(x), align(y)], event.altKey);
+      return { from: from.point, to: to.point, fromAnchor: from.anchor, toAnchor: to.anchor, highlights };
     }
     const { vector, endpoint } = current;
-    const anchor = endpoint ? vector[endpoint] : vector.from;
-    const dx = x === sx ? 0 : align(anchor[0] + x - sx) - anchor[0];
-    const dy = y === sy ? 0 : align(anchor[1] + y - sy) - anchor[1];
-    if (!endpoint) return moveVector(vector, dx, dy, width, height);
-    const next = {
-      from: clampPoint(vector.from, width, height),
-      to: clampPoint(vector.to, width, height),
-    };
-    next[endpoint] = clampPoint([anchor[0] + dx, anchor[1] + dy], width, height);
-    return next;
+    const base = endpoint ? vector[endpoint] : vector.from;
+    const dx = x === sx ? 0 : align(base[0] + x - sx) - base[0];
+    const dy = y === sy ? 0 : align(base[1] + y - sy) - base[1];
+    if (!endpoint) return { ...moveVector(vector, dx, dy, width, height), highlights };
+    const next = place(point, [base[0] + dx, base[1] + dy], event.altKey);
+    return { from: vector.from, to: vector.to, [endpoint]: next.point, [`${endpoint}Anchor`]: next.anchor, highlights };
+  }
+
+  function updatedHorizon(event: ReactPointerEvent, current: HorizonGesture) {
+    const [x, y] = world(event);
+    const point: Point = [current.origin[0] + x - current.start[0], current.origin[1] + y - current.start[1]];
+    return horizonDragUpdate(current.horizon, current.handle, point, width, height, event.shiftKey);
   }
 
   function move(event: ReactPointerEvent<SVGSVGElement>) {
     const current = gesture.current;
-    if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (!current || activePointer.current !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
     if (current.type === 'pan') {
       const [x, y] = screen(event);
       setCustomView({ ...current.view, x: current.view.x + x - current.start[0], y: current.view.y + y - current.start[1] });
+    } else if (current.type === 'horizon') {
+      setPreview({ type: 'horizon', horizon: updatedHorizon(event, current) });
+    } else if (current.type === 'draw-sketch') {
+      if (!appendSketchSample(current.points, clampPoint(world(event), width, height), 3 / view.scale)) return;
+      setPreview({ type: 'sketch', kind: current.kind, points: [...current.points] });
+    } else if (current.type === 'edit-sketch') {
+      const [x, y] = world(event);
+      setPreview({ type: 'sketch', id: current.id,
+        points: moveSketchPoints(current.points, x - current.start[0], y - current.start[1], width, height) });
     } else if (current.type === 'draw-vector' || current.type === 'edit-vector') {
       setPreview({ type: 'vector', id: current.type === 'edit-vector' ? current.vector.id : null, ...updatedVector(event, current) });
     } else {
@@ -272,23 +320,39 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
 
   function finish(event: ReactPointerEvent<SVGSVGElement>) {
     const current = gesture.current;
-    if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (!current || activePointer.current !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    activePointer.current = null;
     gesture.current = null;
     setPreview(null);
     if (event.type !== 'pointerup' || current.type === 'pan') return;
     const [x, y] = world(event);
     const dragDistance = Math.hypot(x - current.start[0], y - current.start[1]);
+    if (current.type === 'horizon') {
+      if (dragDistance) onEditCamera?.({ ...doc.camera, horizon: updatedHorizon(event, current) });
+      return;
+    }
+    if (current.type === 'draw-sketch') {
+      appendSketchSample(current.points, clampPoint([x, y], width, height), 0);
+      const points = prepareSketchPoints(current.points, doc.canvas);
+      if (points.length >= 2 && points.length <= MAX_SKETCH_POINTS) onCreateSketch?.(current.kind, points);
+      else onSketchRejected?.(t('invalidSketch'));
+      return;
+    }
+    if (current.type === 'edit-sketch') {
+      if (dragDistance) onEditSketch?.(current.id, moveSketchPoints(current.points, x - current.start[0], y - current.start[1], width, height));
+      return;
+    }
     if (current.type === 'draw-vector' || current.type === 'edit-vector') {
-      const { from, to } = updatedVector(event, current);
+      const { from, to, fromAnchor, toAnchor } = updatedVector(event, current);
       const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
       if (current.type === 'draw-vector') {
-        if (dragDistance >= 8 && length >= 8) onCreateVector(from, to);
+        if (dragDistance >= 8 && length >= 8) onCreateVector(from, to, { fromAnchor, toAnchor });
       } else {
         const { vector } = current;
-        if (dragDistance > 0 && length > 0
-          && (from.some((coordinate, index) => coordinate !== vector.from[index])
-            || to.some((coordinate, index) => coordinate !== vector.to[index]))) {
-          onEditVector(vector.id, { from, to });
+        if (length > 0 && (dragDistance > 0 || (event.altKey && current.endpoint))) {
+          const anchors = current.endpoint === 'from' ? { fromAnchor } : current.endpoint === 'to' ? { toAnchor }
+            : { fromAnchor: undefined, toAnchor: undefined };
+          onEditVector(vector.id, { from, to, ...anchors });
         }
       }
       return;
@@ -307,10 +371,18 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
 
   const displayed = (id: string, part: BoxPart, box: BBoxXYXY, rotation?: number): Edit =>
     preview?.type === 'box' && preview.id === id && preview.part === part ? preview : { id, part, box, rotation };
-  const vectors = (doc.vectors ?? []).map(vector =>
+  const boxPreview = preview?.type === 'box' && preview.id && preview.part === 'actual' ? preview : undefined;
+  const baseVectors = boxPreview
+    ? syncVectorsForMovedBox(doc.vectors, boxPreview.id, boxPreview.box, boxPreview.rotation, doc.canvas) : doc.vectors;
+  const vectors = (baseVectors ?? []).map(vector =>
     preview?.type === 'vector' && preview.id === vector.id ? { ...vector, from: preview.from, to: preview.to } : vector);
-  const selectedVector = vectors.find(vector => vector.id === selected);
+  const selectedVector = vectors.find(vector => selected?.kind === 'vector' && vector.id === selected.id);
   const layers = draftOrder(doc);
+  const anchorFrames: Edit[] = isDraft
+    ? layers.filter(layer => layer.reference?.visible !== false).reverse()
+      .map(layer => displayed(layer.id, 'actual', layer.bbox, layer.rotation))
+    : openItems(doc).reverse().filter(item => item.op !== 'remove')
+      .map(item => displayed(item.id, 'actual', item.actualBbox, item.actualRotation));
   const assetMap = new Map((doc.references ?? []).map(asset => [asset.id, asset]));
   const numbering = new Map(openItems(doc).map((item, index) => [item.id, index + 1]));
   const issues = isDraft && doc.outputIntent === 'regional-area' ? validateForRegionalLayout(doc)
@@ -319,7 +391,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
 
   function frame(edit: Edit, color: string, dashed: boolean, locked = false, fillOpacity = edit.part === 'target' ? 0.08 : 0.12) {
     return <rect {...boxRect(edit.box)} fill={color} fillOpacity={fillOpacity}
-      stroke={color} strokeWidth={(selected === edit.id ? 2.5 : 1.6) * unit} strokeDasharray={dashed ? `${6 * unit} ${4 * unit}` : undefined}
+      stroke={color} strokeWidth={(selected?.kind === (isDraft ? 'layer' : 'item') && selected.id === edit.id ? 2.5 : 1.6) * unit} strokeDasharray={dashed ? `${6 * unit} ${4 * unit}` : undefined}
       style={{ cursor: tool === 'select' ? locked ? 'default' : 'move' : 'crosshair' }}
       onPointerDown={event => start(event, edit, undefined, locked)} />;
   }
@@ -329,9 +401,14 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     const asset = assetMap.get(reference.assetId);
     if (!asset) return null;
     const [x1, y1, x2, y2] = reference.cropBbox;
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
     return <svg {...boxRect(box)} viewBox={`${x1} ${y1} ${x2 - x1} ${y2 - y1}`}
       preserveAspectRatio="none" overflow="hidden" opacity={reference.opacity * opacityFactor} pointerEvents="none">
-      <image href={asset.imageDataUrl} width={asset.naturalWidth} height={asset.naturalHeight} preserveAspectRatio="none" />
+      <image href={asset.imageDataUrl} width={asset.naturalWidth} height={asset.naturalHeight} preserveAspectRatio="none"
+        transform={reference.flipX || reference.flipY
+          ? `translate(${cx} ${cy}) scale(${reference.flipX ? -1 : 1} ${reference.flipY ? -1 : 1}) translate(${-cx} ${-cy})`
+          : undefined} />
     </svg>;
   }
 
@@ -364,13 +441,15 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     </>;
   }
 
+  const badgeUnit = annotationBadgeUnit(doc.canvas);
   const placedBadges: ReturnType<typeof placeBadge>[] = [];
   function badge(edit: Edit | VectorEdit, number: string, label: string, color: string, locked = false) {
-    const { numberWidth: badgeWidth, labelWidth, scale } = badgeMetrics(number, label, unit, doc.canvas);
+    const { numberWidth: badgeWidth, labelWidth, scale } = badgeMetrics(number, label, badgeUnit, doc.canvas);
     const anchor = 'vector' in edit ? vectorBadgeAnchor(edit.vector)
       : clampBBox(rotatedBBoxBounds(edit.box, edit.rotation), width, height);
-    const badgeRect = placeBadge(anchor, (badgeWidth + labelWidth) * scale, 22 * scale, placedBadges, doc.canvas, 4 * unit);
+    const badgeRect = placeBadge(anchor, (badgeWidth + labelWidth) * scale, 22 * scale, placedBadges, doc.canvas, 4 * badgeUnit);
     return <g transform={`translate(${badgeRect.x} ${badgeRect.y}) scale(${scale})`} fontSize="12" fontWeight="700"
+      pointerEvents={isSketchTool(tool) || isVectorTool(tool) ? 'none' : undefined}
       style={{ cursor: locked ? 'pointer' : 'move' }}
       onPointerDown={event => start(event, edit, undefined, locked, true)}>
       <rect width={badgeWidth + labelWidth} height="22" rx="3" fill="#181921" />
@@ -380,22 +459,59 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     </g>;
   }
 
+  const horizon = preview?.type === 'horizon' ? preview.horizon : doc.camera?.horizon;
+  const horizonGeometry = horizon?.enabled ? horizonLineGeometry(horizon, width, height) : undefined;
+  const segment = (a: Point, b: Point) => ({ x1: a[0], y1: a[1], x2: b[0], y2: b[1] });
+
+  function sketchStroke(kind: SketchKind, points: Point[], id?: string, color: string = sketchColors[kind]) {
+    const head = kind === 'flow' ? sketchTipHead(points, unit) : undefined;
+    const path = sketchSvgPath(points);
+    return <>
+      <path d={path} fill="none" stroke={color} strokeWidth={(selected?.kind === 'sketch' && selected.id === id ? 4 : 2.5) * unit}
+        strokeLinecap="round" strokeLinejoin="round" pointerEvents="none" />
+      {head && <polygon points={head.map(point => point.join(',')).join(' ')} fill={color} pointerEvents="none" />}
+      {id && tool === 'select' && !showTarget && <path d={path} fill="none" stroke="transparent" strokeWidth={16 * unit}
+        strokeLinecap="round" pointerEvents="stroke" style={{ cursor: 'move' }}
+        onPointerDown={event => startSketch(event, id, points)} />}
+    </>;
+  }
+
+  function startSketch(event: ReactPointerEvent, id: string, points: Point[]) {
+    start(event, undefined, undefined, false, false, { type: 'edit-sketch', id, points, start: world(event) });
+  }
+
+  function frameMarks(box: BBoxXYXY, focused: boolean, yaw?: number) {
+    const rect = boxRect(box);
+    const scale = Math.min(unit, rect.width / 58, rect.height / 40);
+    const { shoulders, tip } = facingIndicatorGeometry(yaw ?? 0, 8);
+    return <g pointerEvents="none" fill="#f8fafc" stroke="#181921" paintOrder="stroke">
+      {focused && <text x={rect.x + rect.width - 4 * scale} y={rect.y + 15 * scale}
+        textAnchor="end" fontSize={15 * scale}>◎</text>}
+      {yaw !== undefined && <g transform={`translate(${rect.x + 12 * scale} ${rect.y + rect.height - 12 * scale}) scale(${scale})`}>
+        <circle r="8" fill="#181921" stroke="#f8fafc" />
+        <line {...segment(...shoulders)} stroke="#f8fafc" />
+        <line {...segment([0, 0], tip)} stroke={horizonColor} strokeWidth="2" />
+        <text x="11" y="4" fontSize="11">{facingYawShortLabel(yaw, locale)}</text>
+      </g>}
+    </g>;
+  }
+
   const draftFrames = layers.map((layer, index) => {
     const edit = displayed(layer.id, 'actual', layer.bbox, layer.rotation);
     const color = errors.has(layer.id) ? colors.fix : colors[layer.kind];
     return { layer, index, edit, color };
   });
   const visibleDraftFrames = draftFrames.filter(({ layer }) => layer.reference?.visible !== false);
-  const hiddenSelection = draftFrames.find(({ layer }) => layer.id === selected && layer.reference?.visible === false);
-  const shownItems = doc.critique.items.filter(item => item.status === 'open' || item.id === selected);
+  const hiddenSelection = draftFrames.find(({ layer }) => selected?.kind === 'layer' && layer.id === selected.id && layer.reference?.visible === false);
+  const shownItems = doc.critique.items.filter(item => item.status === 'open' || selected?.kind === 'item' && item.id === selected.id);
   const itemFrames = shownItems.map(item => {
     const actual = displayed(item.id, 'actual', item.actualBbox, item.actualRotation);
     const target: Edit | null = item.op === 'move' && item.targetBbox
       ? displayed(item.id, 'target', item.targetBbox, item.targetRotation) : null;
     return { item, actual, target, color: colors[item.op] };
   });
-  const selectedDraft = visibleDraftFrames.find(({ layer }) => layer.id === selected && !layer.locked);
-  const selectedItem = itemFrames.find(({ item }) => item.id === selected);
+  const selectedDraft = visibleDraftFrames.find(({ layer }) => selected?.kind === 'layer' && layer.id === selected.id && !layer.locked);
+  const selectedItem = itemFrames.find(({ item }) => selected?.kind === 'item' && item.id === selected.id);
 
   return <section className="stage" aria-label={t('canvas')} onDragOver={event => { if (!isDraft) event.preventDefault(); }}
     onDrop={event => {
@@ -407,7 +523,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
     <svg ref={svg} tabIndex={0} className={tool === 'select' ? 'stage-svg' : 'stage-svg cursor-crosshair'}
       aria-label={isDraft ? t('draftCanvas') : t('critiqueCanvas')}
       onPointerDown={event => start(event)} onPointerMove={move} onPointerUp={finish}
-      onPointerCancel={finish} onLostPointerCapture={() => { gesture.current = null; setPreview(null); }}>
+      onPointerCancel={finish} onLostPointerCapture={event => { if (activePointer.current === event.pointerId) cancelGesture(); }}>
       <defs>
         <pattern id={uid + 'checker'} width={64} height={64} patternUnits="userSpaceOnUse">
           <rect width="64" height="64" fill="#1a1b23" />
@@ -439,10 +555,18 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
         </g>
         {showGrid && !showTarget && <rect width={width} height={height} fill={`url(#${uid}grid)`} pointerEvents="none" />}
         {!showTarget && <CompositionGuides guide={guide} width={width} height={height} unit={unit} />}
+        {!showTarget && horizon && horizonGeometry && <g clipPath={`url(#${uid}canvas)`} pointerEvents="none" stroke={horizonColor}>
+          {horizonGeometry.rays.map(([a, b], index) => <line key={index} {...segment(a, b)} strokeOpacity=".16" strokeWidth={unit} />)}
+          <line {...segment(horizonGeometry.start, horizonGeometry.end)} strokeDasharray={`${8 * unit} ${5 * unit}`}
+            strokeOpacity=".8" strokeWidth={unit} />
+          <text x={6 * unit} y={Math.max(14 * unit, Math.min(height - 4 * unit, horizonGeometry.start[1] - 5 * unit))}
+            fill={horizonColor} stroke="#181921" paintOrder="stroke" fontSize={12 * unit}>{horizonLabel(horizon, t('horizon'))}</text>
+        </g>}
         <g opacity={showTarget ? 0.18 : 1} pointerEvents={showTarget ? 'none' : undefined}>
           {isDraft ? <>
             {visibleDraftFrames.map(({ layer, edit, color }) => <g key={layer.id} transform={boxTransform(edit.box, edit.rotation)}>
               {frame(edit, color, errors.has(layer.id), layer.locked, layer.reference ? 0 : undefined)}
+              {frameMarks(edit.box, doc.camera?.focusElementId === layer.id, layer.facingYaw)}
               {layer.kind === 'text' && layer.text && <svg {...boxRect(edit.box)} overflow="hidden" pointerEvents="none">
                 {layer.text.split('\n').map((line, index) => <text key={index} x={6 * unit} y={(18 + index * 16) * unit} fontSize={14 * unit} fill="white">{line}</text>)}
               </svg>}
@@ -461,7 +585,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
                   <svg {...boxRect(clampBBox(rotatedBBoxBounds(layer.bbox, layer.rotation), width, height))} overflow="hidden">
                     <text x={4 * unit} y={14 * unit} fontSize={12 * unit} fill="#f5f5f8" stroke="#181921"
                       strokeWidth={2 * unit} strokeLinejoin="round" paintOrder="stroke">
-                      {`#${index + 1} ${layer.label || draftKindLabel(layer.kind, locale)}`}
+                      {`#${index + 1} ${layer.label || (locale === 'en' ? draftKindLabel(layer.kind, locale) : draftKinds[layer.kind])}`}
                     </text>
                   </svg>
                 </g>;
@@ -469,12 +593,13 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
             </g>}
             {itemFrames.map(({ item, actual, target, color }) => {
               const arrow = target && moveArrow(actual.box, target.box);
-              const boxes = target && selected === item.id && activePart === 'actual' ? [target, actual] : [actual, target];
-              const hidden = item.op !== 'remove' && selected === item.id && item.reference?.visible === false;
+              const boxes = target && selected?.kind === 'item' && selected.id === item.id && activePart === 'actual' ? [target, actual] : [actual, target];
+              const hidden = item.op !== 'remove' && selected?.kind === 'item' && selected.id === item.id && item.reference?.visible === false;
               return <g key={item.id} opacity={item.status === 'resolved' ? 0.45 : 1}>
                 {boxes.map(edit => edit && <g key={edit.part} transform={boxTransform(edit.box, edit.rotation)}>
                   {frame(edit, color, edit.part === 'actual' && (item.op === 'move' || hidden), false,
                     item.op !== 'remove' && item.reference?.visible ? 0 : undefined)}
+                  {edit.part === (target ? 'target' : 'actual') && frameMarks(edit.box, false, item.targetFacingYaw)}
                   {item.op === 'remove' && <path
                     d={`M ${edit.box[0]} ${edit.box[1]} L ${edit.box[2]} ${edit.box[3]} M ${edit.box[2]} ${edit.box[1]} L ${edit.box[0]} ${edit.box[3]}`}
                     fill="none" stroke={color} strokeWidth={unit} strokeDasharray={`${4 * unit} ${3 * unit}`} pointerEvents="none" />}
@@ -491,6 +616,9 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
               stroke="transparent" strokeWidth={16 * unit} strokeLinecap="round" pointerEvents="stroke"
               style={{ cursor: 'move' }} onPointerDown={event => start(event, { vector })} />}
           </g>)}
+          {!showTarget && (doc.sketches ?? []).map(sketch => <g key={sketch.id}>
+            {sketchStroke(sketch.kind, preview?.type === 'sketch' && preview.id === sketch.id ? preview.points : sketch.points, sketch.id, sketch.color)}
+          </g>)}
           {isDraft ? visibleDraftFrames.map(({ layer, index, edit, color }) => {
             const asset = layer.reference && assetMap.get(layer.reference.assetId);
             const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || draftKindLabel(layer.kind, locale)}${layer.locked ? ' · LOCK' : ''}`;
@@ -504,8 +632,21 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
             return <g key={item.id}>{badge(actual, `#${number} ${critiqueOpShortLabel(item.op)}`, label, color)}</g>;
           })}
           {vectors.map((vector, index) => <g key={vector.id}>
-            {badge({ vector }, `V${index + 1}`, vectorKindLabel(vector.kind, locale), vectorColors[vector.kind])}
+            {badge({ vector }, `V${index + 1}`, locale === 'en' ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorColors[vector.kind])}
           </g>)}
+          {!showTarget && (doc.sketches ?? []).map((sketch, index) => {
+            const points = preview?.type === 'sketch' && preview.id === sketch.id ? preview.points : sketch.points;
+            if (!points.length) return null;
+            const [x, y] = points[0];
+            const label = `S${index + 1}`;
+            const { numberWidth, scale } = badgeMetrics(label, '', badgeUnit, doc.canvas);
+            const rect = placeBadge([x, y, x, y], numberWidth * scale, 22 * scale, placedBadges, doc.canvas, 4 * badgeUnit);
+            return <g key={sketch.id} pointerEvents={tool === 'select' ? undefined : 'none'}
+              style={{ cursor: 'move' }} onPointerDown={event => startSketch(event, sketch.id, points)}>
+              <rect {...rect} rx={3 * scale} fill={sketch.color ?? sketchColors[sketch.kind]} />
+              <text x={rect.x + 6 * scale} y={rect.y + 15 * scale} fontSize={12 * scale} fontWeight="700" fill="#171821">{label}</text>
+            </g>;
+          })}
           {!showTarget && tool === 'select' && <>
             {isDraft && selectedDraft && grips(selectedDraft.edit, selectedDraft.color)}
             {!isDraft && selectedItem && grips(activePart === 'target' ? selectedItem.target ?? selectedItem.actual : selectedItem.actual, selectedItem.color)}
@@ -515,9 +656,31 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
               style={{ cursor: 'grab' }} onPointerDown={event => start(event, { vector: selectedVector, endpoint })} />)}
           </>}
         </g>
-        {!showTarget && preview?.type === 'box' && preview.id === '' && tool !== 'select' && !isVectorTool(tool) &&
+        {!showTarget && preview?.type === 'box' && preview.id === '' && tool !== 'select' && !isVectorTool(tool) && !isSketchTool(tool) &&
           <rect {...boxRect(preview.box)} fill={colors[tool]} fillOpacity=".2" stroke={colors[tool]}
             strokeWidth={2 * unit} strokeDasharray={`${6 * unit} ${4 * unit}`} pointerEvents="none" />}
+        {!showTarget && preview?.type === 'sketch' && preview.kind && sketchStroke(preview.kind, preview.points)}
+        {!showTarget && preview?.type === 'vector' && preview.highlights.map(({ id, part, box, rotation }, index) =>
+          <rect key={`${id}-${part}-${index}`} {...boxRect(box)} transform={boxTransform(box, rotation)}
+            fill={horizonColor} fillOpacity=".12" stroke={horizonColor} strokeOpacity=".8" strokeWidth={3 * unit} pointerEvents="none" />)}
+        {!showTarget && horizon && horizonGeometry && (['left', 'right', 'center', 'vp'] as const).map(handle => {
+          const point = handle === 'left' ? horizonGeometry.start : handle === 'right' ? horizonGeometry.end : horizonGeometry[handle];
+          if (!point) return null;
+          const [cx, cy] = horizonGeometry.center;
+          const overlapping = handle === 'center' && horizonGeometry.vp && Math.abs(horizonGeometry.vp[0] - cx) < 14 * unit;
+          const y = handle === 'left' || handle === 'right' ? Math.max(0, Math.min(height, point[1])) : point[1];
+          const x = y === point[1] ? point[0] : cx + (point[0] - cx) * (y - cy) / (point[1] - cy);
+          const origin: Point = [x, y];
+          const handleY = overlapping ? y + (y + 16 * unit <= height ? 16 : -16) * unit : y;
+          const enabled = tool === 'select' && Boolean(onEditCamera);
+          return <circle key={handle} cx={x} cy={handleY} r={(handle === 'vp' ? 7 : 5) * unit}
+            fill={handle === 'vp' ? '#181921' : horizonColor} stroke={horizonColor} strokeWidth={1.5 * unit}
+            aria-label={t(handle === 'left' ? 'horizonLeftHandle' : handle === 'right' ? 'horizonRightHandle'
+              : handle === 'center' ? 'horizonCenterHandle' : 'horizonVpHandle')}
+            pointerEvents={enabled ? 'auto' : 'none'} style={{ cursor: enabled ? 'grab' : undefined }}
+            onPointerDown={event => start(event, undefined, undefined, false, false,
+              { type: 'horizon', start: world(event), handle, horizon, origin })} />;
+        })}
         {!showTarget && preview?.type === 'vector' && preview.id === null && isVectorTool(tool) &&
           <VectorArrow vector={{ kind: tool, from: preview.from, to: preview.to }} unit={unit} />}
       </g>

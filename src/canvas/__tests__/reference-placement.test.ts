@@ -18,6 +18,33 @@ const ids = { boxes: ['box-a', 'box-b', 'box-c'], vectors: ['vector-a', 'vector-
 const documentWithAsset = () => ({ ...createInitialDocument(), references: [asset] });
 
 describe('参考图批量叠入', () => {
+  it.each([
+    { flipX: true, flipY: false },
+    { flipX: false, flipY: true },
+    { flipX: true, flipY: true },
+  ])('按贴片中心镜像主画布箭头 $flipX/$flipY，保留源图箭头', ({ flipX, flipY }) => {
+    const selection: ReferenceSelection = {
+      targetMode: 'draft', boxes: [box('subject', [0, 0, 60, 50])],
+      sourceVectors: [vectors[0]], addCanvasVectors: true,
+    };
+    const base = applyReferenceSelection(documentWithAsset(), asset.id, selection, ids);
+    const mirrored = applyReferenceSelection(documentWithAsset(), asset.id, {
+      ...selection, boxes: [{ ...selection.boxes[0], flipX, flipY }],
+    }, ids);
+    const [layer] = mirrored.draftElements;
+    const [left, top, right, bottom] = layer.bbox;
+    expect(layer.reference?.flipX).toBe(flipX || undefined);
+    expect(layer.reference?.flipY).toBe(flipY || undefined);
+    expect(referenceSourceVectors(layer.reference!)).toEqual([vectors[0]]);
+    for (const endpoint of ['from', 'to'] as const) {
+      const [x, y] = base.vectors![0][endpoint];
+      const [actualX, actualY] = mirrored.vectors![0][endpoint];
+      expect(actualX).toBeCloseTo(flipX ? left + right - x : x);
+      expect(actualY).toBeCloseTo(flipY ? top + bottom - y : y);
+    }
+  });
+
+
   it('在评审画布批量创建评审项，为每根源图箭头保留唯一归属', () => {
     const selection: ReferenceSelection = {
       targetMode: 'critique',
