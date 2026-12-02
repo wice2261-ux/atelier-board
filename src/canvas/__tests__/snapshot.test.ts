@@ -4,9 +4,68 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { facingYawShortLabel, createInitialDocument, type AtelierBoardDocument } from '../../core/schema';
 import { colors, GRID, vectorColors, horizonColor, sketchColors } from '../geometry';
 import { renderAnnotatedSnapshot, renderReferenceSheet } from '../snapshot';
+import { buildSemanticContext } from '../../core/semantic-lens';
 import { Stage } from '../Stage';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('标注 PNG 和语义稿使用相同的整数色板占比', async () => {
+  const doc = createInitialDocument();
+  doc.canvas = { width: 600, height: 300, gridMultiple: 16 };
+  doc.palette = { swatches: [
+    { hex: '#FFFFFF', role: 'dominant', weight: 10 },
+    { hex: '#888888', role: 'secondary', weight: 10 },
+    { hex: '#111111', role: 'accent', weight: 10 },
+  ] };
+  const { ctx } = stubReferenceCanvas();
+  await renderAnnotatedSnapshot(doc, { showGrid: false });
+  const semantic = buildSemanticContext(doc);
+  expect(ctx.fillRect.mock.calls.filter(([, y]) => y === 300)).toEqual([
+    [0, 300, 204, 28], [204, 300, 198, 28], [402, 300, 198, 28],
+  ]);
+  for (const [hex, percent] of [['#FFFFFF', 34], ['#888888', 33], ['#111111', 33]]) {
+    expect(semantic).toContain('(' + hex + ', ' + percent + '%)');
+    expect(ctx.fillText).toHaveBeenCalledWith(hex + ' · ' + percent + '%', expect.any(Number), expect.any(Number));
+  }
+});
+
+it.each([2, 8])('宽度为 %d 的窄画布仍绘制每个色块', async width => {
+  const doc = createInitialDocument();
+  doc.canvas = { width, height: 50, gridMultiple: 16 };
+  doc.palette = { swatches: [
+    { hex: '#FFFFFF', role: 'dominant', weight: 100 },
+    { hex: '#888888', role: 'secondary', weight: 1 },
+    { hex: '#111111', role: 'accent', weight: 1 },
+  ] };
+  const { ctx, createElement } = stubReferenceCanvas();
+  await renderAnnotatedSnapshot(doc, { showGrid: false });
+  const stripWidth = Math.max(3, width);
+  expect(createElement.mock.results[0].value.width).toBe(stripWidth);
+  expect(ctx.fillRect.mock.calls.filter(([, y]) => y === 50)).toEqual([
+    [0, 50, stripWidth - 2, 28], [stripWidth - 2, 50, 1, 28], [stripWidth - 1, 50, 1, 28],
+  ]);
+});
+
+
+it.each([
+  { swatches: undefined },
+  { swatches: [] },
+  { swatches: [{ hex: '#FFFFFF', role: 'dominant' }, { hex: '#111111', role: 'accent' }] },
+] as const)('仅在存在色块时追加色条（%j）', async ({ swatches }) => {
+    const doc = createInitialDocument();
+    doc.mode = 'critique';
+    doc.canvas = { width: 400, height: 800, gridMultiple: 16 };
+    doc.critique.suggestions = [{ id: 'pending', op: 'fix', label: '待审核', comment: '', actualBbox: [0, 0, 100, 100] }];
+    if (swatches) doc.palette = { swatches: [...swatches] };
+    const { ctx, createElement } = stubReferenceCanvas();
+    await renderAnnotatedSnapshot(doc, { showGrid: false });
+    expect(createElement.mock.results[0].value).toMatchObject({ width: 400, height: swatches?.length ? 836 : 800 });
+    expect(ctx.fillRect.mock.calls.filter(([, y]) => y === 800)).toEqual(swatches?.length
+      ? [[0, 800, 200, 36], [200, 800, 200, 36]] : []);
+    expect(ctx.fillText.mock.calls.map(([label]) => label)).toEqual(swatches?.length
+      ? ['#FFFFFF · 50%', '#111111 · 50%'] : []);
+  },
+);
 
 it('舞台与标注 PNG 的草图徽章使用相同尺寸和避让位置', async () => {
   const doc = createInitialDocument(undefined, 'zh');

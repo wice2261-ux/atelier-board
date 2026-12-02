@@ -661,25 +661,34 @@ describe('画板状态存储', () => {
       outputIntent: 'regional-area',
       canvas: { width: 640, height: 480 },
       summary: { caption: 'A mountain poster', meta: ['poster'] },
-      elements: [{ label: '前景松树', caption: 'A pine tree', bbox: [11, 25, 33, 54] }],
+      elements: [{ label: '前景松树', caption: 'A pine tree', bbox: [11, 25, 65, 81] }],
     }));
     const regionalPath = join(dataDir, 'regional-layout.json');
+    const workflowPath = join(dataDir, 'atelier-comfyui-regional.workflow.json');
     expect(store.regionalPath).toBe(regionalPath);
+    expect(store.comfyWorkflowPath).toBe(workflowPath);
     expect(document.outputIntent).toBe('regional-area');
     expect(JSON.parse(readFileSync(regionalPath, 'utf8'))).toMatchObject({
       format: 'atelier-regional-area/v1',
       canvas: { width: 640, height: 480 },
       base_prompt: 'A mountain poster',
-      regions: [{ label: '前景松树', area_px_8: { x: 8, y: 24, width: 32, height: 32 } }],
+      regions: [{ label: '前景松树', area_px_8: { x: 8, y: 24, width: 64, height: 64 } }],
     });
     expect(new StateStore(dataDir).state.document).toEqual(document);
+    expect(JSON.parse(readFileSync(workflowPath, 'utf8')).nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'ConditioningSetArea' }),
+      expect.objectContaining({ type: 'ConditioningCombine' }),
+    ]));
     expect(existsSync(store.mossPath)).toBe(false);
     store.pushDraft({ outputIntent: 'spatial-discussion' });
     expect(existsSync(regionalPath)).toBe(false);
+    expect(existsSync(workflowPath)).toBe(false);
     store.pushDraft({ outputIntent: 'regional-area' });
     expect(existsSync(regionalPath)).toBe(true);
+    expect(existsSync(workflowPath)).toBe(true);
     store.setMode('critique');
     expect(existsSync(regionalPath)).toBe(false);
+    expect(existsSync(workflowPath)).toBe(false);
     store.setMode('draft');
     expect(existsSync(regionalPath)).toBe(true);
   });
@@ -689,13 +698,76 @@ describe('画板状态存储', () => {
     store.pushDraft(draftInput.parse({
       outputIntent: 'regional-area',
       canvas: { width: 80, height: 80 },
-      elements: [{ label: '主体', caption: 'A pine tree', bbox: [64, 16, 80, 32] }],
+      elements: [{ label: '主体', caption: 'A pine tree', bbox: [16, 16, 80, 80] }],
     }));
     expect(existsSync(store.regionalPath)).toBe(true);
+    expect(existsSync(store.comfyWorkflowPath)).toBe(true);
     const invalid = store.pushDraft({ canvas: { width: 72, height: 80 } }).document;
-    expect(invalid.draftElements[0].bbox).toEqual([64, 16, 80, 32]);
+    expect(invalid.draftElements[0].bbox).toEqual([16, 16, 80, 80]);
     expect(existsSync(store.regionalPath)).toBe(false);
+    expect(existsSync(store.comfyWorkflowPath)).toBe(false);
     expect(new StateStore(dataDir).state.document).toEqual(invalid);
+  });
+
+  it('小区域仍写入通用区域 JSON，并清理已落盘的无效原生工作流', () => {
+    const store = new StateStore(dataDir);
+    store.pushDraft({ outputIntent: 'regional-area', elements: [{ label: '主体', bbox: [0, 0, 64, 64] }] });
+    expect(existsSync(store.comfyWorkflowPath)).toBe(true);
+    store.pushDraft({ elements: [{ label: '主体', bbox: [0, 0, 56, 64] }] });
+    expect(existsSync(store.regionalPath)).toBe(true);
+    expect(existsSync(store.comfyWorkflowPath)).toBe(false);
+  });
+
+  it('规范化、保留和清空色板，并更新标注图过期状态', () => {
+    const store = new StateStore(dataDir);
+    store.sync({ document: { ...store.state.document }, annotatedPngBase64: pngBase64 }, 'test');
+    const active = store.pushDraft({ palette: { swatches: [{ hex: '#aabbcc', role: 'dominant', weight: 60 }] } });
+    expect(active.document.palette).toEqual({ swatches: [{ hex: '#AABBCC', role: 'dominant', weight: 60 }] });
+    expect(active.annotatedPngStale).toBe(true);
+    expect(store.pushDraft({ summary: { caption: '更新画面' } }).document.palette).toEqual(active.document.palette);
+    expect(store.pushDraft({ palette: { key: 'low-key' } }).document.palette).toEqual({ key: 'low-key', swatches: [] });
+    expect(store.pushDraft({ palette: { key: 'auto', saturation: 'auto', swatches: [] } }).document).not.toHaveProperty('palette');
+  });
+
+  it('推送待审核建议时遵循模式选择，保留正式条目和草案并隔离语义稿', () => {
+    const store = new StateStore(dataDir);
+    const draft = store.pushDraft({ elements }).document;
+    const items: CritiqueItem[] = [
+      { id: 'saved', op: 'fix', label: '正式修正', comment: '保留轮廓', status: 'open', actualBbox: [0, 0, 16, 16] },
+    ];
+    const { document } = store.sync({ document: { ...draft, critique: { ...draft.critique, items } } }, 'test');
+    const critiqueSuggestions = draftInput.parse({
+      critiqueSuggestions: [{ op: 'move', label: '待审建议标题', rationale: '待审建议理由', bbox: [0, 0, 16, 16],
+        rotation: 12, targetBbox: [3, 4, 19, 20], targetRotation: 24, targetFacingYaw: 36, severity: 'high' }],
+    }).critiqueSuggestions!;
+    expect(store.pushDraft({ keepMode: true, critiqueSuggestions }).document.mode).toBe('draft');
+    expect(store.pushDraft({ summary: {}, critiqueSuggestions }).document.mode).toBe('draft');
+    expect(store.pushDraft({ critiqueSuggestions }).document.mode).toBe('critique');
+    store.sync({ document: { ...store.state.document }, annotatedPngBase64: pngBase64 }, 'test');
+    const state = store.pushDraft({ critiqueSuggestions });
+    expect(state.document.mode).toBe('critique');
+    expect(state.annotatedPngStale).toBe(false);
+    expect(state.document.critique.items).toEqual(document.critique.items);
+    expect(state.document.draftElements).toEqual(document.draftElements);
+    expect(state.document.critique.suggestions).toEqual([expect.objectContaining({
+      id: expect.stringMatching(/^sug/), actualBbox: [0, 0, 16, 16], actualRotation: 12,
+      targetBbox: [3, 4, 19, 20], targetRotation: 24, targetFacingYaw: 36, severity: 'high', comment: '',
+    })]);
+    const context = readFileSync(store.contextPath, 'utf8');
+    expect(context).toMatch(/1 条 AI 诊断建议/);
+    expect(context).toContain('保留轮廓');
+    expect(context).not.toContain('待审建议标题');
+    expect(context).not.toContain('待审建议理由');
+    expect(new StateStore(dataDir).state.document).toEqual(state.document);
+    expect(store.pushDraft({ critiqueSuggestions: [] }).document.critique).not.toHaveProperty('suggestions');
+  });
+
+  it.each(['bbox', 'targetBbox'])('拒绝建议中的退化 %s 且维持旧版本', field => {
+    const store = new StateStore(dataDir);
+    const input = draftInput.parse({ critiqueSuggestions: [{ op: 'move', label: '诊断建议', bbox: [0, 0, 16, 16],
+      [field]: [1, 1, 1, 2] }] });
+    expect(() => store.pushDraft(input)).toThrow(field);
+    expect(store.state.revision).toBe(0);
   });
 
   it.each([
@@ -817,6 +889,63 @@ describe('画板状态存储', () => {
     expect(next.canvas).toMatchObject({ width: 640, height: 480 });
     expect(next.draftElements[0].bbox).toEqual([260, 200, 380, 280]);
     expect(next.critique.sourceContext).toMatchObject({ width: 1024, height: 768 });
+  });
+
+  const moveSuggestion = { op: 'move', label: '移动主体', bbox: [4, 8, 20, 32], targetBbox: [40, 48, 60, 64] } as const;
+  const pushMove = (store: StateStore) => store.pushDraft(draftInput.parse({ critiqueSuggestions: [moveSuggestion] }));
+
+  it('仅推送色板或提示词配置保持评审模式，几何更新进入草案模式', () => {
+    const store = new StateStore(dataDir);
+    expect(pushMove(store).document.mode).toBe('critique');
+    expect(store.pushDraft({ palette: { key: 'low-key' } }).document.mode).toBe('critique');
+    expect(store.pushDraft({ promptProfile: { targetModel: 'flux' } }).document.mode).toBe('critique');
+    expect(store.pushDraft({}).document.mode).toBe('critique');
+    expect(store.pushDraft({ vectors: [] }).document.mode).toBe('draft');
+    expect(pushMove(store).document.mode).toBe('critique');
+    expect(store.pushDraft({ canvas: { width: 512, height: 512 } }).document.mode).toBe('draft');
+  });
+
+  it('推送和同步 MOSS 蓝图时投影待审框，显式覆盖建议使用新画幅坐标', () => {
+    const store = new StateStore(dataDir);
+    store.pushDraft({ canvas: { width: 128, height: 128 } });
+    pushMove(store);
+    const resized = store.pushDraft({ canvas: { width: 256, height: 64 } }).document;
+    expect(resized.critique.suggestions?.[0]).toMatchObject({ actualBbox: [8, 4, 40, 16], targetBbox: [80, 24, 120, 32] });
+    const positivePrompt = JSON.stringify({ width: 128, height: 128, items: [{ label: '主体', bbox: [0, 0, 64, 64] }] });
+    const synced = store.syncPromptFromAgent({ positivePrompt }).document;
+    expect(synced.canvas).toMatchObject({ width: 128, height: 128 });
+    expect(synced.critique.suggestions?.[0]).toMatchObject({ actualBbox: moveSuggestion.bbox, targetBbox: moveSuggestion.targetBbox });
+    const replaced = store.pushDraft(draftInput.parse({ canvas: { width: 64, height: 64 }, critiqueSuggestions: [moveSuggestion] }));
+    expect(replaced.document.critique.suggestions?.[0]?.actualBbox).toEqual(moveSuggestion.bbox);
+  });
+
+  it.each(['advanceRound', 'markItemsResolved'])('同步时启用 %s 清空建议', field => {
+    const store = new StateStore(dataDir);
+    pushMove(store);
+    expect(store.syncPromptFromAgent({ positivePrompt: '新提示词', [field]: true }).document.critique.suggestions).toBeUndefined();
+  });
+
+  it.each([
+    [{ bbox: [-1, 0, 8, 8] }, 'bbox'],
+    [{ targetBbox: [0, 0, 20000, 12] }, 'targetBbox'],
+    [{ targetBbox: undefined }, 'targetBbox'],
+  ])('拒绝越界或缺少目标框的建议 %j', (patch, field) => {
+    const store = new StateStore(dataDir);
+    expect(() => store.pushDraft(draftInput.parse({ critiqueSuggestions: [{ ...moveSuggestion, ...patch }] }))).toThrow(field);
+    expect(store.state.revision).toBe(0);
+  });
+
+  it('拒绝空白和超长建议标题，并剥离非移动建议的目标框与角度', () => {
+    const store = new StateStore(dataDir);
+    for (const label of ['', '   ', '字'.repeat(501)]) {
+      expect(() => draftInput.parse({ critiqueSuggestions: [{ ...moveSuggestion, label }] })).toThrow();
+    }
+    const result = store.pushDraft(draftInput.parse({ critiqueSuggestions: [
+      { ...moveSuggestion, op: 'fix', targetBbox: [-1, 0, 4, 4], targetRotation: 45 },
+    ] })).document.critique.suggestions?.[0];
+    expect(result).toBeDefined();
+    expect(result).not.toHaveProperty('targetBbox');
+    expect(result).not.toHaveProperty('targetRotation');
   });
 
   it('持久化独立目标图，替换当前图后保留，清除目标后删除文件', () => {

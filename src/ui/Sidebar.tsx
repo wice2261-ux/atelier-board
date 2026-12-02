@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { ArrowDown, ArrowUp, Check, Eye, EyeOff, LockKeyhole, LockKeyholeOpen, MousePointer2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { boardBoxTools, boardTools, colors, critiqueOpShortLabel, critiqueOps, draftKinds, sketchColors, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
 import { useLocale } from '../i18n/react';
-import { MAX_REFERENCE_ASSETS, SKETCH_KIND_KEYS, referenceRoleShortLabel, draftKindLabel, critiqueOpLabel, sketchKindLabel, vectorKindLabel, draftOrder, openItems, type AtelierBoardDocument,
+import { MAX_REFERENCE_ASSETS, SKETCH_KIND_KEYS, referenceRoleShortLabel, suggestionSeverityLabel, draftKindLabel, critiqueOpLabel, sketchKindLabel, vectorKindLabel, draftOrder, openItems, type AtelierBoardDocument,
   type ReferenceAsset, type ReferenceRole, type VectorKind } from '../core/schema';
 import type { BoardSelection } from '../canvas/Stage';
 import type { UpdateDocument } from './Inspector';
@@ -75,7 +75,7 @@ function ReferenceVisibility({ visible, toggle }: { visible: boolean; toggle: ()
 }
 
 export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underlayOpacity,
-  setTool, select, setGhost, setOpacity, setUnderlay, setUnderlayOpacity, image, update, ...referenceActions }: ReferenceActions & {
+  setTool, select, setGhost, setOpacity, setUnderlay, setUnderlayOpacity, image, update, onAcceptSuggestion, onDismissSuggestion, onAcceptAllSuggestions, onClearSuggestions, ...referenceActions }: ReferenceActions & {
   doc: AtelierBoardDocument;
   tool: Tool;
   selected: BoardSelection | null;
@@ -91,6 +91,10 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
   setUnderlayOpacity: (value: number) => void;
   image: (file: File) => void;
   update: UpdateDocument;
+  onAcceptSuggestion: (id: string) => void;
+  onDismissSuggestion: (id: string) => void;
+  onAcceptAllSuggestions: () => void;
+  onClearSuggestions: () => void;
 }) {
   const { locale, t } = useLocale();
   const draft = doc.mode === 'draft';
@@ -180,6 +184,26 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
       </label>
     </section>}
     <ReferenceStrip references={references} {...referenceActions} />
+    {!draft && !!doc.critique.suggestions?.length && <section className="panel-section suggestion-panel">
+      <header className="v040-row">
+        <h2>{t('aiSuggestions')} <span className="count-badge">{doc.critique.suggestions.length}</span></h2>
+        <div className="v040-row">
+          <button className="action-btn" onClick={onAcceptAllSuggestions}>{t('acceptAllSuggestions')}</button>
+          <button className="action-btn" onClick={onClearSuggestions}>{t('clearSuggestions')}</button>
+        </div>
+      </header>
+      {doc.critique.suggestions.map(({ id, op, label, severity }) => <div className="suggestion-row" key={id}
+        data-selected={selected?.kind === 'suggestion' && selected.id === id}>
+        <button className="row-title suggestion-title" onClick={() => select({ kind: 'suggestion', id })}
+          aria-pressed={selected?.kind === 'suggestion' && selected.id === id} title={label}>
+          <span className="severity-dot" data-severity={severity} role={severity ? 'img' : undefined}
+            aria-label={severity ? suggestionSeverityLabel(severity, locale) : undefined} aria-hidden={!severity} />
+          <span>{t('aiSuggestionOp', critiqueOpShortLabel(op))}</span><span className="truncate">{label}</span>
+        </button>
+        <button className="action-btn suggestion-accept" onClick={() => onAcceptSuggestion(id)}><Plus size={12} />{t('acceptSuggestion')}</button>
+        <button className="icon-btn" title={t('dismissSuggestion')} aria-label={t('dismissSuggestion')} onClick={() => onDismissSuggestion(id)}><X size={13} /></button>
+      </div>)}
+    </section>}
     <section className="panel-section">
       <h2>{draft ? t('layers') : t('diffItems')} <span className="muted">{draft ? layers.length : t('openCount', numbers.size)}</span></h2>
       <div className="layers-list">{draft ? layers.map((layer, index) => {

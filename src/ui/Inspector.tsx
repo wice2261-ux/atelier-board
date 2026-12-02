@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, type ReactNode } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { PalettePanel } from './PalettePanel';
+import { Eye, EyeOff, Plus } from 'lucide-react';
 import { critiqueOpShortLabel, critiqueOps, draftKinds, fitCanvasBBox, sketchColors, vectorColors } from '../canvas/geometry';
 import { parseSourceMossDraft } from '../core/comfy-metadata';
 import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from '../core/prompt-history';
@@ -9,7 +10,7 @@ import { FacingDial } from './FacingDial';
 import { sourceParameterLabels } from '../core/semantic-lens';
 import { useLocale } from '../i18n/react';
 import { TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, targetModelLabel, promptLanguageLabel, critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds,
-  type PromptProfile, type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSourceContext, type CritiqueStrategy,
+  type PromptProfile, type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSuggestion, suggestionSeverityLabel, type CritiqueSourceContext, type CritiqueStrategy,
   type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind,
   CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_COLORS, LIGHT_TEMP_KEYS,
   MAX_HORIZON_ROLL, SHOT_SIZE_KEYS, SKETCH_KIND_KEYS, cameraAngleLabel, dofModeLabel, draftOrder, lensFeelLabel, lightQualityLabel,
@@ -230,11 +231,15 @@ function VectorAnchorStatus({ doc, vector, endpoint, detach }: {
 }
 
 
-export function Inspector({ doc, layer, item, vector, sketch, update, updateLayer, updateItem, updateVector, updateSketch, deleteSketch,
+export function Inspector({ doc, layer, item, suggestion, onAcceptSuggestion, onDismissSuggestion, documentVersion, vector, sketch, update, updateLayer, updateItem, updateVector, updateSketch, deleteSketch,
   restoreSourceDraft, pinRestoreTarget, recropReference, notify, copyPrompt, openHistory }: {
   doc: AtelierBoardDocument;
   layer?: DraftElement;
   item?: CritiqueItem;
+  suggestion?: CritiqueSuggestion;
+  onAcceptSuggestion?: (id: string) => void;
+  onDismissSuggestion?: (id: string) => void;
+  documentVersion?: number;
   vector?: BoardVector;
   sketch?: BoardSketchStroke;
   update: UpdateDocument;
@@ -246,7 +251,7 @@ export function Inspector({ doc, layer, item, vector, sketch, update, updateLaye
   restoreSourceDraft?: () => void;
   pinRestoreTarget: () => void;
   recropReference: (assetId: string) => void;
-  notify: (message: string) => void;
+  notify: (message: string, error?: boolean) => void;
   copyPrompt: (text: string) => void;
   openHistory: () => void;
 }) {
@@ -502,9 +507,24 @@ export function Inspector({ doc, layer, item, vector, sketch, update, updateLaye
         <Field label={t('status')}><select value={item.status} onChange={event => updateItem({ status: event.target.value as CritiqueItem['status'] })}>
           <option value="open">{t('open')}</option><option value="resolved">{t('resolved')}</option>
         </select></Field>
-      </Fragment> : <p className="muted">{t('propertiesHint')}</p>}
+      </Fragment> : !suggestion && <p className="muted">{t('propertiesHint')}</p>}
     </section>
+    {suggestion && <section className="panel-section inspector-fields suggestion-details">
+      <h2>{t('aiSuggestions')}</h2>
+      <dl>
+        <dt>{t('operation')}</dt><dd>{t('aiSuggestionOp', critiqueOpShortLabel(suggestion.op))} · {critiqueOpLabel(suggestion.op, locale)}</dd>
+        {suggestion.severity && <><dt>{t('suggestionSeverity')}</dt><dd>{suggestionSeverityLabel(suggestion.severity, locale)}</dd></>}
+        <dt>{t('label')}</dt><dd>{suggestion.label || t('none')}</dd>
+        <dt>{t('suggestionComment')}</dt><dd>{suggestion.comment || t('none')}</dd>
+        {suggestion.rationale && <><dt>{t('suggestionRationale')}</dt><dd>{suggestion.rationale}</dd></>}
+        <dt>{t('suggestionActual')}</dt><dd>{suggestion.actualBbox.join(', ')}</dd>
+        {suggestion.targetBbox && <><dt>{t('suggestionTarget')}</dt><dd>{suggestion.targetBbox.join(', ')}</dd></>}
+      </dl>
+      <button className="primary-btn suggestion-accept" onClick={() => onAcceptSuggestion?.(suggestion.id)}><Plus size={14} />{t('acceptSuggestionAsItem')}</button>
+      <button className="action-btn" onClick={() => onDismissSuggestion?.(suggestion.id)}>{t('dismissSuggestion')}</button>
+    </section>}
     <CameraProperties doc={doc} update={update} />
+    <PalettePanel key={documentVersion} doc={doc} update={update} notify={notify} />
     <details className="panel-section" open>
       <summary>{t('imageInfo')}</summary>
       <div className="inspector-fields pt-3">

@@ -14,6 +14,58 @@ export type BoardMode = 'draft' | 'critique';
 
 export type BoardLocale = 'zh' | 'en';
 
+export const PALETTE_KEY_KEYS = ['auto', 'high-key', 'mid-key', 'low-key', 'chiaroscuro'] as const;
+export const PALETTE_SATURATION_KEYS = ['auto', 'muted', 'natural', 'vibrant'] as const;
+export const PALETTE_ROLE_KEYS = ['dominant', 'secondary', 'accent'] as const;
+export const MAX_PALETTE_SWATCHES = 5;
+export type PaletteKey = typeof PALETTE_KEY_KEYS[number];
+export type PaletteSaturation = typeof PALETTE_SATURATION_KEYS[number];
+export type PaletteRole = typeof PALETTE_ROLE_KEYS[number];
+
+export interface PaletteSwatch {
+  hex: string;
+  role: PaletteRole;
+  weight?: number;
+  name?: string;
+}
+
+export interface BoardPalette {
+  key?: PaletteKey;
+  saturation?: PaletteSaturation;
+  swatches: PaletteSwatch[];
+}
+
+export function paletteKeyLabel(key: PaletteKey, locale: BoardLocale): string {
+  return {
+    zh: { auto: '自动', 'high-key': '高调', 'mid-key': '中间调', 'low-key': '低调', chiaroscuro: '明暗对照' },
+    en: { auto: 'Auto', 'high-key': 'High key', 'mid-key': 'Mid key', 'low-key': 'Low key', chiaroscuro: 'Chiaroscuro' },
+  }[locale][key];
+}
+
+export function paletteSaturationLabel(sat: PaletteSaturation, locale: BoardLocale): string {
+  return {
+    zh: { auto: '自动', muted: '低饱和', natural: '自然饱和', vibrant: '高饱和' },
+    en: { auto: 'Auto', muted: 'Muted', natural: 'Natural', vibrant: 'Vibrant' },
+  }[locale][sat];
+}
+
+export function paletteRoleLabel(role: PaletteRole, locale: BoardLocale): string {
+  return {
+    zh: { dominant: '主色', secondary: '辅色', accent: '点缀色' },
+    en: { dominant: 'Dominant', secondary: 'Secondary', accent: 'Accent' },
+  }[locale][role];
+}
+
+export function isValidSwatchWeight(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 100;
+}
+
+export function hasActivePalette(palette?: BoardPalette): boolean {
+  return !!palette && (palette.swatches.length > 0
+    || (palette.key !== undefined && palette.key !== 'auto')
+    || (palette.saturation !== undefined && palette.saturation !== 'auto'));
+}
+
 export const SHOT_SIZE_KEYS = ['auto', 'ecu', 'closeup', 'medium', 'full', 'wide'] as const;
 export const CAMERA_ANGLE_KEYS = ['auto', 'worms-eye', 'low-angle', 'eye-level', 'high-angle', 'birds-eye'] as const;
 export const LENS_FEEL_KEYS = ['auto', 'wide', 'standard', 'telephoto'] as const;
@@ -454,6 +506,31 @@ export interface CritiqueItem {
   reference?: ReferenceClipBinding;
 }
 
+export const SUGGESTION_SEVERITY_KEYS = ['high', 'medium', 'low'] as const;
+export const MAX_CRITIQUE_SUGGESTIONS = 20;
+export type SuggestionSeverity = typeof SUGGESTION_SEVERITY_KEYS[number];
+
+export interface CritiqueSuggestion {
+  id: string;
+  op: CritiqueOp;
+  label: string;
+  comment: string;
+  actualBbox: BBoxXYXY;
+  actualRotation?: number;
+  targetBbox?: BBoxXYXY;
+  targetRotation?: number;
+  targetFacingYaw?: number;
+  severity?: SuggestionSeverity;
+  rationale?: string;
+}
+
+export function suggestionSeverityLabel(severity: SuggestionSeverity, locale: BoardLocale): string {
+  return {
+    zh: { high: '高', medium: '中', low: '低' },
+    en: { high: 'High', medium: 'Medium', low: 'Low' },
+  }[locale][severity];
+}
+
 export interface CritiqueSourceLora {
   name: string;
   strengthModel?: number;
@@ -517,6 +594,45 @@ export interface CritiqueSession {
   /** 整图级别的总体反馈 */
   globalNote: string;
   items: CritiqueItem[];
+  suggestions?: CritiqueSuggestion[];
+}
+
+export type CritiqueState = CritiqueSession;
+
+export function dismissCritiqueSuggestion(critique: CritiqueState, suggestionId: string): CritiqueState {
+  if (!critique.suggestions?.some(suggestion => suggestion.id === suggestionId)) return critique;
+  const { suggestions, ...remaining } = critique;
+  const pending = suggestions.filter(suggestion => suggestion.id !== suggestionId);
+  return pending.length ? { ...remaining, suggestions: pending } : remaining;
+}
+
+function acceptSuggestion(suggestion: CritiqueSuggestion, reserved: Set<string>): CritiqueItem {
+  const { id: _id, severity: _severity, rationale, ...fields } = suggestion;
+  let id = createId('crit');
+  while (reserved.has(id)) id = createId('crit');
+  reserved.add(id);
+  return { ...fields, id, comment: fields.comment.trim() ? fields.comment : rationale || fields.comment, status: 'open' };
+}
+
+function critiqueIds(critique: CritiqueState): Set<string> {
+  return new Set([...critique.items, ...critique.suggestions ?? []].map(item => item.id));
+}
+
+export function acceptCritiqueSuggestion(critique: CritiqueState, suggestionId: string):
+  { critique: CritiqueState; acceptedItem?: CritiqueItem } {
+  const suggestion = critique.suggestions?.find(item => item.id === suggestionId);
+  if (!suggestion) return { critique };
+  const acceptedItem = acceptSuggestion(suggestion, critiqueIds(critique));
+  return { critique: { ...dismissCritiqueSuggestion(critique, suggestionId), items: [...critique.items, acceptedItem] }, acceptedItem };
+}
+
+export function acceptAllCritiqueSuggestions(critique: CritiqueState):
+  { critique: CritiqueState; acceptedItems: CritiqueItem[] } {
+  const { suggestions, ...remaining } = critique;
+  if (!suggestions?.length) return { critique, acceptedItems: [] };
+  const reserved = critiqueIds(critique);
+  const acceptedItems = suggestions.map(suggestion => acceptSuggestion(suggestion, reserved));
+  return { critique: { ...remaining, items: [...critique.items, ...acceptedItems] }, acceptedItems };
 }
 
 export function effectiveCritiqueStrategy(critique: CritiqueSession): CritiqueStrategy {
@@ -545,6 +661,7 @@ export interface AtelierBoardDocument {
   camera?: CameraSpec;
   sketches?: BoardSketchStroke[];
   references?: ReferenceAsset[];
+  palette?: BoardPalette;
   critique: CritiqueSession;
 }
 
@@ -742,6 +859,32 @@ export function scaleBBox(bbox: BBoxXYXY, fromCanvas: Pick<CanvasSpec, 'width' |
   const x = Math.min(left, width - 1);
   const y = Math.min(top, height - 1);
   return [x, y, Math.max(x + 1, right), Math.max(y + 1, bottom)];
+}
+
+export function isBBoxWithinCanvas(box: BBoxXYXY, { width, height }: Pick<CanvasSpec, 'width' | 'height'>): boolean {
+  const [x1, y1, x2, y2] = box;
+  return x1 >= 0 && y1 >= 0 && x2 <= width && y2 <= height && x2 > x1 && y2 > y1;
+}
+
+export function scaleCritiqueSuggestions(
+  suggestions: CritiqueSuggestion[] | undefined, fromCanvas: CanvasSpec, toCanvas: CanvasSpec,
+): CritiqueSuggestion[] | undefined {
+  if (!suggestions || (fromCanvas.width === toCanvas.width && fromCanvas.height === toCanvas.height)) return suggestions;
+  const { width, height } = toCanvas;
+  const sx = width / fromCanvas.width;
+  const sy = height / fromCanvas.height;
+  const scale = ([x1, y1, x2, y2]: BBoxXYXY): BBoxXYXY => [
+    ...clampPoint([x1 * sx, y1 * sy], width, height),
+    ...clampPoint([x2 * sx, y2 * sy], width, height),
+  ];
+  const result = suggestions.flatMap(suggestion => {
+    const actualBbox = scale(suggestion.actualBbox);
+    const targetBbox = suggestion.targetBbox && scale(suggestion.targetBbox);
+    if (!isBBoxWithinCanvas(actualBbox, toCanvas)
+      || (suggestion.op === 'move' && (!targetBbox || !isBBoxWithinCanvas(targetBbox, toCanvas)))) return [];
+    return [{ ...suggestion, actualBbox, ...(targetBbox && { targetBbox }) }];
+  });
+  return result.length ? result : undefined;
 }
 
 /** 将两维坐标限制在画布范围内。 */

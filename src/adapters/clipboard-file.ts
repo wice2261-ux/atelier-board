@@ -1,5 +1,6 @@
 import { translator } from '../i18n';
 import { draftKinds } from '../canvas/geometry';
+import { normalizeHexColor } from '../core/palette';
 import { fitsPromptHistoryEntry } from '../core/prompt-history';
 import {
   CRITIQUE_OP_KEYS, CRITIQUE_SOURCE_ORIGINS, TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, isValidRegionStrength,
@@ -10,6 +11,8 @@ import {
   type CameraSpec, type HorizonSpec, type VectorAnchor, type BoardSketchStroke,
   resolveBoardLocale, type BoardLocale, type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
   type CritiqueSourceContext, type PromptHistoryEntry,
+  PALETTE_KEY_KEYS, PALETTE_SATURATION_KEYS, PALETTE_ROLE_KEYS, MAX_PALETTE_SWATCHES, isValidSwatchWeight, isBBoxWithinCanvas,
+  SUGGESTION_SEVERITY_KEYS, MAX_CRITIQUE_SUGGESTIONS,
 } from '../core/schema';
 import type { HarnessPayload, HarnessPort, HostDownload } from './port';
 
@@ -263,6 +266,52 @@ function parseSketches(value: unknown, width: number, height: number, reservedId
   });
 }
 
+function parsePalette(input: unknown, t: ReturnType<typeof translator>) {
+  const palette = record(input, t);
+  if ((palette.key !== undefined && !enumValue(PALETTE_KEY_KEYS, palette.key))
+    || (palette.saturation !== undefined && !enumValue(PALETTE_SATURATION_KEYS, palette.saturation))
+    || !Array.isArray(palette.swatches) || palette.swatches.length > MAX_PALETTE_SWATCHES) {
+    throw new Error(t('invalidProjectFields'));
+  }
+  const swatches = palette.swatches.map(entry => {
+    const swatch = record(entry, t);
+    const hex = typeof swatch.hex === 'string' ? normalizeHexColor(swatch.hex) : undefined;
+    if (!hex || !enumValue(PALETTE_ROLE_KEYS, swatch.role)
+      || (swatch.weight !== undefined && !isValidSwatchWeight(swatch.weight))
+      || (swatch.name !== undefined && (typeof swatch.name !== 'string' || swatch.name.length > 80))) {
+      throw new Error(t('invalidProjectFields'));
+    }
+    return { ...pickFields(swatch, ['role', 'weight', 'name']), hex };
+  });
+  return { ...pickFields(palette, ['key', 'saturation']), swatches };
+}
+
+function parseSuggestions(input: unknown, canvas: { width: number; height: number }, t: ReturnType<typeof translator>) {
+  if (!Array.isArray(input) || input.length > MAX_CRITIQUE_SUGGESTIONS) throw new Error(t('invalidBoxes'));
+  return input.map(entry => {
+    const item = record(entry, t);
+    if (!nonemptyId(item.id) || item.id.length > 128 || !enumValue(CRITIQUE_OP_KEYS, item.op)
+      || typeof item.label !== 'string' || !item.label.trim() || item.label.length > 500
+      || typeof item.comment !== 'string' || item.comment.length > 2000
+      || (item.rationale !== undefined && (typeof item.rationale !== 'string' || item.rationale.length > 2000))
+      || !bbox(item.actualBbox) || !isBBoxWithinCanvas(item.actualBbox, canvas)
+      || (item.op === 'move' && (!bbox(item.targetBbox) || !isBBoxWithinCanvas(item.targetBbox, canvas)))
+      || (item.targetFacingYaw !== undefined && !isValidFacingYaw(item.targetFacingYaw))
+      || (item.severity !== undefined && !enumValue(SUGGESTION_SEVERITY_KEYS, item.severity))) {
+      throw new Error(t('invalidBoxes'));
+    }
+    if ([item.actualRotation, item.op === 'move' ? item.targetRotation : undefined].some(angle => angle !== undefined && !isValidRotation(angle))) {
+      throw new Error(t('invalidRotation'));
+    }
+    return {
+      ...pickFields(item, ['op', 'label', 'comment', 'actualBbox', 'actualRotation', 'severity', 'rationale']),
+      ...(item.op === 'move' && pickFields(item, ['targetBbox', 'targetRotation'])),
+      id: item.id,
+      ...(isValidFacingYaw(item.targetFacingYaw) && { targetFacingYaw: normalizeFacingYaw(item.targetFacingYaw) }),
+    };
+  });
+}
+
 export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierBoardDocument {
   const t = translator(locale);
   let parsed: unknown;
@@ -302,7 +351,9 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   const assets = new Map(references.map(asset => [asset.id, asset]));
   const layers = value.draftElements.map(readRecord);
   const items = critique.items.map(readRecord);
-  if (!uniqueIds([...layers, ...items])
+  const suggestions = critique.suggestions === undefined ? undefined : parseSuggestions(critique.suggestions, { width: canvas.width, height: canvas.height }, t);
+  const palette = value.palette === undefined ? undefined : parsePalette(value.palette, t);
+  if (!uniqueIds([...layers, ...items, ...(suggestions ?? [])])
     || layers.some(layer => !strings(layer, ['id', 'label', 'caption', 'kind'])
       || !nonemptyId(layer.id) || !Object.hasOwn(draftKinds, String(layer.kind)) || !bbox(layer.bbox) || !finite(layer.zIndex)
       || (layer.strength !== undefined && !isValidRegionStrength(layer.strength))
@@ -331,8 +382,9 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   if (!Array.isArray(vectorValues)) throw new Error(t('invalidVectorArray'));
   const vectors = vectorValues.map(readRecord);
   const boxIds = new Set([...layers, ...items].map(box => box.id));
+  const reservedIds = new Set([...boxIds, ...(suggestions ?? []).map(item => item.id)]);
   if (!uniqueIds(vectors) || vectors.some(vector =>
-    boxIds.has(vector.id) || !nonemptyId(vector.id) || !strings(vector, ['id', 'kind', 'label', 'comment'])
+    reservedIds.has(vector.id) || !nonemptyId(vector.id) || !strings(vector, ['id', 'kind', 'label', 'comment'])
     || !Object.hasOwn(VECTOR_KIND_LABELS, String(vector.kind))
     || !point(vector.from) || !point(vector.to)
     || (vector.from[0] === vector.to[0] && vector.from[1] === vector.to[1])
@@ -345,7 +397,7 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   }
   const camera = value.camera === undefined ? undefined : parseCamera(value.camera, new Set(layers.map(layer => layer.id)), t);
   const sketches = value.sketches === undefined ? undefined : parseSketches(value.sketches, canvas.width, canvas.height,
-    new Set([...boxIds, ...vectors.map(vector => vector.id)]), t);
+    new Set([...reservedIds, ...vectors.map(vector => vector.id)]), t);
   const cleanVectors = vectors.map(vector => ({
     ...pickFields(vector, ['id', 'kind', 'label', 'comment', 'from', 'to', 'depthHint', 'lightTemp', 'lightQuality', 'lightColor']),
     ...(vector.fromAnchor !== undefined && { fromAnchor: parseAnchor(vector.fromAnchor, boxIds, t) }),
@@ -367,11 +419,13 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
     summary: pickFields(summary, ['meta', 'caption', 'visualFocus', 'feeling']),
     ...(promptProfile && { promptProfile: pickFields(promptProfile, ['targetModel', 'customModel', 'promptLanguage']) }),
     vectors: cleanVectors, references, draftElements: cleanLayers,
+    ...(palette !== undefined && { palette }),
     ...(camera !== undefined && { camera }), ...(sketches !== undefined && { sketches }),
     critique: {
       ...pickFields(critique, ['round', 'strategy', 'targetImageName', 'targetImageDataUrl', 'imageName',
         'imageDataUrl', 'imageNaturalWidth', 'imageNaturalHeight', 'globalNote']),
       items: cleanItems,
+      ...(suggestions !== undefined && { suggestions }),
       ...(sourceContext !== undefined && { sourceContext }),
       ...(history !== undefined && { history }),
     },

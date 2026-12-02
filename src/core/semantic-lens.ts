@@ -37,12 +37,17 @@ import {
   lightTempLabel,
   lightQualityLabel,
   sketchKindLabel,
+  hasActivePalette,
+  paletteKeyLabel,
+  paletteSaturationLabel,
+  paletteRoleLabel,
   type BoardLocale,
 } from './schema';
 import { parseSourceMossDraft } from './comfy-metadata';
 import { compileMossLayout } from './moss-compiler';
 import { compileRegionalLayout } from './regional-compiler';
 import { describeSketchGeometry } from './sketch';
+import { describeHexColor, resolveSwatchPercentages } from './palette';
 
 
 export function describeRotation(rotation: number | undefined, locale: BoardLocale): string {
@@ -191,6 +196,25 @@ function appendCameraSection(lines: string[], doc: AtelierBoardDocument, locale:
   }
   if (fields.length) {
     lines.push('', english ? '### Camera and Perspective' : '### 摄影与透视', ...fields.map(field => `- ${field}`));
+  }
+}
+
+function appendPaletteSection(lines: string[], { palette }: AtelierBoardDocument, locale: BoardLocale) {
+  if (!palette || !hasActivePalette(palette)) return;
+  const en = locale === 'en';
+  lines.push('', en ? '### Color Palette & Value' : '### 色彩与明度基调');
+  if (palette.key && palette.key !== 'auto') {
+    lines.push(en ? `- Value: ${paletteKeyLabel(palette.key, locale)}` : `- 明度影调：${paletteKeyLabel(palette.key, locale)}`);
+  }
+  if (palette.saturation && palette.saturation !== 'auto') {
+    lines.push(en ? `- Saturation: ${paletteSaturationLabel(palette.saturation, locale)}`
+      : `- 饱和度倾向：${paletteSaturationLabel(palette.saturation, locale)}`);
+  }
+  const percentages = palette.swatches.some(({ weight }) => weight !== undefined)
+    ? resolveSwatchPercentages(palette.swatches) : undefined;
+  for (const [index, { role, name, hex }] of palette.swatches.entries()) {
+    const color = name?.trim() || describeHexColor(hex, locale);
+    lines.push(`- ${paletteRoleLabel(role, locale)}${en ? ': ' : '：'}${color} (${hex}${percentages ? `, ${percentages[index]}%` : ''})`);
   }
 }
 
@@ -441,6 +465,7 @@ function buildSpatialDiscussionMarkdown(doc: AtelierBoardDocument): string {
     lines.push(`${english ? '- **Scene summary**: ' : '- **画面概述**：'}${summary.caption.trim()}`);
   }
 
+  appendPaletteSection(lines, doc, locale);
   appendCameraSection(lines, doc, locale);
   lines.push('', english ? '### Layout Elements (Back to Front, Numbered on the Annotated Image)' : '### 画面元素分布（按由后到前层级排列，对应标注图编号）');
 
@@ -494,6 +519,7 @@ function buildMossDraftMarkdown(doc: AtelierBoardDocument): string {
     validationStatus(compiled.valid, locale),
   ];
   appendPromptProfile(lines, doc, locale);
+  appendPaletteSection(lines, doc, locale);
   appendCameraSection(lines, doc, locale);
 
   if (compiled.issues.length > 0) {
@@ -552,6 +578,7 @@ function buildRegionalDraftMarkdown(doc: AtelierBoardDocument): string {
     validationStatus(compiled.valid, locale),
   ];
   appendPromptProfile(lines, doc, locale);
+  appendPaletteSection(lines, doc, locale);
   appendCameraSection(lines, doc, locale);
 
   if (compiled.issues.length) {
@@ -667,6 +694,7 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
   const imgH = critique.imageNaturalHeight || height;
   const items = openItems(doc);
   const resolvedCount = critique.items.length - items.length;
+  const suggestionCount = critique.suggestions?.length ?? 0;
   const strategy = effectiveCritiqueStrategy(critique);
 
   const lines: string[] = [
@@ -678,6 +706,10 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
       : `- **反馈统计**：待处理 ${items.length} 项${resolvedCount > 0 ? `（已解决 ${resolvedCount} 项）` : ''}`,
   ];
   appendPromptProfile(lines, doc, locale);
+  if (suggestionCount > 0) {
+    lines.push(english ? `- ${suggestionCount} AI diagnostic suggestion(s) pending user review (do not apply until accepted).`
+      : `- 另有 ${suggestionCount} 条 AI 诊断建议待用户审核（未采纳前暂不作为修改指令）`);
+  }
   if (strategy === 'iterative-restore' && critique.targetImageName) {
     lines.push(`${english ? '- **Restoration target**: ' : '- **复原目标图**：'}${critique.targetImageName}`);
   }
@@ -696,6 +728,7 @@ function buildCritiqueMarkdown(doc: AtelierBoardDocument): string {
     lines.push(english ? '- **Original prompt**: Unavailable (no PNG metadata or manual entry)' : '- **原图基底稿**：未提供（无 PNG 元数据且未手动填入）');
   }
 
+  appendPaletteSection(lines, doc, locale);
   lines.push('', english ? '### Local Edits (Numbered on `annotated.png`)' : '### 局部差异清单（与附带标注图 `annotated.png` 上的编号徽章一一对应）');
 
   if (items.length === 0) {

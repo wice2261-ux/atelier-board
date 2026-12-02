@@ -34,7 +34,7 @@ description: 与 Atelier Board 实时构图与出图评审画板协同的通用 
 | --- | --- | --- |
 | `open_atelier_board` | 用户想打开画板、画构图草图或上传成品图挑刺 | 可选 `mode: "draft" \| "critique"`。返回当前语义摘要和打开方式。若返回 `Local Bridge` 地址，可发给用户在浏览器中打开。 |
 | `get_board_state` | **用户点击「提交给画室」或修改完画板后，第一时间调用** | 返回完整语义稿及落盘路径。默认 `includeImage: true`（MCP 内联图片共用 5 MiB 总预算、单图上限 3 MiB；若有图片因超限或读取失败被跳过，仍会继续尝试内联其余可用图片并在文本中写明省略原因与磁盘路径）。使用 DSH 原生插件时，可用文件读取工具查看已落盘的 `annotated.png` 标注图、`target-reference.png` 复原目标图和 `reference-sheet.png` 多图参考拼版。若其他工具返回的摘要因超过长度被截断，也应补调此工具。 |
-| `push_draft_to_board` | 用户先用自然语言描述画面、希望由 AI 先铺出初版构图草案 | 支持传入 MOSS JSON，或传入 `canvas` + `elements`（绝对像素坐标，可选 `rotation`、水平朝向 `facingYaw` `-180..180` 与 Regional 区域权重 `strength` 0.1–2.0）+ `vectors`（主光含可选色温/光质/光色、视线、指向箭头，及可选 1-based `fromElementIndex`/`toElementIndex` 框体锚定）+ `sketches`（`flow`/`contour` 自由草图点列）+ `camera`（景别/机位/焦段/景深/`focusElementIndex`/视平线与单点灭点）+ `summary` + 可选 `promptProfile`；未提供的字段沿用当前画板内容。 |
+| `push_draft_to_board` | 用户想先由 AI 铺出初版构图草案、设置色调盘，或让 AI 先对评审成图做缺陷诊断圈选 | 支持传入 MOSS JSON，或传入 `canvas` + `elements`（绝对像素坐标，可选 `rotation`、水平朝向 `facingYaw` `-180..180` 与 Regional 区域权重 `strength` 0.1–2.0）+ `vectors`（主光含可选色温/光质/光色、视线、指向箭头，及可选 1-based `fromElementIndex`/`toElementIndex` 框体锚定）+ `sketches`（`flow`/`contour` 自由草图点列）+ `camera`（景别/机位/焦段/景深/`focusElementIndex`/视平线与单点灭点）+ `palette`（明度影调、饱和度与最多 5 色块）+ `critiqueSuggestions`（Critique 候选缺陷诊断框，含 `op`/`bbox`/`move` 必填 `targetBbox`/`severity`/`rationale`）+ `summary` + 可选 `promptProfile`。仅推 `palette`/`promptProfile` 时保持当前模式；仅推 `critiqueSuggestions` 时切入 Critique 模式；未提供的字段沿用当前画板内容。 |
 | `sync_prompt_to_board` | 你已整理出新一轮完整正向/负向提示词，需回写画板作为下一轮评审基底 | 传入 `positivePrompt`（必填，支持英文、中文或中英混合，优先遵循画板 `promptProfile`），可选 `negativePrompt`、`model`、`loras`、`sampler`、`scheduler`、`steps`、`cfg`、`guidance`、`seed`、`shift`、`note`；会自动归档至画板的 30 条多轮 Diff 历史。**仅在真正推进到下一轮评审时**设置 `advanceRound: true`（默认 `false`）；若要清除旧图的残留采样参数可传 `clearSourceParams: true`。若 `positivePrompt` 为合法 MOSS JSON，画板会自动同步更新幽灵蓝图。 |
 
 ---
@@ -44,7 +44,7 @@ description: 与 Atelier Board 实时构图与出图评审画板协同的通用 
 当你收到用户提交的 Draft 画板数据（或用户口头描述并让你先起稿）时，按以下步骤处理：
 
 ### 1. 读取画板全貌
-- 检查 `目标画幅`、`输出意图`（纯画面空间讨论 / MOSS JSON 版式 / 通用区域 ComfyUI Area）、`目标模型与语言预设`、**摄影与视平线**（景别、机位俯仰、焦段、景深对焦目标、视平线高度/荷兰角/单点灭点）、`视觉重点`、`体验感受`、`画面元素分布`（含**主体水平朝向 `facingYaw`**）与**自由草图（`S1/S2…`）**。
+- 检查 `目标画幅`、`输出意图`（纯画面空间讨论 / MOSS JSON 版式 / 通用区域 ComfyUI Area）、`目标模型与语言预设`、**摄影与视平线**（景别、机位俯仰、焦段、景深对焦目标、视平线高度/荷兰角/单点灭点）、**色彩与明度基调**（若有色板，将自然语言色名、主辅点缀占比与明度/饱和度融入整体调色与打光描述）、`视觉重点`、`体验感受`、`画面元素分布`（含**主体水平朝向 `facingYaw`**）与**自由草图（`S1/S2…`）**。
 - 检查 `矢量箭头`（含框体锚定关系 `#N → #M`）：
   - **主光（`light`）**：结合色温（暖金/中性/冷青/霓虹）与光质（柔光/硬光/轮廓逆光），明确主光源方向、高光面与投影落点；
   - **视线（`gaze`）**：确定角色头部朝向、视线落点与人物互动关系（若与斜背/背影 `facingYaw` 组合，精准表达“背身回眸”）；
@@ -92,6 +92,10 @@ description: 与 Atelier Board 实时构图与出图评审画板协同的通用 
 ### 策略 3：`iterative-restore`（迭代复原，双图对照）
 - 同时审视 `target-reference.png`（目标原图）与当前出图 `annotated.png` 的视觉差异，优先解决用户框出的结构、光影、材质或细节偏差；
 - 结合原图提示词基底给出有针对性的下一轮修正方案与参数微调建议（如提示词权重、Guidance/CFG、构图锚点）。
+
+### 主动缺陷诊断回推（`critiqueSuggestions`）
+- 当用户上传成图并希望你先做一轮全面体检再动手改稿时，可调用 `push_draft_to_board(critiqueSuggestions: [...])` 将发现的缺陷以候选建议框形式推回画板（`move` 类型须同时给出 `targetBbox`）；
+- 未被用户在画板点击「+ 采纳」转正的建议框仅作为待审提示，严禁擅自把未采纳建议当作正式修改指令执行。
 
 ---
 

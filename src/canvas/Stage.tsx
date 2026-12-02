@@ -13,7 +13,7 @@ import { facingIndicatorGeometry, horizonColor, horizonDragUpdate, horizonLabel,
   type Point, type Tool, type VectorEndpoints } from './geometry';
 import { VectorArrow } from './VectorArrow';
 
-export type BoardSelection = { kind: 'layer' | 'item' | 'vector' | 'sketch'; id: string };
+export type BoardSelection = { kind: 'layer' | 'item' | 'vector' | 'sketch' | 'suggestion'; id: string };
 export type BoxPart = 'actual' | 'target';
 type View = { x: number; y: number; scale: number };
 type Edit = { id: string; part: BoxPart; box: BBoxXYXY; rotation?: number };
@@ -163,6 +163,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
         rotation: computeDragRotation(boxCenter(box), start, lastPoint, rotation ?? 0, event.shiftKey) });
     }
     function keydown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
       updateRotationSnap(event);
       if (event.code !== 'Space' || (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable]'))) return;
       if (event.target instanceof HTMLButtonElement && !svg.current?.matches(':hover')) return;
@@ -591,6 +592,29 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
                 </g>;
               })}
             </g>}
+            {!isDraft && !showTarget && doc.critique.suggestions?.map(suggestion => {
+              const { id, op, actualBbox, targetBbox, severity } = suggestion;
+              const active = selected?.kind === 'suggestion' && selected.id === id;
+              const color = severity === 'high' ? '#fda4af' : severity === 'medium' ? '#fcd34d' : '#99c6ce';
+              const target = op === 'move' ? targetBbox : undefined;
+              const arrow = target && moveArrow(actualBbox, target);
+              return <g key={id} pointerEvents={tool === 'select' ? 'auto' : 'none'}
+                style={{ cursor: 'pointer' }} onPointerDown={event => {
+                  if (gesture.current || space.current || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                  event.stopPropagation();
+                  onSelect({ kind: 'suggestion', id });
+                }}>
+                {[actualBbox, target].map((box, index) => box && <rect key={index} {...boxRect(box)}
+                  transform={boxTransform(box, index === 0 ? suggestion.actualRotation ?? 0 : suggestion.targetRotation ?? 0)}
+                  fill={color} fillOpacity={active ? 0.2 : 0.08} stroke={color}
+                  strokeWidth={(active ? 3 : 1.6) * unit} strokeDasharray={`${6 * unit} ${4 * unit}`} />)}
+                {arrow && <line x1={arrow.start[0]} y1={arrow.start[1]} x2={arrow.end[0]} y2={arrow.end[1]}
+                  stroke={color} strokeWidth={2 * unit} strokeDasharray={`${6 * unit} ${4 * unit}`}
+                  markerEnd={`url(#${uid}arrow)`} pointerEvents="none" />}
+                <text x={actualBbox[0] + 4 * unit} y={actualBbox[1] + 14 * unit} fontSize={12 * unit}
+                  fill={color} stroke="#181921" strokeWidth={3 * unit} paintOrder="stroke">{t('aiSuggestionOp', critiqueOpShortLabel(op))}</text>
+              </g>;
+            })}
             {itemFrames.map(({ item, actual, target, color }) => {
               const arrow = target && moveArrow(actual.box, target.box);
               const boxes = target && selected?.kind === 'item' && selected.id === item.id && activePart === 'actual' ? [target, actual] : [actual, target];

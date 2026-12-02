@@ -128,6 +128,31 @@ it('换底图后按最终旋转框重算锚点并按比例缩放自由端点', a
   expect(board.history!.present.vectors?.[0]).toMatchObject({ from: [128, 80], to: [256, 384] });
 });
 
+it('切换评审底图时清空仅适用于旧图的待审建议', async () => {
+  const load = openBoard(doc => {
+    doc.critique.imageDataUrl = 'data:image/png;base64,old';
+    doc.critique.suggestions = [{ id: 'old', op: 'fix', label: '旧图诊断', comment: '', actualBbox: [0, 0, 10, 10] }];
+  });
+  const pending = load(imageFile(MAX_SCAN_BYTES + 1));
+  pendingReads[0]();
+  await pending;
+  expect(board.history!.present.critique.imageDataUrl).toBe('data:image/png;base64,new');
+  expect(board.history!.present.critique.suggestions).toBeUndefined();
+});
+
+it('同一评审底图改变画幅时重投影待审建议', async () => {
+  const load = openBoard(doc => {
+    doc.canvas = { ...doc.canvas, width: 256, height: 256 };
+    doc.critique.imageDataUrl = 'data:image/png;base64,new';
+    doc.critique.suggestions = [{ id: 'move', op: 'move', label: '待移动', comment: '',
+      actualBbox: [0, 0, 32, 64], targetBbox: [64, 64, 128, 128] }];
+  });
+  const pending = load(imageFile(MAX_SCAN_BYTES + 1));
+  pendingReads[0]();
+  await pending;
+  expect(board.history!.present.critique.suggestions?.[0]).toMatchObject({ actualBbox: [0, 0, 64, 192], targetBbox: [128, 192, 256, 384] });
+});
+
 it('大于扫描上限的图片仍然解码，清除自动基线前先归档', async () => {
   const load = openBoard();
   const file = imageFile(MAX_SCAN_BYTES + 1);

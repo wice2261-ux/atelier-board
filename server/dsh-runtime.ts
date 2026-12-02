@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { resolveBoardLocale, type BoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { createBridgeHandler } from './local-bridge';
-import { agentPromptInput, draftInput, StateStore, type BoardState } from './state-store';
+import { agentPromptInput, draftInput, isRegionalLayout, pushDraftDescription, StateStore, type BoardState } from './state-store';
 
 interface DshRuntimeOptions {
   htmlPath: string;
@@ -113,6 +113,8 @@ function readBoard(store: StateStore, includeImage: boolean): ToolOutput {
     { label: t('语义稿', 'Semantic context'), path: store.contextPath },
     { label: t('MOSS 单行 JSON', 'MOSS single-line JSON'), path: store.mossPath },
     { label: t('通用区域 JSON', 'Regional Area JSON'), path: store.regionalPath },
+    ...(isRegionalLayout(state.document) && existsSync(store.comfyWorkflowPath)
+      ? [{ label: t('ComfyUI 原生区域工作流', 'Native ComfyUI Regional Workflow'), path: store.comfyWorkflowPath }] : []),
     { label: t('标注图', 'Annotated image'), path: state.annotatedPngPath },
     { label: t('复原目标图', 'Restoration target image'), path: state.targetImagePath },
     { label: t('多图参考拼版', 'Reference collage'), path: state.referenceSheetPngPath },
@@ -146,7 +148,7 @@ export function createDshRuntime(options: DshRuntimeOptions) {
         : '画板位于 DSH 左侧栏「Atelier Board」面板，用户可随时点击侧栏直接打开或编辑。'), getLocale),
     nativeTool('get_board_state', 'Read the full semantic context and saved file paths.', readInput, ({ includeImage = true }) =>
       readBoard(store, includeImage), getLocale),
-    nativeTool('push_draft_to_board', 'Push a draft layout as MOSS JSON or structured elements in absolute pixels. Omitted fields retain their current values.', pushInput, input =>
+    nativeTool('push_draft_to_board', pushDraftDescription, pushInput, input =>
       summarize(store.pushDraft(input)), getLocale),
     nativeTool('sync_prompt_to_board', 'Save the full prompt and generation settings as the board baseline, with an option to advance the critique round.', promptInput, input =>
       summarize(store.syncPromptFromAgent(input)), getLocale),

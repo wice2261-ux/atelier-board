@@ -3,6 +3,8 @@ import {
   CANVAS_PRESETS,
   createInitialDocument,
   describeSpatialPosition,
+  acceptAllCritiqueSuggestions, acceptCritiqueSuggestion, dismissCritiqueSuggestion, suggestionSeverityLabel,
+  type CritiqueState,
 } from '../schema';
 import {
   centralizedYxyxToXyxy,
@@ -11,6 +13,28 @@ import {
   xyxyToCentralizedYxyx,
 } from '../moss-compiler';
 import { buildSemanticContext } from '../semantic-lens';
+
+it('采纳待审建议时分配正式 ID，保留描述并在清空时省略列表', () => {
+  const critique: CritiqueState = { round: 1, globalNote: '', items: [], suggestions: [
+    { id: 's1', op: 'move', label: '主角', comment: '', rationale: '腾出留白',
+      actualBbox: [0, 0, 8, 8], targetBbox: [10, 0, 18, 8], severity: 'medium' },
+    { id: 's2', op: 'fix', label: '背景', comment: '降低对比', actualBbox: [0, 0, 20, 20] },
+  ] };
+  expect(suggestionSeverityLabel('medium', 'zh')).toBe('中');
+  expect(suggestionSeverityLabel('medium', 'en')).toBe('Medium');
+  expect(acceptCritiqueSuggestion(critique, 'missing').critique).toBe(critique);
+  expect(dismissCritiqueSuggestion(critique, 'missing')).toBe(critique);
+  const single = acceptCritiqueSuggestion(critique, 's1');
+  expect(single.acceptedItem).toEqual({ id: expect.stringMatching(/^crit_/), op: 'move', label: '主角',
+    comment: '腾出留白', actualBbox: [0, 0, 8, 8], targetBbox: [10, 0, 18, 8], status: 'open' });
+  expect(dismissCritiqueSuggestion(single.critique, 's2')).not.toHaveProperty('suggestions');
+  const all = acceptAllCritiqueSuggestions(critique);
+  expect(all.critique).not.toHaveProperty('suggestions');
+  expect(all.critique.items).toEqual(all.acceptedItems);
+  expect(all.acceptedItems.map(item => item.comment)).toEqual(['腾出留白', '降低对比']);
+  expect(new Set(all.acceptedItems.map(item => item.id)).size).toBe(2);
+  expect(critique.items).toEqual([]);
+});
 
 describe('MOSS JSON 双向编译器（对齐 prompt-atelier/references/json-layout.md）', () => {
   it('官方海报示例 1536x1024 坐标转换应完全精确一致', () => {

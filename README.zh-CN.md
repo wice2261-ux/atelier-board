@@ -41,7 +41,9 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
   - **视线朝向（`gaze`）**：表达角色注视方向与人物视线互动；
   - **物体指向（`direction`）**：配合纵深倾向（`平面 / 冲向镜头 / 远离镜头`）表达透视冲击力；
   - **双端框体吸附联动**：拖拽端点自动吸附到元素框/评审框（按 `Alt` 临时跳过），随框移动/缩放/旋转实时跟随并在语义稿中显式写出绑定关系。
-- **AI 反向铺稿与共享定稿提示词卡片**：在对话里先聊想法，由 AI 调用 `push_draft_to_board` 把初版构图（含目标模型预设与区域权重）推到画板上直接拖框微调；Draft 与 Critique 共享「提示词基底 / 定稿」卡片，支持一键复制正/负向提示词、手动存快照与查看历史 Diff；在 Draft 下按 `Ctrl+V` 可直接粘贴剪贴板图片到 `Ref A–F` 参考条。
+- **色彩与明度色调盘（含参考图一键取主色）**：结构化配置明度影调（高调 / 中间调 / 低调 / 强明暗对比）、饱和度倾向与最多 5 组带占比的角色色块（主色 / 辅色 / 点缀色），内置经典预设并支持**直接从任意 `Ref A–F` 或评审底图浏览器零依赖提取主色**；语义稿自动将 HEX 译为可读双语色名，且仅在设置了色板时于 `annotated.png` 底部附带一条窄色卡条。
+- **8 套经典构图模板库与实时构图体检（Linter）**：内置三分法人像、单点透视走廊、对角线动势、双人 OTS 过肩、海报图文、黄金引导线风景、电商静物与双栏分镜 8 套全链路联动模板（按实际比例渲染 SVG 缩略图，支持保留当前画幅与 `Ctrl+Z` 撤回）；轻量非阻断体检抽屉实时提示锁区冲突、极小文字框长文案、区域 8px 对齐与元素过密等问题，点击直达定位。
+- **AI 反向铺稿与共享定稿提示词卡片**：在对话里先聊想法，由 AI 调用 `push_draft_to_board` 把初版构图（含目标模型预设、色调盘与区域权重）推到画板上直接拖框微调；Draft 与 Critique 共享「提示词基底 / 定稿」卡片，支持一键复制正/负向提示词、手动存快照与查看历史 Diff；在 Draft 下按 `Ctrl+V` 可直接粘贴剪贴板图片到 `Ref A–F` 参考条。
 
 ### 2. 多图叠加参考（Ref A–F，支持 Draft 与 Critique 双模式）
 - 最多加载 6 张参考素材（自动压缩至长边 1024px 保持轻快），点击任意参考图进入**多对象裁选工作台**：
@@ -56,13 +58,14 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
   - **增量改稿（`incremental`）**：基于原图提示词或 AI 回写基底，用 `FIX / ADD / MOVE / KEEP / DEL`（`DEL` 以亮紫虚线叉标明确移除多余物体）精准做最小扰动修改；
   - **参考改创（`reference-remix`）**：无原提示词或借图重做，直接把底图和叠加参考片作为构图氛围参考重起新稿；
   - **迭代复原（`iterative-restore`）**：双图对照（按住看原图），同时把目标图与当前出图送给 AI 逐轮逼近。
+- **AI 缺陷诊断回推与人工审核队列**：支持让 AI 先审视成图并通过 `push_draft_to_board(critiqueSuggestions)` 将候选缺陷框推回画板（独立虚线 + `AI` 角标渲染，未采纳前与正式修改指令及 `annotated.png` 彻底隔离）；在侧栏独立「AI 建议」区逐条点击 **「+ 采纳」**（转正为正式可编辑差异条目）或 **「✕」** 忽略，清晰区分于下方差异条目的 `✓` 已解决勾。
 - **实时回写基底与多轮历史 Diff**：AI 定稿新一轮提示词（支持英文、中文或中英混合）后调用 `sync_prompt_to_board` 回写画板、自动归档最近 30 条轻量化历史快照并刷新幽灵蓝图；支持在历史弹窗中查看词级 Diff、参数变更对照并一键恢复任意一轮为当前基底。
 
 ### 4. 三种内置输出方言与目标模型预设（零代码适配主流模型）
 - **目标生图模型与语言预设**：在画板直接声明目标模型（`自动 / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / 自定义`）与提示词语言偏好（`自动 / English / 简体中文`），自动注入语义稿引导 AI 匹配对应语法。
 - **纯画面空间讨论**：输出面向自然语言模型（FLUX / Qwen-Image / SD 3.5）与标签模型（SDXL / Pony / Illustrious / NovelAI）的高信噪比 Markdown 语义稿；
 - **MOSS JSON 版式**：双向编译 `abs_centralized yxyx` 单行 JSON，内置 16 像素对齐与越界校验，支持粘贴导入；
-- **通用区域 / ComfyUI Area**：编译为 `atelier-regional-area/v1` JSON，同时输出 8 像素对齐 `area_px_8`、`area_pct`、可调区域权重 `strength`（`0.1–2.0`）与 4 位小数 `bbox_xyxy_norm`，直接对接 ComfyUI 区域条件节点。
+- **通用区域 / ComfyUI Area（含原生节点工作流导出）**：编译为 `atelier-regional-area/v1` JSON（8 像素对齐 `area_px_8`、`area_pct`、区域权重 `strength` `0.1–2.0` 与 4 位小数 `bbox_xyxy_norm`），并可直接预览、复制或下载 **100% 原生 ComfyUI LiteGraph `.workflow.json`**（`CLIPTextEncode` → `ConditioningSetArea` / `ConditioningSetAreaPercentage` 像素与百分比双模式 → 级联 `ConditioningCombine` + `EmptyLatentImage`，零第三方自定义节点依赖并严格校验官方最小尺寸限制）。
 
 ---
 

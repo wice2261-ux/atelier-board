@@ -11,13 +11,17 @@ import { compileMossLayout, parseMossJsonToDraft } from '../src/core/moss-compil
 import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from '../src/core/prompt-history';
 import { referenceSheetInputs } from '../src/core/reference-sheet';
 import { compileRegionalLayout } from '../src/core/regional-compiler';
+import { compileComfyUiRegionalWorkflow } from '../src/core/comfyui-workflow';
 import { scaleSketchStroke, simplifySketchPoints } from '../src/core/sketch';
 import { computeVectorAnchor, reconcileVectorsForCanvas, resolveAnchoredPoint } from '../src/core/vector-anchors';
 import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, isValidRegionStrength, MAX_CANVAS_EDGE, MAX_REGION_STRENGTH,
   MAX_PROMPT_LENGTH, MAX_PROMPT_LORAS, MIN_REGION_STRENGTH, PROMPT_LANGUAGE_KEYS, TARGET_MODEL_KEYS, createId, createInitialDocument, resolveBoardLocale, resolveOpenItems,
   CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_KEYS, MAX_HORIZON_ROLL,
   MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, SHOT_SIZE_KEYS, SKETCH_KIND_KEYS, clampPoint, normalizeFacingYaw,
-  type AtelierBoardDocument, type BoardLocale, type BoardVector, type CritiqueSourceContext, type DraftElement } from '../src/core/schema';
+  CRITIQUE_OP_KEYS, MAX_CRITIQUE_SUGGESTIONS, SUGGESTION_SEVERITY_KEYS, MAX_PALETTE_SWATCHES, isBBoxWithinCanvas, scaleCritiqueSuggestions,
+  PALETTE_KEY_KEYS, PALETTE_ROLE_KEYS, PALETTE_SATURATION_KEYS, hasActivePalette,
+  type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type BoardVector,
+  type CritiqueSourceContext, type CritiqueSuggestion, type DraftElement } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { translator } from '../src/i18n';
 
@@ -49,8 +53,11 @@ export const syncInput = z.object({
   source: z.string().max(128).optional(),
 });
 
+export const pushDraftDescription = 'Push draft layout (MOSS JSON or elements in absolute pixels), a color palette, prompt profile, or Critique diagnostic suggestions. Omitted fields retain their current values. Palette or profile updates alone keep the current mode. Suggestions alone open Critique unless keepMode is true.'
+  + ' 推送草案布局（MOSS JSON 或绝对像素元素）、色板、提示词配置或评审诊断建议。省略字段保留原值。仅更新色板或提示词配置时保持当前模式。仅推送建议时切入评审模式，keepMode 为 true 时保持当前模式。';
+
 export const draftInput = z.object({
-  keepMode: z.boolean().optional().describe('Keep the current mode when true, for example to show a Ghost Blueprint over the critique image. Defaults to false (switch to Draft Layout).'),
+  keepMode: z.boolean().optional().describe('Keep the current mode when true. Palette or prompt-profile updates alone also keep the current mode. Suggestions alone open Critique. Draft content opens Draft Layout. 为 true 时保持当前模式。仅更新色板或提示词配置也保持当前模式。仅推送建议时切入评审模式，推送草案内容时切入草案模式。'),
   mossJson: z.string().optional().describe('Supply either mossJson or elements. If both are supplied, elements overrides the imported element list.'),
   outputIntent: z.enum(['spatial-discussion', 'moss-layout-json', 'regional-area']).optional(),
   promptProfile: z.object({
@@ -77,6 +84,28 @@ export const draftInput = z.object({
     caption: z.string().optional(), visualFocus: z.string().optional(),
     feeling: z.string().optional(), meta: z.array(z.string()).optional(),
   }).optional(),
+  palette: z.object({
+    key: z.enum(PALETTE_KEY_KEYS).optional(),
+    saturation: z.enum(PALETTE_SATURATION_KEYS).optional(),
+    swatches: z.array(z.object({
+      hex: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+      role: z.enum(PALETTE_ROLE_KEYS),
+      weight: z.number().min(1).max(100).optional(),
+      name: z.string().max(80).optional(),
+    })).max(MAX_PALETTE_SWATCHES).optional(),
+  }).optional().describe('Optional color palette swatches (up to 5) and value/saturation tone.'),
+  critiqueSuggestions: z.array(z.object({
+    op: z.enum(CRITIQUE_OP_KEYS),
+    label: z.string().min(1).max(500).refine(label => label.trim().length > 0),
+    comment: z.string().max(2000).optional(),
+    bbox: z.array(z.number()).length(4).describe('Bounding box [x1, y1, x2, y2] in absolute pixels with a top-left origin. Requires x1 < x2 and y1 < y2.'),
+    targetBbox: z.array(z.number()).length(4).optional().describe('Target [x1, y1, x2, y2] in absolute pixels. Required when op is move. 使用绝对像素坐标，移动建议必须提供目标框。'),
+    rotation: z.number().min(-180).max(180).optional(),
+    targetRotation: z.number().min(-180).max(180).optional(),
+    targetFacingYaw: z.number().min(-180).max(180).optional(),
+    severity: z.enum(SUGGESTION_SEVERITY_KEYS).optional(),
+    rationale: z.string().max(2000).optional(),
+  })).max(MAX_CRITIQUE_SUGGESTIONS).optional().describe('Optional AI diagnostic suggestions for Critique mode. Shown separately until the user accepts or dismisses them.'),
   elements: z.array(z.object({
     kind: z.enum(['subject', 'text', 'region', 'foreground']).optional(),
     label: z.string(), caption: z.string().optional(), text: z.string().optional(),
@@ -250,6 +279,7 @@ export class StateStore {
   readonly contextPath: string;
   readonly mossPath: string;
   readonly regionalPath: string;
+  readonly comfyWorkflowPath: string;
   readonly pngPath: string;
   readonly referenceSheetPath: string;
   readonly targetPath: string;
@@ -263,6 +293,7 @@ export class StateStore {
     this.contextPath = join(this.dataDir, 'atelier-context.md');
     this.mossPath = join(this.dataDir, 'moss-layout.json');
     this.regionalPath = join(this.dataDir, 'regional-layout.json');
+    this.comfyWorkflowPath = join(this.dataDir, 'atelier-comfyui-regional.workflow.json');
     this.pngPath = join(this.dataDir, 'annotated.png');
     this.referenceSheetPath = join(this.dataDir, 'reference-sheet.png');
     this.targetPath = join(this.dataDir, 'target-reference.png');
@@ -297,7 +328,12 @@ export class StateStore {
       }
       return;
     }
-    const target = this.#state.document.critique.targetImageDataUrl;
+    const { document } = this.#state;
+    if (isRegionalLayout(document) && !existsSync(this.comfyWorkflowPath)) {
+      const workflow = compileComfyUiRegionalWorkflow(document);
+      if (workflow.valid) writeAtomically(this.comfyWorkflowPath, workflow.formattedJson);
+    }
+    const target = document.critique.targetImageDataUrl;
     if (target && !existsSync(this.targetPath)) {
       try {
         writeAtomically(this.targetPath, decodePng(target, '复原目标图'));
@@ -441,7 +477,10 @@ export class StateStore {
     const previous = this.state;
     const current = previous.document;
     const { keepMode, ...draft } = input;
-    const mode = keepMode === true ? current.mode : 'draft';
+    const hasDraftContent = [draft.elements, draft.mossJson, draft.summary, draft.camera, draft.sketches, draft.outputIntent, draft.canvas, draft.vectors]
+      .some(value => value !== undefined);
+    const mode = keepMode === true ? current.mode
+      : hasDraftContent ? 'draft' : draft.critiqueSuggestions !== undefined ? 'critique' : current.mode;
     if (!Object.values(draft).some(value => value !== undefined)) return this.setMode(mode);
     const locale = resolveBoardLocale(current.locale);
     const english = locale === 'en';
@@ -484,7 +523,34 @@ export class StateStore {
       },
       draftElements,
       ...carryDraftAnnotations(current, canvas, draftElements),
+      critique: { ...current.critique, suggestions: input.critiqueSuggestions === undefined
+        ? scaleCritiqueSuggestions(current.critique.suggestions, current.canvas, canvas) : undefined },
     };
+    if (input.palette !== undefined) {
+      const palette = {
+        ...input.palette,
+        swatches: (input.palette.swatches ?? []).map(swatch => ({ ...swatch, hex: swatch.hex.toUpperCase() })),
+      };
+      document.palette = hasActivePalette(palette) ? palette : undefined;
+    }
+    if (input.critiqueSuggestions !== undefined) {
+      const suggestions = input.critiqueSuggestions.map(({ bbox, targetBbox, rotation, targetRotation, comment = '', ...suggestion }, index) => {
+        function checkedBox(box: number[] | undefined, field: string): BBoxXYXY {
+          if (!box || box.length !== 4 || !isBBoxWithinCanvas(box as BBoxXYXY, canvas)) {
+            throw new Error(english
+              ? `Suggestion ${index + 1} requires ${field} fully inside the ${canvas.width} × ${canvas.height} canvas with x1 < x2 and y1 < y2`
+              : `第 ${index + 1} 条建议必须提供完全位于 ${canvas.width} × ${canvas.height} 画布内且满足 x1 < x2、y1 < y2 的 ${field}`);
+          }
+          return box as BBoxXYXY;
+        }
+        return {
+          ...suggestion, id: createId('sug'), comment,
+          actualBbox: checkedBox(bbox, 'bbox'), actualRotation: rotation,
+          ...(suggestion.op === 'move' && { targetBbox: checkedBox(targetBbox, 'targetBbox'), targetRotation }),
+        } satisfies CritiqueSuggestion;
+      });
+      document.critique = { ...current.critique, suggestions: suggestions.length ? suggestions : undefined };
+    }
     if (input.camera) {
       const { shotSize, angle, lens, dof, horizon, focusElementIndex } = input.camera;
       const focusElementId = focusElementIndex === undefined ? undefined
@@ -574,6 +640,8 @@ export class StateStore {
       critique: {
         ...critique,
         items: markItemsResolved ? resolveOpenItems(critique.items) : critique.items,
+        suggestions: advanceRound || markItemsResolved ? undefined
+          : scaleCritiqueSuggestions(critique.suggestions, current.canvas, blueprint?.canvas ?? current.canvas),
         round: nextRound,
         strategy: critique.sourceContext?.positivePrompt.trim() || critique.strategy === 'iterative-restore' ? critique.strategy : undefined,
         sourceContext: context,
@@ -608,7 +676,8 @@ export class StateStore {
       || !isDeepStrictEqual(document.camera, previous.camera)
       || !isDeepStrictEqual(document.sketches ?? [], previous.sketches ?? [])
       || !isDeepStrictEqual(document.vectors ?? [], previous.vectors ?? [])
-      || !isDeepStrictEqual(document.critique.items, previous.critique.items);
+      || !isDeepStrictEqual(document.critique.items, previous.critique.items)
+      || !isDeepStrictEqual(document.palette, previous.palette);
     const hasReferences = Boolean(document.references?.length);
     const referenceSheetPng = hasReferences ? options.referenceSheetPng : undefined;
     const referenceSheetPngPath = hasReferences && (referenceSheetPng || base.referenceSheetPngPath && existsSync(this.referenceSheetPath))
@@ -660,15 +729,18 @@ export class StateStore {
     const context = buildSemanticContext(document);
     const mossJson = isMossLayout(document) ? compileMossLayout(document).finalSingleLineJson : undefined;
     const regional = isRegionalLayout(document) ? compileRegionalLayout(document) : undefined;
+    const comfyWorkflow = isRegionalLayout(document) ? compileComfyUiRegionalWorkflow(document) : undefined;
     writeAtomically(this.contextPath, context);
     if (mossJson !== undefined) writeAtomically(this.mossPath, mossJson);
     if (regional?.valid) writeAtomically(this.regionalPath, regional.formattedJson);
+    if (comfyWorkflow?.valid) writeAtomically(this.comfyWorkflowPath, comfyWorkflow.formattedJson);
     if (png) writeAtomically(this.pngPath, png);
     if (targetPng) writeAtomically(this.targetPath, targetPng);
     if (referenceSheetPng) writeAtomically(this.referenceSheetPath, referenceSheetPng);
     const stat = writeAtomically(this.statePath, JSON.stringify(state, null, 2));
     if (mossJson === undefined) removeFile(this.mossPath);
     if (!regional?.valid) removeFile(this.regionalPath);
+    if (!comfyWorkflow?.valid) removeFile(this.comfyWorkflowPath);
     if (!state.targetImagePath) removeFile(this.targetPath);
     if (!state.annotatedPngPath) removeFile(this.pngPath);
     if (!document.references?.length) removeFile(this.referenceSheetPath);

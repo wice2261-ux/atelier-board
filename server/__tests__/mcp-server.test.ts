@@ -413,7 +413,7 @@ describe('画板 MCP 下行协议', () => {
 
   it('报告通用区域 JSON 落盘路径与校验失败时的未落盘状态', async () => {
     const input = { outputIntent: 'regional-area', canvas: { width: 80, height: 80 },
-      elements: [{ label: '主体', caption: 'A pine tree', bbox: [64, 16, 80, 32] }] };
+      elements: [{ label: '主体', caption: 'A pine tree', bbox: [16, 16, 80, 80] }] };
     const push = await client.callTool({ name: 'push_draft_to_board', arguments: input });
     expect(push.isError).toBeFalsy();
     expect(push.structuredContent).toMatchObject({ document: { outputIntent: 'regional-area' } });
@@ -423,12 +423,35 @@ describe('画板 MCP 下行协议', () => {
       return content.flatMap(item => item.text?.split('\n') ?? []);
     };
     const pathLine = `- 通用区域 JSON：${store.regionalPath}`;
+    const workflowLine = `- ComfyUI 原生区域工作流：${store.comfyWorkflowPath}`;
     expect(await getStateText()).toContain(pathLine);
+    expect(await getStateText()).toContain(workflowLine);
 
     store.pushDraft({ canvas: { width: 72, height: 80 } });
     expect(await getStateText()).toContain(`${pathLine}（尚未落盘，请查看区域校验结果）`);
+    expect(await getStateText()).not.toContain(workflowLine);
     store.setMode('critique');
     expect((await getStateText()).filter(line => line.includes('通用区域 JSON：'))).toHaveLength(0);
+  });
+
+  it('通过原有工具报告有效色板与待审核建议数量', async () => {
+    const { tools } = await client.listTools();
+    const modelTools = tools.filter(tool => !(tool._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.includes('app'));
+    expect(modelTools.map(tool => tool.name).sort()).toEqual(businessTools);
+    const result = await client.callTool({ name: 'push_draft_to_board', arguments: {
+      palette: { saturation: 'muted' },
+      critiqueSuggestions: [{ op: 'fix', label: '边缘诊断', bbox: [0, 0, 8, 8] }],
+    } });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      document: { mode: 'critique', hasPalette: true, critique: { itemCount: 0, suggestionCount: 1 } },
+    });
+    const cleared = await client.callTool({ name: 'push_draft_to_board', arguments: {
+      palette: {}, critiqueSuggestions: [],
+    } });
+    expect(cleared.structuredContent).toMatchObject({
+      document: { hasPalette: false, critique: { suggestionCount: 0 } },
+    });
   });
 
   it.each([[10, 0, 0, 10], [0, 10, 10, 0], [0, 0, 0, 10], [0, 0, 10, 0]])

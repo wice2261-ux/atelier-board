@@ -10,10 +10,10 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { version } from '../package.json';
 import { UNCHANGED_IMAGE_REF } from '../src/adapters/port';
-import { effectiveCritiqueStrategy, resolveBoardLocale } from '../src/core/schema';
+import { effectiveCritiqueStrategy, hasActivePalette, resolveBoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { startLocalBridge } from './local-bridge';
-import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, RevisionConflict, StateStore, syncInput, type BoardState } from './state-store';
+import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, pushDraftDescription, RevisionConflict, StateStore, syncInput, type BoardState } from './state-store';
 
 const resourceUri = 'ui://atelier-board/app.html';
 const resourceMeta = { ui: { prefersBorder: false, permissions: { clipboardWrite: {} } } };
@@ -68,10 +68,12 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
         ...(document.locale && { locale: document.locale }),
         draftElementCount: draftElements.length,
         sketchCount: document.sketches?.length ?? 0,
+        hasPalette: hasActivePalette(document.palette),
         critique: {
           round: critique.round, imageName: critique.imageName?.slice(0, 512),
           imageNaturalWidth: critique.imageNaturalWidth, imageNaturalHeight: critique.imageNaturalHeight,
           hasImage: Boolean(critique.imageDataUrl), itemCount: critique.items.length,
+          suggestionCount: critique.suggestions?.length ?? 0,
           historyCount: critique.history?.length ?? 0,
           targetImageName: critique.targetImageName?.slice(0, 512),
         },
@@ -115,7 +117,7 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
   }, ({ mode }) => boardSummary(store.setMode(mode), bridgeUrl));
 
   mcp.registerTool('push_draft_to_board', {
-    description: 'Push a draft layout as MOSS JSON or structured elements in absolute pixels. Omitted fields retain their current values.',
+    description: pushDraftDescription,
     inputSchema: draftInput,
   }, input => boardSummary(store.pushDraft(input), bridgeUrl));
 
@@ -157,6 +159,8 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
       fileLine('语义稿', 'Semantic context', store.contextPath),
       ...(isMossLayout(document) ? [fileLine('MOSS 单行 JSON', 'MOSS single-line JSON', store.mossPath)] : []),
       ...(regionalFile ? [regionalFile] : []),
+      ...(regionalFile && existsSync(store.comfyWorkflowPath)
+        ? [fileLine('ComfyUI 原生区域工作流', 'Native ComfyUI Regional Workflow', store.comfyWorkflowPath)] : []),
       ...(annotatedPngPath ? [fileLine('最近导出的标注图', 'Latest annotated image', annotatedPngPath)] : []),
       ...(annotatedPngStale ? [t('- 注意：最近导出的标注图尚未反映最新坐标变更，请以最新语义坐标文本为准。', '- The latest annotated image is out of date. Use the coordinates in the semantic context.')] : []),
       ...(restoreTargetPath ? [fileLine('复原目标图', 'Restoration target image', restoreTargetPath)] : []),

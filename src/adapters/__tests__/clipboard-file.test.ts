@@ -373,3 +373,56 @@ describe('工程档案的构图视觉语言', () => {
     }
   });
 });
+
+describe('工程档案的色调盘与待审建议', () => {
+  const doc = createInitialDocument();
+  const suggestion = { id: 'sug-1', op: 'fix', label: '人物', comment: '', actualBbox: [1, 2, 30, 40], severity: 'high' };
+  const swatch = { hex: '#1e3a5f', role: 'dominant', weight: 60, name: '靛蓝' };
+  const parse = (suggestions: unknown, palette?: unknown, fields = {}) => parseDocument(JSON.stringify({
+    ...doc, palette, critique: { ...doc.critique, suggestions }, ...fields,
+  }));
+
+  it('规范化色值并剥离未知字段', () => {
+    const parsed = parse([{ ...suggestion, status: 'open' }], {
+      key: 'low-key', saturation: 'muted', extra: true, swatches: [{ ...swatch, extra: true }],
+    });
+    expect(parsed.palette).toEqual({ key: 'low-key', saturation: 'muted', swatches: [{ ...swatch, hex: '#1E3A5F' }] });
+    expect(parsed.critique.suggestions).toEqual([suggestion]);
+    expect(parsed.critique.items).toEqual([]);
+  });
+
+  it('严格校验建议 ID、标题与画布边界，并忽略非移动目标字段', () => {
+    for (const patch of [
+      { id: '' }, { id: 'a'.repeat(129) }, { label: '  ' }, { label: '字'.repeat(501) },
+      { actualBbox: [-1, 0, 10, 10] }, { op: 'move' }, { op: 'move', targetBbox: [0, 0, 20000, 20] },
+    ]) expect(() => parse([{ ...suggestion, ...patch }])).toThrow();
+    expect(parse([{ ...suggestion, targetBbox: [0, 0, 20000, 20], targetRotation: 90 }]).critique.suggestions)
+      .toEqual([suggestion]);
+  });
+
+  it('拒绝全局 ID 冲突', () => {
+    const { id, actualBbox: bbox } = suggestion;
+    const layer = { id, bbox, kind: 'subject', label: '', caption: '', zIndex: 0, locked: false };
+    const stroke = { id, kind: 'flow', label: '', comment: '', points: [[0, 0], [2, 2]] };
+    expect(() => parse([suggestion, suggestion])).toThrow();
+    expect(() => parse([suggestion], undefined, { draftElements: [layer] })).toThrow();
+    expect(() => parse([suggestion], undefined, { vectors: [{ ...vector, id }] })).toThrow();
+    const sketches = parse(undefined, undefined, { sketches: [stroke] }).sketches;
+    expect(() => parse([suggestion], undefined, { sketches })).toThrow();
+    expect(() => parse(undefined, undefined, {
+      critique: { ...doc.critique, suggestions: [suggestion], items: [{ ...suggestion, status: 'open' }] },
+    })).toThrow();
+  });
+
+  it('拒绝非法色值、权重、退化框和超限数组', () => {
+    for (const palette of [
+      { swatches: [{ ...swatch, hex: '#ABC' }] }, { swatches: [{ ...swatch, weight: 0 }] },
+      { swatches: Array(6).fill(swatch) },
+    ]) expect(() => parse(undefined, palette)).toThrow();
+    for (const suggestions of [
+      [{ ...suggestion, actualBbox: [1, 2, 1, 40] }], [{ ...suggestion, op: 'move', targetBbox: [2, 1, 1, 40] }],
+      [{ ...suggestion, severity: 'urgent' }], [{ ...suggestion, rationale: '字'.repeat(2001) }],
+      Array.from({ length: 21 }, (_, i) => ({ ...suggestion, id: 'sug-' + i })),
+    ]) expect(() => parse(suggestions)).toThrow();
+  });
+});

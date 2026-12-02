@@ -1,3 +1,4 @@
+import { hexToRgb, resolveSwatchPercentages } from '../core/palette';
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { translator } from '../i18n';
@@ -127,10 +128,19 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   if (!isValidCanvasSize(width, height)) throw new Error(canvasSizeError(locale));
   const exportUnit = annotationBadgeUnit(doc.canvas);
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const swatches = doc.palette?.swatches ?? [];
+  const stripWidth = Math.max(width, swatches.length);
+  canvas.width = stripWidth;
+  const stripHeight = swatches.length ? Math.min(52, Math.max(28, Math.round(height * 0.045))) : 0;
+  canvas.height = height + stripHeight;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error(english ? 'Could not create a 2D canvas.' : '无法创建 Canvas 2D');
+  if (stripHeight) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.clip();
+  }
   const size = Math.max(14, Math.round(Math.min(width, height) / 44));
   const draft = doc.mode === 'draft';
   ctx.fillStyle = '#171820';
@@ -451,6 +461,36 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     const [x, y] = points[0];
     badge([x, y, x, y], `S${index + 1}`, '', color ?? sketchColors[kind]);
   });
+  if (stripHeight) {
+    ctx.restore();
+    const percentages = resolveSwatchPercentages(swatches);
+    let cumulative = 0;
+    let left = 0;
+    ctx.font = '600 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    swatches.forEach(({ hex }, index) => {
+      cumulative += percentages[index];
+      const remaining = swatches.length - index - 1;
+      const right = Math.min(stripWidth - remaining, Math.max(left + 1, Math.round(stripWidth * cumulative / 100)));
+      const blockWidth = right - left;
+      ctx.fillStyle = hex;
+      ctx.fillRect(left, height, blockWidth, stripHeight);
+      const label = `${hex} · ${percentages[index]}%`;
+      const available = blockWidth - 8;
+      const text = ctx.measureText(label).width <= available ? label : hex;
+      if (ctx.measureText(text).width <= available) {
+        const linear = (hexToRgb(hex) ?? [0, 0, 0]).map(channel => {
+          const value = channel / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+        ctx.fillStyle = luminance > 0.18 ? '#111827' : '#F8FAFC';
+        ctx.fillText(text, left + blockWidth / 2, height + stripHeight / 2);
+      }
+      left = right;
+    });
+  }
   return exportPng(canvas, locale);
 }
 

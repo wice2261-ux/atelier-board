@@ -1,7 +1,7 @@
 import { LocaleProvider, useLocale } from './i18n/react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react';
-import { Aperture, FolderOpen, Grid2X2, Redo2, Save, Undo2 } from 'lucide-react';
-import { ClipboardFileAdapter } from './adapters/clipboard-file';
+import { Aperture, FolderOpen, Grid2X2, Redo2, Save, TriangleAlert, Undo2 } from 'lucide-react';
+import { ClipboardFileAdapter, downloadFile } from './adapters/clipboard-file';
 import { LocalDirectoryAdapter } from './adapters/local-fs';
 import { useRealtimeBoard } from './adapters/use-realtime-board';
 import { reconcileVectorsForCanvas, syncVectorsForMovedBox } from './core/vector-anchors';
@@ -22,12 +22,18 @@ import { compileMossLayout, parseMossJsonToDraft } from './core/moss-compiler';
 import { compileRegionalLayout } from './core/regional-compiler';
 import { buildSemanticContext } from './core/semantic-lens';
 import { CANVAS_PRESETS, MAX_REFERENCE_ASSETS, canvasPresetName, canvasSizeError, draftKindLabel, critiqueOpLabel, vectorKindLabel, clampPoint, createId, createInitialDocument, draftOrder,
-  effectiveCritiqueStrategy, nextReferenceCode, resolveOpenItems, scaleBBox, type AtelierBoardDocument,
+  effectiveCritiqueStrategy, nextReferenceCode, resolveOpenItems, scaleBBox, scaleCritiqueSuggestions, type AtelierBoardDocument,
   isValidCanvasSize, MAX_CANVAS_EDGE, MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, type BBoxXYXY, type BoardMode, type BoardSketchStroke, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
 import { createPosterExample } from './ui/example';
 import { Inspector, StudioActions, type UpdateDocument } from './ui/Inspector';
 import { ReferenceModal } from './ui/ReferenceModal';
 import { Sidebar } from './ui/Sidebar';
+import { TemplateModal } from './ui/TemplateModal';
+import { LinterDrawer, visibleLints } from './ui/LinterDrawer';
+import { lintBoard } from './core/board-linter';
+import { compileComfyUiRegionalWorkflow, type ComfyAreaMode } from './core/comfyui-workflow';
+import { applyCompositionTemplate, COMPOSITION_TEMPLATES } from './core/templates';
+import { reviewSuggestions } from './ui/suggestion-review';
 
 type ReferenceEditor = { assetId: string } & ({ targetMode?: undefined } | ReferenceEditTarget);
 
@@ -82,6 +88,7 @@ function reconcileBoardGeometry(previous: AtelierBoardDocument, next: AtelierBoa
   const resized = canvas.width !== previous.canvas.width || canvas.height !== previous.canvas.height;
   return sanitizeBoardBoxReferences({
     ...next,
+    critique: { ...critique, suggestions: scaleCritiqueSuggestions(critique.suggestions, previous.canvas, canvas) },
     vectors: reconcileVectorsForCanvas(next.vectors, draftElements, critique.items, previous.canvas, canvas),
     sketches: resized ? next.sketches?.map(stroke => scaleSketchStroke(stroke, previous.canvas, canvas)) : next.sketches,
   });
@@ -166,7 +173,16 @@ function Board() {
   const [underlay, setUnderlay] = useState<boolean>();
   const [underlayOpacity, setUnderlayOpacity] = useState(0.35);
   const [viewKey, setViewKey] = useState(0);
-  const [previewMode, setPreviewMode] = useState<'markdown' | 'json'>('json');
+  const [previewMode, setPreviewMode] = useState<'markdown' | 'json' | 'comfyui'>('json');
+  const [comfyAreaMode, setComfyAreaMode] = useState<ComfyAreaMode>('pixel');
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [dismissedLints, setDismissedLints] = useState<string[]>([]);
+  const [linterOpen, setLinterOpen] = useState(false);
+  const [documentVersion, setDocumentVersion] = useState(0);
+  const resetDocumentUi = useCallback(() => {
+    setDismissedLints([]);
+    setDocumentVersion(version => version + 1);
+  }, []);
   const [toast, setToast] = useState({ message: '', id: 0, error: false });
   const [syncing, setSyncing] = useState(false);
   const [directoryName, setDirectoryName] = useState('');
@@ -201,9 +217,10 @@ function Board() {
       && JSON.stringify(next.draftElements) !== JSON.stringify(currentDocument.current.draftElements)) {
       setGhostSettings(previous => previous.ghost && previous.opacity > 0 ? previous : { ghost: true, opacity: 0.45 });
     }
+    resetDocumentUi();
     dispatch({ type: 'remote', doc: next });
     if (meta.overwroteLocalEdits) notify(translate.current('remoteOverwrite'));
-  }, [notify, resetReferenceUi]);
+  }, [notify, resetReferenceUi, resetDocumentUi]);
 
   const draft = doc.mode === 'draft';
   const mossMode = draft && doc.outputIntent === 'moss-layout-json';
@@ -214,7 +231,9 @@ function Board() {
   const item = !draft && selection?.kind === 'item' ? doc.critique.items.find(entry => entry.id === selection.id) : undefined;
   const vector = selection?.kind === 'vector' ? doc.vectors?.find(entry => entry.id === selection.id) : undefined;
   const sketch = selection?.kind === 'sketch' ? doc.sketches?.find(entry => entry.id === selection.id) : undefined;
-  const selected = layer || item || vector || sketch ? selection : null;
+  const suggestion = !draft && selection?.kind === 'suggestion'
+    ? doc.critique.suggestions?.find(entry => entry.id === selection.id) : undefined;
+  const selected = layer || item || vector || sketch || suggestion ? selection : null;
   const referenceAsset = doc.references?.find(asset => asset.id === referenceEditor?.assetId);
   const referenceLayer = referenceEditor?.targetMode === 'draft'
     ? doc.draftElements.find(entry => entry.id === referenceEditor.layerId) : undefined;
@@ -236,7 +255,16 @@ function Board() {
   const sourceDraft = useMemo(() => sourceContext && parseSourceMossDraft(sourceContext, doc.canvas), [sourceContext, doc.canvas]);
   const compiled = mossMode ? compileMossLayout(doc) : null;
   const regional = regionalMode ? compileRegionalLayout(doc) : null;
-  const issues = (compiled ?? regional)?.issues;
+  const comfyWorkflow = useMemo(() => regionalMode
+    ? compileComfyUiRegionalWorkflow(doc, { mode: comfyAreaMode, locale }) : null, [doc, comfyAreaMode, locale, regionalMode]);
+  const lints = useMemo(() => lintBoard(doc, locale), [doc, locale]);
+  const visibleDiagnostics = visibleLints(lints, dismissedLints);
+  const hasLintWarning = visibleDiagnostics.some(issue => issue.level === 'warning');
+  const showComfy = regionalMode && previewMode === 'comfyui';
+  const issues = (showComfy ? comfyWorkflow : compiled ?? regional)?.issues;
+  useEffect(() => {
+    if (!regionalMode) setPreviewMode(previous => previous === 'comfyui' ? 'markdown' : previous);
+  }, [regionalMode]);
   const markdown = buildSemanticContext(doc);
   const showJson = issues !== undefined && previewMode === 'json';
   const jsonLabel = regionalMode ? t('regionalJson') : 'MOSS JSON';
@@ -252,7 +280,7 @@ function Board() {
 
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (dialog.current?.open || referenceEditor || historyOpen || event.isComposing) return;
+      if (dialog.current?.open || referenceEditor || historyOpen || templateOpen || event.isComposing) return;
       const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]')
         || document.activeElement?.closest('input,textarea,select,[contenteditable]');
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -276,7 +304,7 @@ function Board() {
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [draft, referenceEditor, historyOpen, tool]);
+  }, [draft, referenceEditor, historyOpen, templateOpen, tool]);
 
   const showGhostDraft = useCallback(() => {
     setGhostSettings(previous => ({ ghost: true, opacity: previous.opacity || 0.35 }));
@@ -365,6 +393,7 @@ function Board() {
           })) : current.draftElements,
           critique: {
             ...current.critique, imageDataUrl, imageName,
+            suggestions: current.critique.imageDataUrl === imageDataUrl ? current.critique.suggestions : undefined,
             round: nextRound, history: promptHistory,
             items: resized ? items.map(item => ({
               ...item,
@@ -442,7 +471,36 @@ function Board() {
     });
   }
 
+  function review(action: Parameters<typeof reviewSuggestions>[1]) {
+    const result = reviewSuggestions(doc.critique, action);
+    if (result.critique === doc.critique) return;
+    update(current => current.critique === doc.critique ? { ...current, critique: result.critique } : current);
+    if (result.selection) {
+      select(result.selection);
+      setTool('select');
+    } else if (selection?.kind === 'suggestion' && !result.critique.suggestions?.some(entry => entry.id === selection.id)) {
+      select(null);
+    }
+  }
+
+  function applyTemplate(id: string, keepCanvasSize: boolean) {
+    const template = COMPOSITION_TEMPLATES.find(entry => entry.id === id);
+    if (!template) return;
+    stage.current?.cancelGesture();
+    imageRequest.current++;
+    resetReferenceUi();
+    resetDocumentUi();
+    update(current => applyCompositionTemplate(id, current, { keepCanvasSize, locale }));
+    if (!keepCanvasSize && (doc.canvas.width !== template.recommendedCanvas.width || doc.canvas.height !== template.recommendedCanvas.height)) {
+      setViewKey(key => key + 1);
+    }
+    select(null);
+    setTool('select');
+    setTemplateOpen(false);
+  }
+
   function replace(next: AtelierBoardDocument) {
+    resetDocumentUi();
     imageRequest.current++;
     resetReferenceUi();
     update(() => next);
@@ -494,7 +552,7 @@ function Board() {
 
   useEffect(() => {
     function paste(event: ClipboardEvent) {
-      if (dialog.current?.open || referenceEditor || historyOpen) return;
+      if (dialog.current?.open || referenceEditor || historyOpen || templateOpen) return;
       const files = Array.from(event.clipboardData?.items ?? []).flatMap(item => {
         const file = item.type.startsWith('image/') ? item.getAsFile() : null;
         return file ? [file] : [];
@@ -508,7 +566,7 @@ function Board() {
     }
     window.addEventListener('paste', paste);
     return () => window.removeEventListener('paste', paste);
-  }, [addReferenceFiles, loadImage, referenceEditor, historyOpen]);
+  }, [addReferenceFiles, loadImage, referenceEditor, historyOpen, templateOpen]);
 
   function removeReference(id: string) {
     update(current => sanitizeBoardBoxReferences(removeReferenceAsset(current, id)));
@@ -788,14 +846,25 @@ function Board() {
         setTool={setTool} select={id => { select(id); setTool('select'); }}
         setGhost={value => setGhostSettings(previous => ({ ...previous, ghost: value }))}
         setOpacity={value => setGhostSettings(previous => ({ ...previous, opacity: value }))} image={loadImage} update={update}
+        onAcceptSuggestion={id => review({ type: 'accept', id })} onDismissSuggestion={id => review({ type: 'dismiss', id })}
+        onAcceptAllSuggestions={() => review({ type: 'accept-all' })} onClearSuggestions={() => review({ type: 'clear' })}
         loadingReferences={loadingReferences} addReferences={addReferenceFiles}
         openReference={assetId => setReferenceEditor({ assetId })} removeReference={removeReference} />
       <div className="canvas-column">
         <div className="canvas-header">
           <span>{draft ? t('draftStage') : t('critiqueStage', doc.critique.round)}</span>
           <div><button onClick={() => { replace(createPosterExample(locale)); notify(t('exampleLoaded')); }}>{t('loadExample')}</button>
+            <button onClick={() => setTemplateOpen(true)}>{t('compositionTemplates')}</button>
+            {(visibleDiagnostics.length > 0 || dismissedLints.length > 0 || linterOpen) && <button className="lint-toggle"
+              data-level={visibleDiagnostics.length ? hasLintWarning ? 'warning' : 'tip' : undefined}
+              aria-expanded={linterOpen} aria-controls={linterOpen ? 'board-linter' : undefined} onClick={() => setLinterOpen(open => !open)}>
+              {visibleDiagnostics.length > 0 && <TriangleAlert size={13} aria-hidden="true" />}{t('linterBadge', visibleDiagnostics.length)}
+            </button>}
             <button onClick={() => { replace({ ...createInitialDocument(preset, locale), mode: doc.mode, canvas: doc.canvas }); notify(t('canvasCleared')); }}>{t('clearCanvas')}</button></div>
         </div>
+        {linterOpen && <LinterDrawer issues={visibleDiagnostics} dismissed={dismissedLints.length > 0}
+          onRestore={() => setDismissedLints([])} onDismiss={id => setDismissedLints(previous => [...previous, id])}
+          onSelect={id => { select({ kind: draft ? 'layer' : 'item', id }); setTool('select'); }} />}
         <Stage ref={stage} key={viewKey} doc={doc} tool={activeTool} selected={selected} snap={snap} showGrid={grid} guide={guide} ghostOpacity={ghostOpacity}
           underlayOpacity={visibleUnderlayOpacity} onSelect={next => {
             select(next);
@@ -807,7 +876,8 @@ function Board() {
         <div className="canvas-footer"><span>{doc.canvas.width} × {doc.canvas.height} px</span><span>{t('canvasHelp')}</span></div>
       </div>
       <aside className="right-panel" aria-label={t('propertiesAndStudio')}>
-        <Inspector doc={doc} layer={layer} item={item} vector={vector} sketch={sketch} update={update}
+        <Inspector doc={doc} layer={layer} item={item} suggestion={suggestion} documentVersion={documentVersion}
+          onAcceptSuggestion={id => review({ type: 'accept', id })} onDismissSuggestion={id => review({ type: 'dismiss', id })} vector={vector} sketch={sketch} update={update}
           updateSketch={(patch, key) => { if (sketch) patchSketch(sketch.id, patch, key); }}
           deleteSketch={id => update(current => ({ ...current, sketches: current.sketches?.filter(entry => entry.id !== id) }))}
           pinRestoreTarget={pinRestoreTarget} notify={notify} copyPrompt={copyPrompt} openHistory={() => setHistoryOpen(true)}
@@ -828,8 +898,9 @@ function Board() {
             })}>{t('copyAddress')}</button>
           </div>}
           {issues && <div className="preview-tabs">
-            <button aria-pressed={!showJson} onClick={() => setPreviewMode('markdown')}>{t('semanticMarkdown')}</button>
+            <button aria-pressed={!showJson && !showComfy} onClick={() => setPreviewMode('markdown')}>{t('semanticMarkdown')}</button>
             <button aria-pressed={showJson} onClick={() => setPreviewMode('json')}>{jsonLabel}</button>
+            {regionalMode && <button aria-pressed={showComfy} onClick={() => setPreviewMode('comfyui')}>{t('comfyUi')}</button>}
           </div>}
           {issues && <details className="validation"><summary>
             <span className="error-pill">{issues.filter(issue => issue.level === 'error').length} error</span>
@@ -837,7 +908,8 @@ function Board() {
           </summary>
             {issues.length ? <ul>{issues.map((issue, index) => <li key={index} className={issue.level === 'error' ? 'error-text' : 'warning-text'}>{issue.message}</li>)}</ul> : <p>{t('layoutValid')}</p>}
           </details>}
-          <pre className="preview" aria-label={showJson ? t('jsonPreview', jsonLabel) : t('semanticPreview')} tabIndex={0}>{showJson ? jsonPreview : markdown}</pre>
+          <pre className="preview" aria-label={showComfy ? t('jsonPreview', t('comfyUi')) : showJson ? t('jsonPreview', jsonLabel) : t('semanticPreview')}
+            tabIndex={0}>{showComfy ? comfyWorkflow?.formattedJson || t('fixRegional') : showJson ? jsonPreview : markdown}</pre>
           <button className="primary-btn" onClick={() => void run(async () => { await clipboard.copySemanticMarkdown(markdown); return t('semanticCopied'); })}>{t('copyForAI')}</button>
           {compiled && <button className="action-btn" disabled={!compiled.valid} onClick={() => void run(async () => {
             await clipboard.copyMossJson(compiled.finalSingleLineJson);
@@ -847,6 +919,23 @@ function Board() {
             await clipboard.copyText(regional.formattedJson);
             return t('regionalCopied');
           })}>{t('copyRegional')}</button>}
+          {comfyWorkflow && <section className="comfy-export" aria-label={t('comfyUi')}>
+            <label className="field"><span>{t('comfyUi')}</span>
+              <select value={comfyAreaMode} onChange={event => setComfyAreaMode(event.currentTarget.value as ComfyAreaMode)}>
+                <option value="pixel">{t('comfyPixel')}</option>
+                <option value="percentage">{t('comfyPercentage')}</option>
+              </select>
+            </label>
+            <button className="action-btn" disabled={!comfyWorkflow.valid} onClick={() => void run(async () => {
+              await clipboard.copyText(comfyWorkflow.formattedJson);
+              return t('comfyCopied');
+            })}>{t('comfyCopy')}</button>
+            <button className="action-btn" disabled={!comfyWorkflow.valid} onClick={() => void run(async () => {
+              const blob = new Blob([comfyWorkflow.formattedJson], { type: 'application/json' });
+              await (realtime.channel?.downloadFile ?? downloadFile)(blob, 'atelier-comfyui-regional.workflow.json');
+              return t('comfyDownloaded');
+            })}>{t('comfyDownload')}</button>
+          </section>}
           <div className="export-pair">
             <button className="action-btn" onClick={() => void run(async () => { await clipboard.downloadSnapshot((await snapshot()).blob, realtime.channel?.downloadFile); return t('annotatedDownloaded'); })}>{t('exportAnnotated')}</button>
             <button className="action-btn" onClick={() => void run(() => clipboard.copySnapshot(snapshot().then(result => result.blob), realtime.channel?.downloadFile))}>{t('copyAnnotated')}</button>
@@ -880,6 +969,8 @@ function Board() {
         </div>
       </form>
     </dialog>
+    {templateOpen && <TemplateModal occupied={!!(doc.draftElements.length || doc.vectors?.length || doc.sketches?.length)}
+      onClose={() => setTemplateOpen(false)} onApply={applyTemplate} />}
     {historyOpen && <PromptHistoryModal critique={doc.critique} copyPrompt={copyPrompt}
       onClose={() => setHistoryOpen(false)} onRestore={entry => {
         update(current => restorePromptBaseline(current, entry));

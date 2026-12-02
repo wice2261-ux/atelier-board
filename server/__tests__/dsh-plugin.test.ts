@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
@@ -89,6 +89,19 @@ describe('DeepSeek Harness 原生画板插件', () => {
           kind: { type: 'string' }, label: { type: 'string' }, comment: { type: 'string' }, color: { type: 'string' },
           points: { type: 'array', items: { properties: { x: { type: 'number' }, y: { type: 'number' } } } },
         } } },
+        palette: { type: 'object', properties: {
+          key: { enum: ['auto', 'high-key', 'mid-key', 'low-key', 'chiaroscuro'] },
+          saturation: { enum: ['auto', 'muted', 'natural', 'vibrant'] },
+          swatches: { type: 'array', items: { required: ['hex', 'role'], properties: {
+            hex: { type: 'string' }, role: { enum: ['dominant', 'secondary', 'accent'] },
+            weight: { type: 'number' }, name: { type: 'string' },
+          } } },
+        } },
+        critiqueSuggestions: { type: 'array', items: { required: ['op', 'label', 'bbox'], properties: {
+          bbox: { type: 'array', items: { type: 'number' } },
+          targetBbox: { type: 'array', items: { type: 'number' } },
+          severity: { enum: ['high', 'medium', 'low'] },
+        } } },
       } });
       expect(sync.parameters).toMatchObject({ properties: {
         positivePrompt: { description: expect.stringContaining('English, Chinese, or mixed') },
@@ -120,6 +133,8 @@ describe('DeepSeek Harness 原生画板插件', () => {
       vectors: [{ label: '光束', kind: 'light', from: [0, 0], to: [16, 32], fromElementIndex: 1, toElementIndex: 1,
         lightQuality: 'soft', lightTemp: 'warm', lightColor: '#FFCC88' }],
       sketches: [{ points: [{ x: 0, y: 0 }, { x: 16, y: 32 }] }],
+      palette: { swatches: [{ hex: '#ffcc88', role: 'dominant' }] },
+      critiqueSuggestions: [{ op: 'fix', label: '光斑', severity: 'low', bbox: [0, 0, 64, 128] }],
     };
     const prompt = {
       positivePrompt: '雾中的灯塔', negativePrompt: 'heavy rain',
@@ -144,11 +159,20 @@ describe('DeepSeek Harness 原生画板插件', () => {
       expect(z.fromJSONSchema(tool.output.schema).safeParse(output).success).toBe(true);
       expect(tool.output.render(args, output)).toEqual([{ type: 'text', text: expect.stringContaining(snippet) }]);
       revisions.push(output.revision);
+      if (tool === push) {
+        expect(new StateStore(fixture).state.document.critique.suggestions?.[0]).toMatchObject({
+          op: 'fix', label: '光斑', severity: 'low', actualBbox: [0, 0, 64, 128],
+        });
+      }
     }
     expect(revisions).toEqual([1, 2, 3, 3]);
     const shortVector = { vectors: [{ ...draft.vectors[0], to: [0] }] };
     expect(z.fromJSONSchema(push.parameters).safeParse(shortVector).success).toBe(true);
     await expect(push.execute(shortVector)).rejects.toThrow('画板工具参数无效');
+    await expect(push.execute({ critiqueSuggestions: [{ ...draft.critiqueSuggestions[0], bbox: [0, 0, 64] }] }))
+      .rejects.toThrow('critiqueSuggestions.0.bbox');
+    await expect(push.execute({ palette: { swatches: [{ ...draft.palette.swatches[0], hex: '#FG1234' }] } }))
+      .rejects.toThrow('palette.swatches.0.hex');
     expect(push.parameters).toMatchObject({ properties: { elements: { items: { properties: {
       rotation: { type: 'number', description: expect.stringContaining('rotation in degrees') },
     } } } } });
@@ -161,6 +185,8 @@ describe('DeepSeek Harness 原生画板插件', () => {
     const store = new StateStore(fixture);
     expect(store.state.document.promptProfile).toEqual(draft.promptProfile);
     expect(store.state.document.draftElements[0]).toMatchObject(draft.elements[0]);
+    expect(store.state.document.palette?.swatches).toEqual([{ hex: '#FFCC88', role: 'dominant' }]);
+    expect(store.state.document.critique.suggestions).toBeUndefined();
     const { note, advanceRound: _advanceRound, clearSourceParams: _clearSourceParams, ...params } = prompt;
     expect(store.state.document.critique.sourceContext).toMatchObject(params);
     expect(store.state.document.critique.round).toBe(2);
@@ -195,6 +221,28 @@ describe('DeepSeek Harness 原生画板插件', () => {
     expect(text).toContain('参考拼版尚未反映最新素材取用');
     expect(text).toContain('最近提交');
     runtime.close();
+  });
+
+  it.each(['zh', 'en'] as const)('启动时为旧区域项目补写工作流并通过 DSH 暴露路径（%s）', async locale => {
+    const oldStore = new StateStore(fixture);
+    const { document, revision } = oldStore.pushDraft({ outputIntent: 'regional-area',
+      elements: [{ label: 'Region', caption: 'clouds', bbox: [0, 0, 64, 64] }],
+    });
+    writeFileSync(oldStore.statePath, JSON.stringify({ ...oldStore.state, document: { ...document, locale } }));
+    rmSync(oldStore.comfyWorkflowPath);
+    const original = readFileSync(oldStore.statePath, 'utf8');
+    const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
+    try {
+      expect(readFileSync(oldStore.comfyWorkflowPath, 'utf8')).toContain('ConditioningSetArea');
+      expect(readFileSync(oldStore.statePath, 'utf8')).toBe(original);
+      const { text, revision: readRevision } = await runtime.tools[1].execute({ includeImage: false });
+      expect(readRevision).toBe(revision);
+      expect(text).toContain(locale === 'zh'
+        ? `ComfyUI 原生区域工作流：${oldStore.comfyWorkflowPath}`
+        : `Native ComfyUI Regional Workflow: ${oldStore.comfyWorkflowPath}`);
+    } finally {
+      runtime.close();
+    }
   });
 
   it('summarizes the saved English board and lists file paths in English', async () => {
