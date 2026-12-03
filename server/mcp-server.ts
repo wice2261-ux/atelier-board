@@ -108,24 +108,32 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
   }));
 
   mcp.registerTool('open_atelier_board', {
-    description: 'Open Atelier Board and summarize the current draft layout or critique.',
-    inputSchema: z.object({ mode: z.enum(['draft', 'critique']).optional().describe('Mode to open. Omit to keep the current mode.') }),
+    title: 'Open Atelier Board',
+    description: 'Open the interactive Atelier Board UI (or switch its active mode) and return a lightweight composition summary and bridge URL. Use this first to open or switch the board; call get_board_state instead when you need the full semantic brief, file paths, or rendered PNG images.',
+    inputSchema: z.object({ mode: z.enum(['draft', 'critique']).optional().describe('Board mode to open (draft or critique). Omit to keep the current mode.') }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     ...(registerAppTools && { _meta: openToolMeta }),
   }, ({ mode }) => boardSummary(store.setMode(mode), bridgeUrl));
 
   mcp.registerTool('push_draft_to_board', {
+    title: 'Push Draft or Suggestions to Board',
     description: pushDraftDescription,
     inputSchema: draftInput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, input => boardSummary(store.pushDraft(input), bridgeUrl));
 
   mcp.registerTool('sync_prompt_to_board', {
-    description: 'Save the updated full prompt as the board baseline, with options to advance the round and update the MOSS Ghost Blueprint.',
+    title: 'Sync Finalized Prompt to Board',
+    description: 'Save a finalized positive/negative prompt and generation parameters (model, LoRAs, sampler, steps, seed) as the board baseline, optionally advancing the critique round or updating the MOSS Ghost Blueprint. Use this after prompt synthesis or critique review; use push_draft_to_board to modify layout boxes or suggest defects.',
     inputSchema: agentPromptInput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, input => boardSummary(store.syncPromptFromAgent(input), bridgeUrl));
 
   mcp.registerTool('get_board_state', {
-    description: 'Read the latest semantic context and file paths, with optional PNGs for annotations, the restoration target, and the reference collage.',
-    inputSchema: z.object({ includeImage: z.boolean().optional().describe('Include available PNG images. Defaults to true.') }),
+    title: 'Get Board State and Images',
+    description: 'Read the full semantic brief, saved disk file paths, and optional inline PNG images (annotated canvas, multi-reference collage, and restoration target). Use this after user canvas edits or when inspecting rendered PNGs; use open_atelier_board to open or switch the UI.',
+    inputSchema: z.object({ includeImage: z.boolean().optional().describe('Include available rendered PNG images inline. Defaults to true.') }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ includeImage }) => {
     let state = store.state;
     if (includeImage === false) return readBoardState(state, false);
@@ -226,13 +234,15 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
   if (!registerAppTools) return mcp;
 
   mcp.registerTool('app_get_state', {
-    description: '读取画板的完整状态，或在已知版本未变化时只返回状态元信息。',
+    title: 'Internal App State Fetch',
+    description: '[Internal UI bridge] Fetch the serialized board document and cached image hashes for the embedded MCP App frontend. Intended only for frontend synchronization; AI agents should call get_board_state instead.',
     inputSchema: z.object({
-      knownRevision: z.number().int().nonnegative().optional(),
-      knownImageHash: z.string().optional(),
-      knownTargetImageHash: z.string().optional(),
-      knownReferenceHashes: z.record(z.string(), z.string()).optional(),
+      knownRevision: z.number().int().nonnegative().optional().describe('Last known board revision for lightweight delta checks.'),
+      knownImageHash: z.string().optional().describe('Hash of the cached primary Critique image held by the UI.'),
+      knownTargetImageHash: z.string().optional().describe('Hash of the cached restoration target image held by the UI.'),
+      knownReferenceHashes: z.record(z.string(), z.string()).optional().describe('Map of reference asset IDs to cached image hashes held by the UI.'),
     }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     _meta: appOnly,
   }, ({ knownRevision, knownImageHash, knownTargetImageHash, knownReferenceHashes }) => {
     const state = store.state;
@@ -272,8 +282,10 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
   });
 
   mcp.registerTool('app_sync_state', {
-    description: '保存应用端画板状态，按需提交标注图与多图参考拼版并通知其他客户端。',
+    title: 'Internal App State Sync',
+    description: '[Internal UI bridge] Persist serialized board document edits and rendered PNG snapshots submitted by the embedded MCP App frontend, notifying connected clients. Intended only for frontend synchronization; AI agents should call push_draft_to_board or sync_prompt_to_board instead.',
     inputSchema: syncInput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     _meta: appOnly,
   }, input => {
     try {
