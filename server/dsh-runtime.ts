@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { resolveBoardLocale, type BoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { createBridgeHandler } from './local-bridge';
-import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, pushDraftDescription, StateStore, type BoardState } from './state-store';
+import { agentPromptInput, draftInput, getBoardStateDescription, isMossLayout, isRegionalLayout, openBoardDescription, pushDraftDescription, StateStore, syncPromptDescription, type BoardState } from './state-store';
 
 interface DshRuntimeOptions {
   htmlPath: string;
@@ -143,15 +143,15 @@ export function createDshRuntime(options: DshRuntimeOptions) {
   });
   const getLocale = () => resolveBoardLocale(store.state.document.locale);
   const tools = [
-    nativeTool('open_atelier_board', 'Open Atelier Board and summarize the current draft layout or critique.', openInput, ({ mode }) =>
+    nativeTool('open_atelier_board', openBoardDescription, openInput, ({ mode }) =>
       summarize(store.setMode(mode), getLocale() === 'en'
         ? 'Open or edit the board from the Atelier Board panel in the DSH sidebar.'
         : '画板位于 DSH 左侧栏「Atelier Board」面板，用户可随时点击侧栏直接打开或编辑。'), getLocale),
-    nativeTool('get_board_state', 'Read the full semantic context and saved file paths.', readInput, ({ includeImage = true }) =>
+    nativeTool('get_board_state', getBoardStateDescription, readInput, ({ includeImage = true }) =>
       readBoard(store, includeImage), getLocale),
     nativeTool('push_draft_to_board', pushDraftDescription, pushInput, input =>
       summarize(store.pushDraft(input)), getLocale),
-    nativeTool('sync_prompt_to_board', 'Save the full prompt and generation settings as the board baseline, with an option to advance the critique round.', promptInput, input =>
+    nativeTool('sync_prompt_to_board', syncPromptDescription, promptInput, input =>
       summarize(store.syncPromptFromAgent(input)), getLocale),
   ];
   return { bridge, tools, close: () => bridge.close() };

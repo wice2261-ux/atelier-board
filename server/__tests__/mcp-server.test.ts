@@ -11,7 +11,7 @@ import { version } from '../../package.json';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
 import type { CritiqueItem } from '../../src/core/schema';
 import { createMcpServer } from '../mcp-server';
-import { StateStore } from '../state-store';
+import { StateStore, syncPromptDescription } from '../state-store';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 const referenceSheetPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -48,8 +48,7 @@ async function expectBusinessToolsOnly(client: Client) {
   const { tools } = await client.listTools();
   expect(tools.map(({ name }) => name).sort()).toEqual(businessTools);
   expect(tools.find(({ name }) => name === 'open_atelier_board')?._meta).toBeUndefined();
-  expect(tools.find(({ name }) => name === 'sync_prompt_to_board')?.description)
-    .toBe('Save a finalized positive/negative prompt and generation parameters (model, LoRAs, sampler, steps, seed) as the board baseline, optionally advancing the critique round or updating the MOSS Ghost Blueprint. Use this after prompt synthesis or critique review; use push_draft_to_board to modify layout boxes or suggest defects.');
+  expect(tools.find(({ name }) => name === 'sync_prompt_to_board')?.description).toBe(syncPromptDescription);
   expect(tools.find(({ name }) => name === 'get_board_state')?.annotations?.readOnlyHint).toBe(true);
   expect(client.getServerCapabilities()?.resources).toBeUndefined();
   expect(client.getServerVersion()).toEqual({ name: 'atelier-board', version });

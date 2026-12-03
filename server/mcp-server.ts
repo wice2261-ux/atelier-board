@@ -13,7 +13,7 @@ import { UNCHANGED_IMAGE_REF } from '../src/adapters/port';
 import { effectiveCritiqueStrategy, hasActivePalette, resolveBoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { startLocalBridge } from './local-bridge';
-import { agentPromptInput, draftInput, isMossLayout, isRegionalLayout, pushDraftDescription, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput, type BoardState } from './state-store';
+import { agentPromptInput, draftInput, getBoardStateDescription, isMossLayout, isRegionalLayout, openBoardDescription, pushDraftDescription, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput, syncPromptDescription, type BoardState } from './state-store';
 
 const resourceUri = 'ui://atelier-board/app.html';
 const resourceMeta = { ui: { prefersBorder: false, permissions: { clipboardWrite: {} } } };
@@ -109,8 +109,11 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
 
   mcp.registerTool('open_atelier_board', {
     title: 'Open Atelier Board',
-    description: 'Open the interactive Atelier Board UI (or switch its active mode) and return a lightweight composition summary and bridge URL. Use this first to open or switch the board; call get_board_state instead when you need the full semantic brief, file paths, or rendered PNG images.',
-    inputSchema: z.object({ mode: z.enum(['draft', 'critique']).optional().describe('Board mode to open (draft or critique). Omit to keep the current mode.') }),
+    description: openBoardDescription,
+    inputSchema: z.object({
+      mode: z.enum(['draft', 'critique']).optional()
+        .describe('Optional target board mode ("draft" for initial spatial composition, "critique" for reviewing generated outputs). Persists the mode switch only when provided and different from the active mode; omit to open the board read-only without changing state.'),
+    }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     ...(registerAppTools && { _meta: openToolMeta }),
   }, ({ mode }) => boardSummary(store.setMode(mode), bridgeUrl));
@@ -124,15 +127,18 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
 
   mcp.registerTool('sync_prompt_to_board', {
     title: 'Sync Finalized Prompt to Board',
-    description: 'Save a finalized positive/negative prompt and generation parameters (model, LoRAs, sampler, steps, seed) as the board baseline, optionally advancing the critique round or updating the MOSS Ghost Blueprint. Use this after prompt synthesis or critique review; use push_draft_to_board to modify layout boxes or suggest defects.',
+    description: syncPromptDescription,
     inputSchema: agentPromptInput,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, input => boardSummary(store.syncPromptFromAgent(input), bridgeUrl));
 
   mcp.registerTool('get_board_state', {
     title: 'Get Board State and Images',
-    description: 'Read the full semantic brief, saved disk file paths, and optional inline PNG images (annotated canvas, multi-reference collage, and restoration target). Use this after user canvas edits or when inspecting rendered PNGs; use open_atelier_board to open or switch the UI.',
-    inputSchema: z.object({ includeImage: z.boolean().optional().describe('Include available rendered PNG images inline. Defaults to true.') }),
+    description: getBoardStateDescription,
+    inputSchema: z.object({
+      includeImage: z.boolean().optional()
+        .describe('Optional boolean (defaults to true). When true, attaches up to 3 MiB per PNG and 5 MiB total inline (restoration target, annotated main canvas, and reference collage); set false for fast text-only reads.'),
+    }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ includeImage }) => {
     let state = store.state;

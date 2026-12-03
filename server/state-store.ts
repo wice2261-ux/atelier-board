@@ -54,9 +54,21 @@ export const syncInput = z.object({
   source: z.string().max(128).optional().describe('Originating client identifier (e.g., mcp-app or browser tab).'),
 });
 
+export const openBoardDescription = 'Open or focus the interactive Atelier Board UI, optionally switching between draft and critique mode, and return a truncated composition summary (up to 12,000 chars), document counts, and the Local Bridge URL. '
+  + 'State behavior: mutates persisted board mode only when mode is provided and differs from the active mode; read-only otherwise. '
+  + 'Use this first when starting a visual session or switching modes. Do NOT use this to read full semantic briefs, saved disk paths, or PNG images (call get_board_state instead), and do NOT use it to place layout elements or update prompts (use push_draft_to_board or sync_prompt_to_board).';
+
+export const getBoardStateDescription = 'Read the complete board semantic brief, saved disk file paths (state JSON, semantic context, MOSS/regional JSON, native ComfyUI workflow, and PNGs), and optional inline PNG images (annotated main canvas, multi-reference collage, and restoration target). '
+  + 'Strictly read-only. Call this after user canvas edits or when inspecting rendered PNGs; pass includeImage: false for fast text-only checks. '
+  + 'Distinct from open_atelier_board (which launches the UI and truncates summaries) and app_get_state (internal frontend polling only).';
+
 export const pushDraftDescription = 'Push structured draft layout elements, MOSS JSON, camera framing, color palette, target model profile, or Critique diagnostic suggestions onto the board. '
   + 'Omitted fields keep their current values; palette or profile updates alone keep the active mode, while suggestions alone open Critique unless keepMode is true. '
   + 'Use this for layout drafting or defect proposals; use sync_prompt_to_board to save finalized generation prompts.';
+
+export const syncPromptDescription = 'Persist a finalized positive/negative image-generation prompt and optional diffusion parameters (model, LoRAs, sampler, scheduler, steps, CFG, guidance, seed, shift) as the board baseline, appending a prompt-history snapshot. '
+  + 'Can optionally advance the Critique round counter (advanceRound), resolve open Critique items (markItemsResolved), clear inherited source settings (clearSourceParams), or refresh the MOSS Ghost Blueprint when positivePrompt contains single-line MOSS JSON (syncGhostBlueprint). '
+  + 'Use this after synthesizing or revising generation prompts; use push_draft_to_board to create/move spatial layout boxes, vectors, palettes, or Critique diagnostic suggestions, and use get_board_state to read current canvas edits or images first.';
 
 export const draftInput = z.object({
   keepMode: z.boolean().optional().describe('Keep the current mode when true. Palette or prompt-profile updates alone also keep the current mode; suggestions alone open Critique; draft layout content opens Draft Layout.'),
@@ -183,26 +195,28 @@ function indexedDraftElement(elements: DraftElement[], index: number, field: str
 }
 
 export const agentPromptInput = z.object({
-  positivePrompt: z.string().max(MAX_PROMPT_LENGTH).trim().min(1).describe('Full updated positive prompt in the requested language (English, Chinese, or mixed). Accepts MOSS JSON.'),
-  negativePrompt: z.string().max(MAX_PROMPT_LENGTH).optional().describe('Full negative prompt. Omit to keep the existing prompt, or pass an empty string to clear it.'),
-  model: z.string().optional().describe('Optional checkpoint or diffusion model name to record in the prompt baseline.'),
+  positivePrompt: z.string().max(MAX_PROMPT_LENGTH).trim().min(1)
+    .describe(`Required full positive image-generation prompt text (1 to ${MAX_PROMPT_LENGTH} chars) in English, Chinese, or mixed syntax. Also accepts a single-line MOSS abs_centralized JSON layout; replaces the current baseline prompt and archives a history snapshot.`),
+  negativePrompt: z.string().max(MAX_PROMPT_LENGTH).optional()
+    .describe(`Optional negative prompt text (up to ${MAX_PROMPT_LENGTH} chars) specifying undesired artifacts or concepts. Omit to preserve the existing negative prompt; pass an empty string "" to explicitly clear it.`),
+  model: z.string().optional().describe('Optional checkpoint or diffusion base model name to record in the prompt baseline metadata (e.g., "flux1-dev.safetensors" or "qwen-image"). Omit to keep the current value unless clearSourceParams is true.'),
   loras: z.array(z.object({
-    name: z.string().describe('LoRA file or model name.'),
-    strengthModel: z.number().optional().describe('Optional LoRA model weight strength.'),
-    strengthClip: z.number().optional().describe('Optional LoRA CLIP weight strength.'),
-  })).max(MAX_PROMPT_LORAS).optional().describe('Optional list of LoRA weights associated with this prompt.'),
-  sampler: z.string().optional().describe('Optional sampler name (e.g., euler, dpmpp_2m).'),
-  scheduler: z.string().optional().describe('Optional scheduler name (e.g., normal, karras, simple).'),
-  steps: z.number().int().positive().optional().describe('Optional sampling step count.'),
-  cfg: z.number().optional().describe('Optional classifier-free guidance (CFG) scale.'),
-  guidance: z.number().optional().describe('Optional distilled guidance value (e.g., for FLUX).'),
-  seed: z.number().int().nonnegative().optional().describe('Optional RNG seed.'),
-  shift: z.number().optional().describe('Optional flow/schedule shift parameter.'),
-  advanceRound: z.boolean().optional().describe('Advance the critique round manually. Loading a new output image already advances the round, so leave this false for routine revisions.'),
-  markItemsResolved: z.boolean().optional().describe('Mark open critique items as resolved. Users can reopen them in the sidebar.'),
-  note: z.string().optional().describe('Short revision note to save with the prompt.'),
-  syncGhostBlueprint: z.boolean().optional().describe('Defaults to true. Update the Ghost Blueprint and summary when positivePrompt contains valid MOSS JSON. Set false to skip.'),
-  clearSourceParams: z.boolean().optional().describe('Clear source model, LoRA, sampling, and size settings when changing models or workflows.'),
+    name: z.string().describe('LoRA filename or model identifier (e.g., "detail-tweaker.safetensors").'),
+    strengthModel: z.number().optional().describe('Optional UNet/diffusion model strength multiplier (typically 0.0 to 1.5, e.g., 0.8).'),
+    strengthClip: z.number().optional().describe('Optional CLIP/text-encoder strength multiplier (typically 0.0 to 1.5, e.g., 0.8).'),
+  })).max(MAX_PROMPT_LORAS).optional().describe(`Optional list of LoRA weights associated with this prompt (max ${MAX_PROMPT_LORAS} entries). Supplying an array replaces the active LoRA list; omit to keep existing LoRAs unless clearSourceParams is true.`),
+  sampler: z.string().optional().describe('Optional sampling algorithm identifier (e.g., "euler", "dpmpp_2m", "uni_pc"). Omit to retain the existing sampler.'),
+  scheduler: z.string().optional().describe('Optional noise schedule name (e.g., "normal", "karras", "simple", "beta"). Omit to retain the existing scheduler.'),
+  steps: z.number().int().positive().optional().describe('Optional positive integer denoising step count (e.g., 8, 20, or 28). Omit to retain the existing step count.'),
+  cfg: z.number().optional().describe('Optional classifier-free guidance (CFG) scale controlling prompt adherence (e.g., 1.0 for distilled FLUX or 7.0 for SDXL). Omit to retain the existing value.'),
+  guidance: z.number().optional().describe('Optional distilled guidance scale used by FLUX-family models (e.g., 3.5). Omit to retain the existing value.'),
+  seed: z.number().int().nonnegative().optional().describe('Optional non-negative integer RNG seed for reproducible image generation (e.g., 552909185362788). Omit to retain the existing seed.'),
+  shift: z.number().optional().describe('Optional flow-matching or timestep shift parameter used by SD3/FLUX/Qwen models (e.g., 1.15 or 3.0). Omit to retain the existing value.'),
+  advanceRound: z.boolean().optional().describe('Optional boolean (defaults to false). Set true only to manually increment the Critique round counter without loading a new generated image; leave false for routine prompt edits since loading a new image already advances the round.'),
+  markItemsResolved: z.boolean().optional().describe('Optional boolean (defaults to false). Set true to mark all currently open Critique diff items as resolved once addressed by this prompt; users can reopen them anytime in the sidebar.'),
+  note: z.string().optional().describe('Optional concise revision summary saved alongside this prompt snapshot and shown in the board status (e.g., "Shifted subject left and added warm rim light").'),
+  syncGhostBlueprint: z.boolean().optional().describe('Optional boolean (defaults to true). When true and positivePrompt contains valid MOSS JSON, updates the canvas Ghost Blueprint overlay and summary; set false to save the prompt text without updating the blueprint.'),
+  clearSourceParams: z.boolean().optional().describe('Optional boolean (defaults to false). Set true when switching to a different model or workflow to clear inherited source parameters (model, LoRAs, sampler, scheduler, steps, CFG, guidance, seed, shift, and source dimensions) before applying any new fields in this call.'),
 });
 
 export class RevisionConflict extends Error {
