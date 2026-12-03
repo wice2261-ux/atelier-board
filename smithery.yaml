@@ -1,0 +1,17 @@
+# Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      noAppTools:
+        type: boolean
+        default: false
+        description: "Disable embedded MCP App UI tools for CLI hosts (e.g., Codex CLI / Claude Code) and rely on the Local Bridge URL."
+  commandFunction: |-
+    (config) => ({
+      command: 'npx',
+      args: config?.noAppTools ? ['-y', 'atelier-board', '--no-app-tools'] : ['-y', 'atelier-board'],
+    })
+  exampleConfig:
+    noAppTools: false

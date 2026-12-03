@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.wice2261-ux/atelier-board",
+  "title": "Atelier Board",
+  "description": "Interactive composition and critique canvas (MCP App + Local Bridge) for AI image prompting.",
+  "version": "0.4.1",
+  "repository": {
+    "url": "https://github.com/wice2261-ux/atelier-board",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "atelier-board",
+      "version": "0.4.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

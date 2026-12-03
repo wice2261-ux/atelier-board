@@ -1,5 +1,6 @@
+#!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -395,7 +396,15 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const entryPath = process.argv[1] ? (() => {
+  try {
+    return realpathSync(process.argv[1]);
+  } catch {
+    return resolve(process.argv[1]);
+  }
+})() : undefined;
+
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
   main().catch(error => {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

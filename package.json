@@ -1,9 +1,21 @@
 {
   "name": "atelier-board",
   "version": "0.4.1",
-  "private": true,
+  "mcpName": "io.github.wice2261-ux/atelier-board",
   "license": "MIT",
-  "description": "Real-time interactive composition & critique board for AI image prompting (bilingual EN/ZH, multi-reference collage, ComfyUI metadata recovery, MOSS / regional area compilers & multi-harness MCP sync).",
+  "description": "Real-time interactive composition & critique canvas for AI image prompting (bilingual EN/ZH, multi-reference collage, ComfyUI metadata recovery, MOSS / regional area compilers & multi-harness MCP sync).",
+  "bin": {
+    "atelier-board": "server/dist/mcp-server.mjs"
+  },
+  "files": [
+    "server/dist/mcp-server.mjs",
+    "dist-singlefile/index.html",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "homepage": "https://github.com/wice2261-ux/atelier-board#readme",
   "bugs": {
     "url": "https://github.com/wice2261-ux/atelier-board/issues"
@@ -31,6 +43,7 @@
     "build:dsh": "esbuild server/dsh-runtime.ts --bundle --platform=node --format=esm --target=node20 --outfile=plugins/dsh-atelier-board/lib/runtime.mjs && node scripts/build-dsh.mjs",
     "build:all": "npm run build:singlefile && npm run build:server && npm run build:dsh",
     "pack:release": "npm run build:all && node scripts/pack-release.mjs",
+    "prepublishOnly": "npm test && npm run build:singlefile && npm run build:server",
     "bridge": "node server/dist/mcp-server.mjs --bridge-only",
     "preview": "vite preview",
     "test": "vitest run",
