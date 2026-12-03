@@ -4,6 +4,12 @@
 
 **实时交互式 AI 提示词生成与构图修改辅助画板。**
 
+[![在线试玩 Live Demo](https://img.shields.io/badge/Live%20Demo-%E6%B5%8F%E8%A7%88%E5%99%A8%E7%9B%B4%E6%8E%A5%E8%AF%95%E7%8E%A9-7c3aed?style=for-the-badge)](https://wice2261-ux.github.io/atelier-board/?lang=zh)
+[![Release v0.4.1](https://img.shields.io/github/v/release/wice2261-ux/atelier-board?style=for-the-badge&color=0ea5e9)](https://github.com/wice2261-ux/atelier-board/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
+
+> **免安装在线试玩**：点击打开 **[Live Demo](https://wice2261-ux.github.io/atelier-board/?lang=zh)**，即可在浏览器零依赖体验拖拽构图、单点透视、参考图取色、ComfyUI/A1111/NovelAI 元数据复活与原生 `.workflow.json` 导出。
+
 Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」从纯文字扯皮变成直观的可视化画布，并通过 **MCP App / Local Bridge / 单文件离线 HTML** 三种形态与主流 AI Agent 实时双向协同。
 
 - **面向非科班 AI 创作者**：不懂透视、机位、布光与构图术语也没关系——拖几个框、拉一根主光或物体指向箭头、从几张参考图里截出想要的局部叠在一起，画板自动把你的直觉翻译成高信噪比语义稿和标注图交给 AI。

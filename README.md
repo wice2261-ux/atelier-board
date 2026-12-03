@@ -4,10 +4,33 @@
 
 **A real-time interactive composition & critique board for AI image prompting.**
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Try%20in%20Browser-7c3aed?style=for-the-badge)](https://wice2261-ux.github.io/atelier-board/?lang=en)
+[![Release v0.4.1](https://img.shields.io/github/v/release/wice2261-ux/atelier-board?style=for-the-badge&color=0ea5e9)](https://github.com/wice2261-ux/atelier-board/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
+
+> **Try it right now (no install, zero backend)**: Open the **[Online Live Demo](https://wice2261-ux.github.io/atelier-board/?lang=en)** to test framing, 1-point perspective, color extraction, ComfyUI/A1111 PNG metadata recovery, and native `.workflow.json` export directly in your browser.
+
 Atelier Board turns framing, lighting, multi-image references, and iterative image edits from vague text back-and-forth into a visual canvas—syncing bidirectionally with your AI agent via **MCP Apps**, **Local Bridge (HTTP + SSE)**, a **native DeepSeek Harness sidebar plugin**, or a **standalone offline HTML file**.
 
 - **For non-art AI creators**: No need to memorize cinematography, perspective, or lighting terminology—draw a few boxes, drag a key-light or object-direction arrow, crop and collage pieces from multiple reference images, and let Atelier Board translate your visual intuition into a clean semantic brief and annotated image for your AI.
 - **For artists & power prompters**: Get exact pixel and normalized coordinates, composition guides (Rule of Thirds / Diagonal / Golden Ratio), multi-reference collage with hidden lighting/style layers, automatic **multi-platform metadata recovery** (ComfyUI / A1111-Forge / NovelAI / compressed PNG / WebP & JPEG EXIF), Ghost Blueprint overlays, multi-round prompt history with word-level Diff, and a structured `FIX / ADD / MOVE / KEEP / DEL` critique loop.
+
+---
+
+## Visual Demo
+
+<table>
+  <tr>
+    <th width="50%">Draft Layout Mode (Live Agent Sync)</th>
+    <th width="50%">Critique Mode (PNG Metadata Recovery + Ghost Blueprint)</th>
+  </tr>
+  <tr>
+    <td><img src="./docs/assets/demo-draft.gif" alt="Draft Layout Demo" width="100%" /></td>
+    <td><img src="./docs/assets/demo-critique.gif" alt="Critique Mode Demo" width="100%" /></td>
+  </tr>
+</table>
+
+<sub>*Screencasts recorded in Chinese UI; the live board includes a one-click <code>中 / EN</code> language toggle in the top bar.*</sub>
 
 ---
 
