@@ -6,6 +6,7 @@
 
 [![在线试玩 Live Demo](https://img.shields.io/badge/Live%20Demo-%E6%B5%8F%E8%A7%88%E5%99%A8%E7%9B%B4%E6%8E%A5%E8%AF%95%E7%8E%A9-7c3aed?style=for-the-badge)](https://wice2261-ux.github.io/atelier-board/?lang=zh)
 [![Release v0.4.1](https://img.shields.io/github/v/release/wice2261-ux/atelier-board?style=for-the-badge&color=0ea5e9)](https://github.com/wice2261-ux/atelier-board/releases/latest)
+[![Glama MCP](https://img.shields.io/badge/Glama-MCP%20%E7%9B%AE%E5%BD%95-6366f1?style=for-the-badge)](https://glama.ai/mcp/servers/wice2261-ux/atelier-board)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
 
 > **免安装在线试玩**：点击打开 **[Live Demo](https://wice2261-ux.github.io/atelier-board/?lang=zh)**，即可在浏览器零依赖体验拖拽构图、单点透视、参考图取色、ComfyUI/A1111/NovelAI 元数据复活与原生 `.workflow.json` 导出。
@@ -170,6 +171,16 @@ npm run bridge
 # 运行打包后 MCP Server 的 stdio 端到端冒烟测试
 ATELIER_BOARD_SMOKE_STDIO=1 npm test -- server/__tests__/mcp-server.test.ts -t "打包产物通过 stdio"
 ```
+
+---
+
+## Glama MCP 目录与在线调试
+
+[![Glama Score](https://glama.ai/mcp/servers/wice2261-ux/atelier-board/badges/score.svg)](https://glama.ai/mcp/servers/wice2261-ux/atelier-board)
+
+前往 [Glama 上的 Atelier Board 收录页](https://glama.ai/mcp/servers/wice2261-ux/atelier-board) 可以：
+- 浏览服务暴露的 MCP 工具与质量/安全评分
+- 在本地安装前直接通过 [MCP Inspector](https://glama.ai/mcp/inspector) 在线测试服务协议
 
 ---
 

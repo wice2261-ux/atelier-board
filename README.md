@@ -6,6 +6,7 @@
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-Try%20in%20Browser-7c3aed?style=for-the-badge)](https://wice2261-ux.github.io/atelier-board/?lang=en)
 [![Release v0.4.1](https://img.shields.io/github/v/release/wice2261-ux/atelier-board?style=for-the-badge&color=0ea5e9)](https://github.com/wice2261-ux/atelier-board/releases/latest)
+[![Glama MCP](https://img.shields.io/badge/Glama-MCP%20Directory-6366f1?style=for-the-badge)](https://glama.ai/mcp/servers/wice2261-ux/atelier-board)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
 
 > **Try it right now (no install, zero backend)**: Open the **[Online Live Demo](https://wice2261-ux.github.io/atelier-board/?lang=en)** to test framing, 1-point perspective, color extraction, ComfyUI/A1111 PNG metadata recovery, and native `.workflow.json` export directly in your browser.
@@ -177,6 +178,16 @@ npm run bridge
 # Run bundled MCP server stdio smoke tests (default & --no-app-tools)
 ATELIER_BOARD_SMOKE_STDIO=1 npm test -- server/__tests__/mcp-server.test.ts -t "打包产物通过 stdio"
 ```
+
+---
+
+## Glama MCP Directory
+
+[![Glama Score](https://glama.ai/mcp/servers/wice2261-ux/atelier-board/badges/score.svg)](https://glama.ai/mcp/servers/wice2261-ux/atelier-board)
+
+Visit the [Atelier Board listing on Glama](https://glama.ai/mcp/servers/wice2261-ux/atelier-board) to:
+- browse all exposed MCP tools, resources, and check its quality & safety score
+- test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing locally
 
 ---
 
