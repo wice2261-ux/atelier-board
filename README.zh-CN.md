@@ -107,9 +107,16 @@ flowchart LR
 ### 环境要求
 - Node.js `20+`
 
-### 1. 安装依赖与构建
+### 1. 通过 `npx` 免克隆启动，或从源码构建
 
 ```bash
+# 方式 A：直接通过 npm 一键运行（适用于 Claude Desktop / Codex CLI / Claude Code）
+npx -y atelier-board --no-app-tools
+
+# 方式 B：仅启动浏览器 Local Bridge 本地画板（默认 http://127.0.0.1:4173）
+npx -y atelier-board --bridge-only
+
+# 方式 C：克隆仓库从源码构建（或直接下载 GitHub Release 免构建压缩包）
 npm install
 npm run build:all
 ```

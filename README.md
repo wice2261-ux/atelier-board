@@ -110,9 +110,16 @@ flowchart LR
 ### Prerequisites
 - Node.js `20+`
 
-### 1. Install & Build (or download prebuilt GitHub Release bundles)
+### 1. Run via `npx` (Zero-Clone) or Build from Source
 
 ```bash
+# Option A: Run directly via npm (Claude Desktop / Codex CLI / Claude Code with Local Bridge)
+npx -y atelier-board --no-app-tools
+
+# Option B: Standalone browser-only Local Bridge (opens http://127.0.0.1:4173)
+npx -y atelier-board --bridge-only
+
+# Option C: Clone & build from source
 npm install
 npm run build:all
 ```
