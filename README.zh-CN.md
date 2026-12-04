@@ -18,7 +18,21 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
 
 ---
 
-## 界面演示
+## 界面演示（人 ↔ AI 双向实时协同）
+
+<table>
+  <tr>
+    <th width="50%">Draft：AI 铺稿 → 人手拖框微调 → AI 回写提示词</th>
+    <th width="50%">Critique：AI 提出诊断建议框 → 人工点 Accept 精准改词</th>
+  </tr>
+  <tr>
+    <td><img src="./docs/assets/demo-ai-draft.gif" alt="Draft 人机双向交互演示" width="100%" /></td>
+    <td><img src="./docs/assets/demo-ai-critique.gif" alt="Critique AI 诊断建议交互演示" width="100%" /></td>
+  </tr>
+</table>
+
+<details>
+<summary>更多演示：单机画布功能与 ComfyUI PNG 元数据复活</summary>
 
 <table>
   <tr>
@@ -30,6 +44,8 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
     <td><img src="./docs/assets/demo-critique.gif" alt="Critique 差异评审演示" width="100%" /></td>
   </tr>
 </table>
+
+</details>
 
 ---
 

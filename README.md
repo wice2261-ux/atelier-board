@@ -18,12 +18,26 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
 
 ---
 
-## Visual Demo
+## Visual Demo (Live Human ↔ AI Loop)
 
 <table>
   <tr>
-    <th width="50%">Draft Layout Mode (Live Agent Sync)</th>
-    <th width="50%">Critique Mode (PNG Metadata Recovery + Ghost Blueprint)</th>
+    <th width="50%">Draft: AI Pushes Layout → Human Nudges → AI Writes Prompt</th>
+    <th width="50%">Critique: AI Proposes Fix Boxes → Human Accepts → Surgical Revision</th>
+  </tr>
+  <tr>
+    <td><img src="./docs/assets/demo-ai-draft.gif" alt="Draft Human-AI Bidirectional Demo" width="100%" /></td>
+    <td><img src="./docs/assets/demo-ai-critique.gif" alt="Critique AI Diagnostic Suggestions Demo" width="100%" /></td>
+  </tr>
+</table>
+
+<details>
+<summary>Standalone Board UI Demos (Canvas Controls &amp; PNG Metadata Recovery, Chinese UI)</summary>
+
+<table>
+  <tr>
+    <th width="50%">Draft Layout Mode</th>
+    <th width="50%">Critique Mode (PNG Metadata + Ghost Blueprint)</th>
   </tr>
   <tr>
     <td><img src="./docs/assets/demo-draft.gif" alt="Draft Layout Demo" width="100%" /></td>
@@ -31,7 +45,7 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
   </tr>
 </table>
 
-<sub>*Screencasts recorded in Chinese UI; the live board includes a one-click <code>中 / EN</code> language toggle in the top bar.*</sub>
+</details>
 
 ---
 
