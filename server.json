@@ -3,7 +3,7 @@
   "name": "io.github.wice2261-ux/atelier-board",
   "title": "Atelier Board",
   "description": "Interactive composition and critique canvas (MCP App + Local Bridge) for AI image prompting.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "repository": {
     "url": "https://github.com/wice2261-ux/atelier-board",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "atelier-board",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "transport": {
         "type": "stdio"
       }
