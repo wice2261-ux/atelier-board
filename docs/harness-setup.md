@@ -26,12 +26,12 @@ npm run pack:release
 ```
 
 Generated artifacts in `release/`:
-1. `atelier-board-v0.4.1.zip` — universal prebuilt bundle (all docs & harness templates)
-2. `dsh-atelier-board-v0.4.1.zip` — DeepSeek Harness native sidebar plugin
-3. `atelier-board-antigravity-plugin-v0.4.1.zip` — Google Antigravity standalone plugin
-4. `atelier-board-codex-plugin-v0.4.1.zip` — Codex Desktop standalone plugin
-5. `atelier-board-claude-code-plugin-v0.4.1.zip` — Claude Code standalone plugin
-6. `atelier-board-standalone-v0.4.1.html` — pure offline single-file HTML
+1. `atelier-board-v0.4.2.zip` — universal prebuilt bundle (all docs & harness templates)
+2. `dsh-atelier-board-v0.4.2.zip` — DeepSeek Harness native sidebar plugin
+3. `atelier-board-antigravity-plugin-v0.4.2.zip` — Google Antigravity standalone plugin
+4. `atelier-board-codex-plugin-v0.4.2.zip` — Codex Desktop standalone plugin
+5. `atelier-board-claude-code-plugin-v0.4.2.zip` — Claude Code standalone plugin
+6. `atelier-board-standalone-v0.4.2.html` — pure offline single-file HTML
 7. `SHA256SUMS.txt` — SHA-256 checksums for all 6 artifacts
 
 > **Automatic HTML discovery**: When `server/dist/mcp-server.mjs` and `dist-singlefile/index.html` keep their default relative layout, the server locates the frontend automatically. Override anytime via `ATELIER_BOARD_HTML=/path/to/index.html` or `--html=/path/to/index.html`.
@@ -55,7 +55,7 @@ Claude Desktop and Codex use a per-user data directory shared across plugin vers
 Antigravity natively renders MCP Apps in `aux_pane` and `global` slots using `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` (zero hardcoded paths).
 
 ### Option A: Prebuilt Release Zip
-Extract `atelier-board-antigravity-plugin-v0.4.1.zip` directly into `~/.gemini/config/plugins/atelier-board/`.
+Extract `atelier-board-antigravity-plugin-v0.4.2.zip` directly into `~/.gemini/config/plugins/atelier-board/`.
 
 ### Option B: Manual Assembly from Source
 Copy `dist-singlefile/index.html`, `server/dist/mcp-server.mjs`, [examples/antigravity-plugin/](../examples/antigravity-plugin/) (`plugin.json`, `mcp_config.json`, `assets/`), and optionally copy [SKILL_TEMPLATE.md](./SKILL_TEMPLATE.md) to `skills/atelier-board-workflow/SKILL.md`.
@@ -110,7 +110,7 @@ Restart Claude Desktop, ask Claude to call `open_atelier_board`, and open the re
 ## 3. Claude Code
 
 ### Option A: Prebuilt Plugin Bundle (Recommended)
-Extract `atelier-board-claude-code-plugin-v0.4.1.zip` (preconfigured with `${CLAUDE_PLUGIN_ROOT}` and `--no-app-tools`):
+Extract `atelier-board-claude-code-plugin-v0.4.2.zip` (preconfigured with `${CLAUDE_PLUGIN_ROOT}` and `--no-app-tools`):
 
 ```bash
 claude --plugin-dir /path/to/atelier-board-claude-code-plugin
@@ -129,7 +129,7 @@ Or use a workspace `.mcp.json` (see [examples/claude-code/.mcp.json](../examples
 ## 4. Codex
 
 ### Codex Desktop Plugin (Recommended)
-Extract `atelier-board-codex-plugin-v0.4.1.zip` (includes `.agents/plugins/marketplace.json`, `.codex-plugin/plugin.json`, `cwd: "."`, and `openai/ui.entrypoints` with `global` and `thread` entries), then install via the official CLI:
+Extract `atelier-board-codex-plugin-v0.4.2.zip` (includes `.agents/plugins/marketplace.json`, `.codex-plugin/plugin.json`, `cwd: "."`, and `openai/ui.entrypoints` with `global` and `thread` entries), then install via the official CLI:
 
 ```bash
 codex plugin marketplace add /path/to/atelier-board-codex-plugin
@@ -156,7 +156,7 @@ args = [
 ## 5. DeepSeek Harness (DSH)
 
 ### Native Sidebar Plugin (Recommended)
-Extract `dsh-atelier-board-v0.4.1.zip` (ensure the folder directly contains `package.json`) and install it into your target profile:
+Extract `dsh-atelier-board-v0.4.2.zip` (ensure the folder directly contains `package.json`) and install it into your target profile:
 
 ```bash
 dsh plugin --profile desktop add /path/to/dsh-atelier-board
@@ -189,7 +189,7 @@ Append [examples/dsh/cordis.patch.snippet.yml](../examples/dsh/cordis.patch.snip
 ## 6. Offline / Zero-MCP Mode
 
 Works with any web chat UI (ChatGPT, Gemini, DeepSeek Web, etc.):
-- **Double-click** `atelier-board-standalone-v0.4.1.html` (or run `node server/dist/mcp-server.mjs --bridge-only` from the extracted package and open the printed URL. In the source checkout, use `npm run bridge` after building);
+- **Double-click** `atelier-board-standalone-v0.4.2.html` (or run `node server/dist/mcp-server.mjs --bridge-only` from the extracted package and open the printed URL. In the source checkout, use `npm run bridge` after building);
 - **Clipboard export**: Copy Markdown semantic brief, MOSS single-line JSON, Regional Area JSON, `annotated.png`, or `reference-sheet.png` directly;
 - **Local directory sync**: In Chrome / Edge, click **Sync to Local Folder** (File System Access API) to keep files synced on disk; stale optional exports are cleaned automatically when removed or invalidated.
 

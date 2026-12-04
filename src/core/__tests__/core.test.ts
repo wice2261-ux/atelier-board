@@ -3,8 +3,9 @@ import {
   CANVAS_PRESETS,
   createInitialDocument,
   describeSpatialPosition,
+  extractLayoutSnapshot, hasLayoutChanged, mergeRemotePromptIntoLocalLayout,
   acceptAllCritiqueSuggestions, acceptCritiqueSuggestion, dismissCritiqueSuggestion, suggestionSeverityLabel,
-  type CritiqueState,
+  type AtelierBoardDocument, type CritiqueState,
 } from '../schema';
 import {
   centralizedYxyxToXyxy,
@@ -13,6 +14,90 @@ import {
   xyxyToCentralizedYxyx,
 } from '../moss-compiler';
 import { buildSemanticContext } from '../semantic-lens';
+
+describe('布局版本比较与提示词合并', () => {
+  const doc = createInitialDocument();
+  const item = { id: 'item', op: 'fix', label: '主体', comment: '', actualBbox: [1, 2, 8, 10] } as const;
+  const image = 'data:image/png;base64,AA==';
+  const layoutEdits: Record<string, Partial<AtelierBoardDocument>> = {
+    mode: { mode: 'critique' },
+    'canvas.width': { canvas: { ...doc.canvas, width: 512 } },
+    'canvas.height': { canvas: { ...doc.canvas, height: 512 } },
+    'canvas.gridMultiple': { canvas: { ...doc.canvas, gridMultiple: 8 } },
+    draftElements: { draftElements: [
+      { id: 'el', kind: 'subject', label: '主体', caption: '', bbox: [1, 2, 8, 10], zIndex: 0, locked: false },
+    ] },
+    vectors: { vectors: [{ id: 'vector', kind: 'direction', label: '', comment: '', from: [1, 2], to: [8, 10] }] },
+    sketches: { sketches: [{ id: 'sketch', kind: 'flow', label: '', comment: '', points: [[1, 2], [8, 10]] }] },
+    camera: { camera: { lens: 'telephoto' } },
+    palette: { palette: { key: 'low-key', swatches: [] } },
+    references: { references: [{ id: 'ref', code: 'A', name: '参考', imageDataUrl: image, naturalWidth: 1, naturalHeight: 1 }] },
+    summary: { summary: { ...doc.summary, caption: '背景' } },
+    outputIntent: { outputIntent: 'regional-area' },
+    'critique.imageDataUrl': { critique: { ...doc.critique, imageDataUrl: image } },
+    'critique.targetImageDataUrl': { critique: { ...doc.critique, targetImageDataUrl: image } },
+    'critique.strategy': { critique: { ...doc.critique, strategy: 'iterative-restore' } },
+    'critique.items': { critique: { ...doc.critique, items: [{ ...item, actualBbox: [...item.actualBbox], status: 'open' }] } },
+  };
+
+  const sourceContext = { source: 'atelier-ai', positivePrompt: '新提示词', basedOnOlderLayout: false } as const;
+  const history = [{ id: 'p1', source: 'atelier-ai', positivePrompt: '新提示词', round: 2, createdAt: '2026-12-01T00:00:00Z' }] as const;
+  const promptEdits: Record<string, Partial<AtelierBoardDocument>> = {
+    locale: { locale: 'en' },
+    promptProfile: { promptProfile: { targetModel: 'flux', promptLanguage: 'zh' } },
+    'critique.sourceContext': { critique: { ...doc.critique, sourceContext } },
+    'critique.history': { critique: { ...doc.critique, history: [...history] } },
+    'critique.suggestions': { critique: { ...doc.critique, suggestions: [{ ...item, actualBbox: [...item.actualBbox] }] } },
+    'critique.round': { critique: { ...doc.critique, round: 2 } },
+    'critique.globalNote': { critique: { ...doc.critique, globalNote: '改备注' } },
+    'critique.imageName': { critique: { ...doc.critique, imageName: '改名.png' } },
+    'critique.targetImageName': { critique: { ...doc.critique, targetImageName: '改名.png' } },
+    'critique.imageNaturalWidth': { critique: { ...doc.critique, imageNaturalWidth: 32 } },
+    'critique.imageNaturalHeight': { critique: { ...doc.critique, imageNaturalHeight: 64 } },
+  };
+
+  it.each(Object.entries(layoutEdits))('%s 纳入布局版本', (_field, edit) => {
+    expect(hasLayoutChanged(doc, { ...doc, ...edit })).toBe(true);
+  });
+
+  it.each(Object.entries(promptEdits))('%s 不影响布局版本', (_field, edit) => {
+    expect(hasLayoutChanged(doc, { ...doc, ...edit })).toBe(false);
+  });
+
+  it('按深层值比较布局，忽略键顺序并保留数组顺序', () => {
+    const [layer] = layoutEdits.draftElements.draftElements!;
+    const previous = { ...doc, draftElements: [layer, { ...layer, id: 'second' }] };
+    const next = { ...previous, summary: { feeling: '', caption: '', visualFocus: '', meta: [...doc.summary.meta] },
+      draftElements: previous.draftElements.map(element => ({ ...element, bbox: [...element.bbox] as typeof element.bbox, rotation: undefined })) };
+    expect(hasLayoutChanged(previous, next)).toBe(false);
+    expect(hasLayoutChanged(previous, { ...next, draftElements: [...next.draftElements].reverse() })).toBe(true);
+    next.draftElements[0].bbox[0]++;
+    expect(hasLayoutChanged(previous, next)).toBe(true);
+  });
+
+  it('保留本地布局并合并远端提示词、历史、轮次和建议', () => {
+    const local = {
+      ...doc, ...layoutEdits.mode, ...layoutEdits['canvas.width'], ...layoutEdits.draftElements, ...layoutEdits.vectors,
+      ...layoutEdits.sketches, ...layoutEdits.camera, ...layoutEdits.palette, ...layoutEdits.references, ...layoutEdits.summary,
+      ...layoutEdits.outputIntent, locale: 'zh', critique: {
+        ...doc.critique, ...layoutEdits['critique.items'].critique, imageDataUrl: image, targetImageDataUrl: image,
+        strategy: 'iterative-restore', globalNote: '本地备注',
+      },
+    } satisfies AtelierBoardDocument;
+    const remote: AtelierBoardDocument = { ...doc, ...promptEdits.locale, critique: {
+      ...doc.critique, ...promptEdits['critique.suggestions'].critique, sourceContext, history: [...history], round: 2,
+    } };
+    const merged = mergeRemotePromptIntoLocalLayout(local, remote);
+    expect(extractLayoutSnapshot(merged)).toEqual(extractLayoutSnapshot(local));
+    expect(merged.locale).toBe('zh');
+    expect(merged.critique).toEqual({
+      ...local.critique, sourceContext: { ...sourceContext, basedOnOlderLayout: true }, history: [...history],
+      round: 2, suggestions: remote.critique.suggestions,
+    });
+    expect(remote.critique.sourceContext?.basedOnOlderLayout).toBe(false);
+    expect(mergeRemotePromptIntoLocalLayout(merged, doc).critique.sourceContext).toBeUndefined();
+  });
+});
 
 it('采纳待审建议时分配正式 ID，保留描述并在清空时省略列表', () => {
   const critique: CritiqueState = { round: 1, globalNote: '', items: [], suggestions: [

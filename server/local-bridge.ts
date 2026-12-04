@@ -92,8 +92,8 @@ export function createBridgeHandler(store: StateStore, htmlPath: string, options
       } else if (request.method === 'GET' && path === '/api/health') {
         json(response, 200, { ok: true, mode: 'local-bridge', revision: store.state.revision });
       } else if (request.method === 'GET' && path === '/api/state') {
-        const { document, revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale } = store.state;
-        json(response, 200, { document, revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale });
+        const { document, revision, layoutRevision = 0, lastSubmittedAt, annotatedPngStale, referenceSheetStale } = store.state;
+        json(response, 200, { document, revision, layoutRevision, lastSubmittedAt, annotatedPngStale, referenceSheetStale });
       } else if (request.method === 'POST' && path === '/api/state') {
         if (inflightWrites >= MAX_INFLIGHT_WRITES) throw new RequestError(503, '同步请求过多，请稍后重试');
         inflightWrites++;
@@ -106,8 +106,8 @@ export function createBridgeHandler(store: StateStore, htmlPath: string, options
             inflightBytes += extra;
           }));
           if (!parsed.success) throw new RequestError(400, '同步参数无效');
-          const { revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale } = store.sync(parsed.data, 'local-bridge');
-          json(response, 200, { revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale });
+          const { revision, layoutRevision = 0, lastSubmittedAt, annotatedPngStale, referenceSheetStale } = store.sync(parsed.data, 'local-bridge');
+          json(response, 200, { revision, layoutRevision, lastSubmittedAt, annotatedPngStale, referenceSheetStale });
         } finally {
           inflightBytes -= reserved;
           inflightWrites--;

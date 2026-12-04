@@ -557,6 +557,8 @@ export interface CritiqueSourceContext {
   height?: number;
   /** 正向提示词是否为可解析的 MOSS JSON 布局 */
   hasMossLayout?: boolean;
+  /** 标记该提示词是基于较早一版画布布局生成（AI 生成期间用户已调整布局）。 */
+  basedOnOlderLayout?: boolean;
 }
 
 export const MAX_PROMPT_HISTORY = 30;
@@ -569,7 +571,7 @@ export function countPromptCharacters({ positivePrompt, negativePrompt }:
   return positivePrompt.length + (negativePrompt?.length ?? 0);
 }
 
-export interface PromptHistoryEntry extends Omit<CritiqueSourceContext, 'hasMossLayout'> {
+export interface PromptHistoryEntry extends Omit<CritiqueSourceContext, 'hasMossLayout' | 'basedOnOlderLayout'> {
   id: string;
   round: number;
   createdAt: string;
@@ -663,6 +665,55 @@ export interface AtelierBoardDocument {
   references?: ReferenceAsset[];
   palette?: BoardPalette;
   critique: CritiqueSession;
+}
+
+export function extractLayoutSnapshot(doc: AtelierBoardDocument) {
+  const { width, height, gridMultiple } = doc.canvas;
+  const { imageDataUrl, targetImageDataUrl, strategy, items } = doc.critique;
+  return {
+    mode: doc.mode,
+    canvas: { width, height, gridMultiple },
+    draftElements: doc.draftElements,
+    vectors: doc.vectors ?? [],
+    sketches: doc.sketches ?? [],
+    camera: doc.camera,
+    palette: doc.palette,
+    references: doc.references ?? [],
+    summary: doc.summary,
+    outputIntent: doc.outputIntent,
+    critique: { imageDataUrl, targetImageDataUrl, strategy, items },
+  };
+}
+
+function equalLayoutValues(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((value, index) => equalLayoutValues(value, right[index]));
+  }
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftFields = left as Record<string, unknown>;
+  const rightFields = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftFields).filter(key => leftFields[key] !== undefined);
+  const rightKeys = Object.keys(rightFields).filter(key => rightFields[key] !== undefined);
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every(key => Object.hasOwn(rightFields, key) && equalLayoutValues(leftFields[key], rightFields[key]));
+}
+
+export function hasLayoutChanged(previous: AtelierBoardDocument, next: AtelierBoardDocument): boolean {
+  return !equalLayoutValues(extractLayoutSnapshot(previous), extractLayoutSnapshot(next));
+}
+
+export function mergeRemotePromptIntoLocalLayout(localDoc: AtelierBoardDocument, remoteDoc: AtelierBoardDocument): AtelierBoardDocument {
+  const { sourceContext, history, round, suggestions } = remoteDoc.critique;
+  return {
+    ...localDoc,
+    critique: {
+      ...localDoc.critique,
+      sourceContext: sourceContext === undefined ? undefined : { ...sourceContext, basedOnOlderLayout: true },
+      history, round, suggestions,
+    },
+  };
 }
 
 /** 对齐 prompt-atelier art-spec.md 的 MOSS 16 倍数画幅预设 */

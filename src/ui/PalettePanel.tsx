@@ -9,13 +9,17 @@ import {
 import { useLocale } from '../i18n/react';
 import type { UpdateDocument } from './Inspector';
 import { extractPaletteFromImageDataUrl } from './palette-extract';
+import { MoreControls } from './MoreControls';
+import type { UiMode } from './ui-mode';
 
 const emptyPalette: BoardPalette = { swatches: [] };
 
-export function PalettePanel({ doc, update, notify }: {
+export function PalettePanel({ doc, update, notify, uiMode = 'pro', inline = false }: {
   doc: AtelierBoardDocument;
   update: UpdateDocument;
   notify: (message: string, error?: boolean) => void;
+  uiMode?: UiMode;
+  inline?: boolean;
 }) {
   const { locale, t } = useLocale();
   const palette = doc.palette ?? emptyPalette;
@@ -71,12 +75,19 @@ export function PalettePanel({ doc, update, notify }: {
     }
   }
 
-  return <details className="panel-section palette-panel" open={expanded ?? !!doc.palette}
-    onToggle={event => {
-      const open = event.currentTarget.open;
-      if (open !== (expanded ?? !!doc.palette)) setExpanded(open);
-    }}>
-    <summary>{t('palettePanel')}</summary>
+  function weightField(swatch: PaletteSwatch, index: number, label: string) {
+    return <label className="field" key={index}><span>{label}</span>
+      <input key={swatch.weight} type="number" min={1} max={100} defaultValue={swatch.weight ?? ''}
+        onBlur={event => {
+          const input = event.currentTarget;
+          const weight = input.value === '' ? undefined : input.valueAsNumber;
+          if (input.validity.valid && weight !== swatch.weight) editSwatch(index, { weight });
+          else input.value = swatch.weight?.toString() ?? '';
+        }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+    </label>;
+  }
+
+  const controls = (
     <div className="inspector-fields">
       <label className="field"><span>{t('paletteKey')}</span>
         <select value={palette.key ?? 'auto'} onChange={event => {
@@ -119,16 +130,13 @@ export function PalettePanel({ doc, update, notify }: {
             {PALETTE_ROLE_KEYS.map(role => <option key={role} value={role}>{paletteRoleLabel(role, locale)}</option>)}
           </select>
         </label>
-        <label className="field"><span>{t('paletteWeight')}</span>
-          <input key={swatch.weight} type="number" min={1} max={100} defaultValue={swatch.weight ?? ''}
-            onBlur={event => {
-              const input = event.currentTarget;
-              const weight = input.value === '' ? undefined : input.valueAsNumber;
-              if (input.validity.valid && weight !== swatch.weight) editSwatch(index, { weight });
-              else input.value = swatch.weight?.toString() ?? '';
-            }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
-        </label>
+        {uiMode === 'pro' && weightField(swatch, index, t('paletteWeight'))}
       </div>)}
+      {uiMode === 'simple' && palette.swatches.length > 0 && <MoreControls label={t('swatchWeights')}
+        count={palette.swatches.filter(swatch => swatch.weight !== undefined).length}
+        expanded={false} className="more-controls swatch-weights">
+        {palette.swatches.map((swatch, index) => weightField(swatch, index, t('swatchWeightInput', index + 1)))}
+      </MoreControls>}
       <div className="v040-row">
         <button className="action-btn" disabled={palette.swatches.length >= MAX_PALETTE_SWATCHES}
           onClick={() => editPalette(current => current.swatches.length >= MAX_PALETTE_SWATCHES ? current : {
@@ -137,5 +145,19 @@ export function PalettePanel({ doc, update, notify }: {
         <button className="action-btn" disabled={!doc.palette} onClick={() => editPalette(() => undefined)}>{t('paletteClear')}</button>
       </div>
     </div>
+  );
+
+  if (inline) return <section className="panel-section palette-panel" data-mode={uiMode}>
+    <h2>{t('palettePanel')}</h2>
+    {controls}
+  </section>;
+
+  return <details className="panel-section palette-panel" data-mode={uiMode} open={expanded ?? !!doc.palette}
+    onToggle={event => {
+      const open = event.currentTarget.open;
+      if (open !== (expanded ?? !!doc.palette)) setExpanded(open);
+    }}>
+    <summary>{t('palettePanel')}</summary>
+    {controls}
   </details>;
 }

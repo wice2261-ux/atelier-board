@@ -13,6 +13,7 @@ import { version } from '../package.json';
 import { UNCHANGED_IMAGE_REF } from '../src/adapters/port';
 import { effectiveCritiqueStrategy, hasActivePalette, resolveBoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
+import { translator } from '../src/i18n';
 import { startLocalBridge } from './local-bridge';
 import { agentPromptInput, draftInput, getBoardStateDescription, isMossLayout, isRegionalLayout, openBoardDescription, pushDraftDescription, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput, syncPromptDescription, type BoardState } from './state-store';
 
@@ -43,24 +44,32 @@ function option(key: string): string | undefined {
   return value;
 }
 
-function statusOf({ revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale }: BoardState) {
-  return { revision, lastSubmittedAt, annotatedPngStale, referenceSheetStale };
+function statusOf({ revision, layoutRevision = 0, lastSubmittedAt, annotatedPngStale, referenceSheetStale }: BoardState) {
+  return { revision, layoutRevision, lastSubmittedAt, annotatedPngStale, referenceSheetStale };
 }
 
 function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
   const { document, lastUpdatedAt } = state;
   const { mode, canvas, outputIntent, critique, draftElements } = document;
   const context = buildSemanticContext(document);
+  const locale = resolveBoardLocale(document.locale);
   const maxLength = 12_000;
-  const more = resolveBoardLocale(document.locale) === 'en'
+  const more = locale === 'en'
     ? '…Call get_board_state for the full semantic context.' : '…完整语义稿可通过 get_board_state 获取。';
   const summary = context.length > maxLength
     ? `${context.slice(0, maxLength)}\n\n${more}`
     : context;
+  const staleBasedOnOldLayout = critique.sourceContext?.basedOnOlderLayout === true;
+  const text = [
+    summary,
+    staleBasedOnOldLayout && translator(locale)('stalePromptLayout'),
+    bridgeUrl && `Local Bridge: ${bridgeUrl}`,
+  ].filter(Boolean).join('\n\n');
   return {
-    content: [{ type: 'text', text: bridgeUrl ? `${summary}\n\nLocal Bridge: ${bridgeUrl}` : summary }],
+    content: [{ type: 'text', text }],
     structuredContent: {
       ...statusOf(state), lastUpdatedAt, bridgeUrl,
+      ...(staleBasedOnOldLayout && { staleBasedOnOldLayout }),
       document: {
         schemaVersion: document.schemaVersion, mode, canvas, outputIntent,
         ...(document.locale && { locale: document.locale }),
@@ -117,7 +126,11 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     ...(registerAppTools && { _meta: openToolMeta }),
-  }, ({ mode }) => boardSummary(store.setMode(mode), bridgeUrl));
+  }, ({ mode }) => {
+    const state = store.setMode(mode);
+    store.markAgentReadLayout(state.layoutRevision ?? 0);
+    return boardSummary(state, bridgeUrl);
+  });
 
   mcp.registerTool('push_draft_to_board', {
     title: 'Push Draft or Suggestions to Board',
@@ -143,20 +156,26 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ includeImage }) => {
     let state = store.state;
-    if (includeImage === false) return readBoardState(state, false);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await readBoardState(state, true);
-      const latest = store.state;
-      if (latest === state) return result;
-      state = latest;
+    if (includeImage !== false) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await readBoardState(state, true);
+        const latest = store.state;
+        if (latest === state) {
+          store.markAgentReadLayout(state.layoutRevision ?? 0);
+          return result;
+        }
+        state = latest;
+      }
     }
+    store.markAgentReadLayout(state.layoutRevision ?? 0);
     return readBoardState(state, false);
   });
 
   async function readBoardState(state: BoardState, includeImage: boolean): Promise<CallToolResult> {
-    const { document, revision, annotatedPngPath, annotatedPngStale, targetImagePath, lastSubmittedAt, agentPromptNote,
-      referenceSheetPngPath, referenceSheetStale } = state;
-    const english = resolveBoardLocale(document.locale) === 'en';
+    const { document, revision, layoutRevision = 0, annotatedPngPath, annotatedPngStale, targetImagePath, lastSubmittedAt,
+      agentPromptNote, referenceSheetPngPath, referenceSheetStale } = state;
+    const locale = resolveBoardLocale(document.locale);
+    const english = locale === 'en';
     const t = (zh: string, en: string) => english ? en : zh;
     const fileLine = (zh: string, en: string, path: string) => english ? `- ${en}: ${path}` : `- ${zh}：${path}`;
     const restoreTargetPath = document.mode === 'critique' && effectiveCritiqueStrategy(document.critique) === 'iterative-restore'
@@ -184,7 +203,7 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
     ];
     const content: CallToolResult['content'] = [{
       type: 'text',
-      text: `${buildSemanticContext(document)}\n\n### ${t(`落盘文件（版本 ${revision}）`, `Saved files (revision ${revision})`)}\n${files.join('\n')}`,
+      text: `${buildSemanticContext(document)}\n\n${translator(locale)('layoutRevision', layoutRevision)}\n\n### ${t(`落盘文件（版本 ${revision}）`, `Saved files (revision ${revision})`)}\n${files.join('\n')}`,
     }];
     const maxImageBytes = 3 * 1024 * 1024;
     let remainingBytes = 5 * 1024 * 1024;

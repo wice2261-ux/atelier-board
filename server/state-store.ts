@@ -20,7 +20,7 @@ import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, isValidRegionStr
   CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_KEYS, MAX_HORIZON_ROLL,
   MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, SHOT_SIZE_KEYS, SKETCH_KIND_KEYS, clampPoint, normalizeFacingYaw,
   CRITIQUE_OP_KEYS, MAX_CRITIQUE_SUGGESTIONS, SUGGESTION_SEVERITY_KEYS, MAX_PALETTE_SWATCHES, isBBoxWithinCanvas, scaleCritiqueSuggestions,
-  PALETTE_KEY_KEYS, PALETTE_ROLE_KEYS, PALETTE_SATURATION_KEYS, hasActivePalette,
+  PALETTE_KEY_KEYS, PALETTE_ROLE_KEYS, PALETTE_SATURATION_KEYS, hasActivePalette, hasLayoutChanged,
   type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type BoardVector,
   scaleCritiqueItems, type CritiqueItem, type CritiqueSourceContext, type CritiqueSuggestion, type DraftElement } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
@@ -29,6 +29,7 @@ import { translator } from '../src/i18n';
 export interface BoardState {
   document: AtelierBoardDocument;
   revision: number;
+  layoutRevision?: number;
   lastUpdatedAt: string;
   lastSubmittedAt?: string;
   annotatedPngPath?: string;
@@ -37,6 +38,10 @@ export interface BoardState {
   referenceSheetStale?: boolean;
   targetImagePath?: string;
   agentPromptNote?: string;
+}
+
+function currentLayoutRevision(state: Pick<BoardState, 'layoutRevision'>): number {
+  return state.layoutRevision ?? 0;
 }
 
 export interface StateEvent {
@@ -215,6 +220,8 @@ export const agentPromptInput = z.object({
   advanceRound: z.boolean().optional().describe('Optional boolean (defaults to false). Set true only to manually increment the Critique round counter without loading a new generated image; leave false for routine prompt edits since loading a new image already advances the round.'),
   markItemsResolved: z.boolean().optional().describe('Optional boolean (defaults to false). Set true to mark all currently open Critique diff items as resolved once addressed by this prompt; users can reopen them anytime in the sidebar.'),
   note: z.string().optional().describe('Optional concise revision summary saved alongside this prompt snapshot and shown in the board status (e.g., "Shifted subject left and added warm rim light").'),
+  basedOnLayoutRevision: z.number().int().nonnegative().optional()
+    .describe('Optional layout revision this prompt was generated from. If omitted, the server compares against the last layout revision read by the agent.'),
   syncGhostBlueprint: z.boolean().optional().describe('Optional boolean (defaults to true). When true and positivePrompt contains valid MOSS JSON, updates the canvas Ghost Blueprint overlay and summary; set false to save the prompt text without updating the blueprint.'),
   clearSourceParams: z.boolean().optional().describe('Optional boolean (defaults to false). Set true when switching to a different model or workflow to clear inherited source parameters (model, LoRAs, sampler, scheduler, steps, CFG, guidance, seed, shift, and source dimensions) before applying any new fields in this call.'),
 });
@@ -227,6 +234,7 @@ export class RevisionConflict extends Error {
 
 const persistedFields = z.object({
   revision: z.number().int().nonnegative(),
+  layoutRevision: z.number().int().nonnegative().optional(),
   lastUpdatedAt: z.string(),
   lastSubmittedAt: z.string().optional(),
   annotatedPngPath: z.string().optional(),
@@ -329,6 +337,7 @@ export class StateStore {
   readonly referenceSheetPath: string;
   readonly targetPath: string;
   #state: BoardState;
+  #lastAgentReadLayoutRevision?: number;
   #stateStat?: Pick<Stats, 'mtimeMs' | 'size' | 'ino'>;
   #listeners = new Set<(event: StateEvent) => void>();
 
@@ -344,7 +353,7 @@ export class StateStore {
     this.targetPath = join(this.dataDir, 'target-reference.png');
     mkdirSync(this.dataDir, { recursive: true });
 
-    this.#state = { document: createInitialDocument(), revision: 0, lastUpdatedAt: new Date().toISOString() };
+    this.#state = { document: createInitialDocument(), revision: 0, layoutRevision: 0, lastUpdatedAt: new Date().toISOString() };
     this.withWriteLock(() => this.initialize());
   }
 
@@ -461,6 +470,7 @@ export class StateStore {
     return {
       ...stored,
       document,
+      layoutRevision: currentLayoutRevision(stored),
       targetImagePath: document.critique.targetImageDataUrl ? this.targetPath : undefined,
       annotatedPngPath: stored.annotatedPngPath && existsSync(this.pngPath) ? this.pngPath : undefined,
       referenceSheetPngPath,
@@ -484,6 +494,11 @@ export class StateStore {
   get state(): BoardState {
     this.reloadIfChangedOnDisk();
     return this.#state;
+  }
+
+  markAgentReadLayout(layoutRevision = currentLayoutRevision(this.state)): number {
+    this.#lastAgentReadLayoutRevision = layoutRevision;
+    return layoutRevision;
   }
 
   subscribe(listener: (event: StateEvent) => void): () => void {
@@ -539,7 +554,10 @@ export class StateStore {
       .some(value => value !== undefined);
     const mode = keepMode === true ? current.mode
       : hasDraftContent ? 'draft' : draft.critiqueSuggestions !== undefined ? 'critique' : current.mode;
-    if (!Object.values(draft).some(value => value !== undefined)) return this.setMode(mode);
+    if (!Object.values(draft).some(value => value !== undefined)) {
+      this.markAgentReadLayout(currentLayoutRevision(previous));
+      return previous;
+    }
     const locale = resolveBoardLocale(current.locale);
     const english = locale === 'en';
     input.elements?.forEach(({ bbox: [x1, y1, x2, y2], strength }, index) => {
@@ -656,14 +674,20 @@ export class StateStore {
         return { id: createId('sketch'), kind, label, comment, color, points: simplified };
       });
     }
-    return this.update(previous, parseDocument(JSON.stringify(document), locale), 'mcp');
+    const next = this.update(previous, parseDocument(JSON.stringify(document), locale), 'mcp');
+    this.markAgentReadLayout(currentLayoutRevision(next));
+    return next;
   }
 
   syncPromptFromAgent(raw: z.infer<typeof agentPromptInput>): BoardState {
     const {
-      positivePrompt, negativePrompt, advanceRound, note, syncGhostBlueprint, markItemsResolved, clearSourceParams, ...sourceParams
+      positivePrompt, negativePrompt, advanceRound, note, syncGhostBlueprint, markItemsResolved, clearSourceParams,
+      basedOnLayoutRevision, ...sourceParams
     } = agentPromptInput.parse(raw);
     const previous = this.state;
+    const currentLayoutRev = currentLayoutRevision(previous);
+    const effectiveBasedOn = basedOnLayoutRevision ?? this.#lastAgentReadLayoutRevision;
+    const staleBasedOnOldLayout = effectiveBasedOn !== undefined && effectiveBasedOn < currentLayoutRev;
     const current = previous.document;
     const { critique } = current;
     const context: CritiqueSourceContext = {
@@ -671,6 +695,8 @@ export class StateStore {
       negativePrompt: negativePrompt === undefined ? critique.sourceContext?.negativePrompt
         : negativePrompt.trim() ? negativePrompt : undefined,
     };
+    if (staleBasedOnOldLayout) context.basedOnOlderLayout = true;
+    else delete context.basedOnOlderLayout;
     const { sourceContext, imageName } = critique;
     const previousContext = sourceContext && (sourceContext.positivePrompt.trim() || sourceContext.negativePrompt?.trim())
       ? sourceContext : undefined;
@@ -679,7 +705,7 @@ export class StateStore {
     }
     const imported = parseSourceMossDraft({ positivePrompt }, current.canvas);
     if (!clearSourceParams) context.hasMossLayout = Boolean(imported);
-    const blueprint = syncGhostBlueprint !== false ? imported : undefined;
+    const blueprint = !staleBasedOnOldLayout && syncGhostBlueprint !== false ? imported : undefined;
     const nextRound = critique.round + (advanceRound ? 1 : 0);
     const revisionNote = note?.trim() || undefined;
     let history = critique.history;
@@ -700,17 +726,20 @@ export class StateStore {
       }),
       critique: {
         ...critique,
-        items: markItemsResolved ? resolveOpenItems(critiqueItems) : critiqueItems,
+        items: markItemsResolved && !staleBasedOnOldLayout ? resolveOpenItems(critiqueItems) : critiqueItems,
         suggestions: advanceRound || markItemsResolved ? undefined
           : scaleCritiqueSuggestions(critique.suggestions, current.canvas, canvas),
         round: nextRound,
-        strategy: critique.sourceContext?.positivePrompt.trim() || critique.strategy === 'iterative-restore' ? critique.strategy : undefined,
+        strategy: staleBasedOnOldLayout || critique.sourceContext?.positivePrompt.trim() || critique.strategy === 'iterative-restore'
+          ? critique.strategy : undefined,
         sourceContext: context,
         history,
       },
     };
     const validated = parseDocument(JSON.stringify(nextDoc), resolveBoardLocale(current.locale));
-    return this.update(previous, validated, 'mcp', { agentPromptNote: revisionNote });
+    const next = this.update(previous, validated, 'mcp', { agentPromptNote: revisionNote });
+    if (blueprint && currentLayoutRevision(next) > currentLayoutRev) this.markAgentReadLayout(currentLayoutRevision(next));
+    return next;
   }
 
   setMode(mode?: AtelierBoardDocument['mode']): BoardState {
@@ -746,6 +775,7 @@ export class StateStore {
     const next: BoardState = {
       document,
       revision: base.revision + 1,
+      layoutRevision: currentLayoutRevision(base) + (hasLayoutChanged(previous, document) ? 1 : 0),
       lastUpdatedAt: timestamp,
       lastSubmittedAt: options.submitted ? timestamp : base.lastSubmittedAt,
       annotatedPngPath: options.png ? this.pngPath : changedComparisonImage ? undefined : base.annotatedPngPath,

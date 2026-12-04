@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { renderReferenceSheet } from '../canvas/snapshot';
 import { referenceSheetInputs } from '../core/reference-sheet';
-import { createInitialDocument, resolveBoardLocale, type AtelierBoardDocument, type BoardLocale } from '../core/schema';
+import {
+  createInitialDocument, hasLayoutChanged, mergeRemotePromptIntoLocalLayout, resolveBoardLocale,
+  type AtelierBoardDocument, type BoardLocale,
+} from '../core/schema';
 import { translator } from '../i18n';
 import { connectLiveBridge } from './live-bridge';
 import { connectMcpApp } from './mcp-app';
@@ -12,13 +15,26 @@ type ImageCache = KnownImageHashes & Pick<AtelierBoardDocument['critique'], 'ima
   references?: ReadonlyMap<string, string>;
 };
 
+export type RemoteReplaceMeta = {
+  overwroteLocalEdits: boolean;
+  mergedPrompt?: true;
+  promptMatchedDocument?: AtelierBoardDocument;
+};
+
+function canonical(value: unknown) {
+  return JSON.stringify(value, (_key, entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
+    ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right))) : entry);
+}
+
+function promptMetadata({ critique: { sourceContext, history, round, suggestions } }: AtelierBoardDocument) {
+  return { sourceContext, history, round, suggestions };
+}
+
 function isEmptyInitialState({ revision, document }: RealtimeState) {
   if (revision !== 0) return false;
   if (!document) return true;
   const defaults = createInitialDocument();
   const { locale: _locale, ...content } = document;
-  const canonical = (value: unknown) => JSON.stringify(value, (_key, entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
-    ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right))) : entry);
   return canonical(content) === canonical(defaults);
 }
 
@@ -74,7 +90,7 @@ export function restoreRemoteImages(
 
 export function useRealtimeBoard(
   doc: AtelierBoardDocument,
-  replace: (doc: AtelierBoardDocument, meta: { overwroteLocalEdits: boolean }) => void,
+  replace: (doc: AtelierBoardDocument, meta: RemoteReplaceMeta) => void,
   snapshot: (doc: AtelierBoardDocument) => ReturnType<Snapshot>,
 ) {
   const [channel, setChannel] = useState<RealtimeChannel>();
@@ -150,20 +166,27 @@ export function useRealtimeBoard(
       ...imageHashes.current, imageDataUrl: syncedImage.current, targetImageDataUrl: syncedTargetImage.current,
       references: syncedReferences.current,
     });
+    const previous = accepted.current;
+    const mergePrompt = !firstConnection && previous !== undefined && hasLayoutChanged(previous, current.current)
+      && !hasLayoutChanged(previous, incoming) && canonical(promptMetadata(previous)) !== canonical(promptMetadata(incoming));
     const selectedLocale = current.current.locale;
-    // 首次载入后，保留本地界面的语言选择。
-    const document = revision.current >= 0 && selectedLocale && incoming.locale !== selectedLocale
+    const source = incoming.critique.sourceContext;
+    const localized = !firstConnection && selectedLocale && incoming.locale !== selectedLocale
       ? { ...incoming, locale: selectedLocale } : incoming;
+    // 并入纯提示词回写时，以远端文档为同步基线，让防抖任务继续保存本地布局。
+    const document = mergePrompt ? mergeRemotePromptIntoLocalLayout(current.current, incoming) : localized;
     remoteGeneration.current++;
     current.current = document;
-    markSynced(state, document);
+    markSynced(state, mergePrompt ? incoming : document);
     remoteLocale.current = incoming.locale;
     imageHashes.current = {
-      knownImageHash: document.critique.imageDataUrl ? state.imageHash : undefined,
-      knownTargetImageHash: document.critique.targetImageDataUrl ? state.targetImageHash : undefined,
-      knownReferenceHashes: document.references?.length ? state.referenceHashes : undefined,
+      knownImageHash: incoming.critique.imageDataUrl ? state.imageHash : undefined,
+      knownTargetImageHash: incoming.critique.targetImageDataUrl ? state.targetImageHash : undefined,
+      knownReferenceHashes: incoming.references?.length ? state.referenceHashes : undefined,
     };
-    replace(document, { overwroteLocalEdits });
+    replace(document, mergePrompt
+      ? { overwroteLocalEdits: false, mergedPrompt: true, ...(source && !source.basedOnOlderLayout && { promptMatchedDocument: incoming }) }
+      : { overwroteLocalEdits });
   }, [markSynced, replace, updateAnnotatedPngStale]);
 
   const toWireDocument = useCallback((document: AtelierBoardDocument): AtelierBoardDocument => {

@@ -6,7 +6,7 @@ import { deflateRawSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const version = pkg.version || '0.4.1';
+const version = pkg.version || '0.4.2';
 const releaseDir = join(root, 'release');
 
 const requiredArtifacts = [

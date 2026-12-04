@@ -51,8 +51,9 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
 
 ## Key Features
 
-### 1. Bilingual Runtime UI & Semantic Output (`EN / 中文`)
+### 1. Bilingual Runtime UI (`EN / 中文`) & `Simple / Pro` Progressive Disclosure
 - Single-bundle runtime internationalization with zero heavy dependencies: automatically follows `?lang=en|zh`, saved preference, host locale (e.g. DeepSeek Harness), or browser language, with a one-click **`中 / EN`** toggle in the top bar.
+- **Simple / Pro view toggle (defaults to `Simple`)**: First-time and non-art creators start with a clean 4-entry workspace (**Boxes + Arrows + References + Submit**), with numeric coordinates, rotation, facing dial, horizon, sketch brushes, palette weights, and model presets neatly collapsed under **More controls** (with active-setting counters)—or click **Pro** in the top bar to expand everything at once.
 - Both UI labels, exported semantic Markdown, compiler diagnostics, and annotated PNG / reference-sheet badges adapt to your selected language, while saved project JSON stays 100% cross-language compatible.
 
 ### 2. Draft Layout Mode
@@ -82,7 +83,7 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
   - **Reference Remix (`reference-remix`)**: Re-imagine from a reference image when no original prompt exists;
   - **Iterative Restore (`iterative-restore`)**: Side-by-side comparison against a target image (hold to peek original) so the agent can converge round by round.
 - **AI diagnostic suggestions & human-in-the-loop review**: Let your AI inspect an uploaded output and push candidate defect boxes (`critiqueSuggestions` via `push_draft_to_board`) rendered in a separate dashed `AI` overlay. Pending suggestions stay isolated from formal edit instructions and exported `annotated.png` until you explicitly click **"+ Accept"** (promoting them into editable Critique items) or **"✕"** to dismiss.
-- **Prompt write-back & multi-round Diff history**: After finalizing a revised prompt (English, Chinese, or mixed), the agent calls `sync_prompt_to_board` to update the baseline, archive up to 30 lightweight text snapshots automatically, and refresh the MOSS Ghost Blueprint—letting you inspect word-level prompt Diffs, compare parameter changes, and restore any prior round in one click.
+- **Prompt write-back, stale-layout race protection & multi-round Diff history**: After finalizing a revised prompt (English, Chinese, or mixed), the agent calls `sync_prompt_to_board` to update the baseline, archive up to 30 lightweight text snapshots automatically, and refresh the MOSS Ghost Blueprint. If you moved boxes while the AI was writing from an older layout, Atelier Board preserves your newer placement (never overwriting boxes), flags the arriving prompt as **Based on an older layout**, and lets you choose **Regenerate**, **Revert move**, or **Dismiss**.
 
 ### 5. 3 Built-in Output Dialects & Model Presets (Zero-Code Model Adaptation)
 - **Target model & prompt language presets**: Declare target model syntax (`Auto / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / Custom`) and preferred prompt language (`Auto / English / Simplified Chinese`) right in the board.

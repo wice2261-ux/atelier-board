@@ -25,6 +25,7 @@ export interface HarnessPort {
 
 export interface RealtimeReceipt {
   revision: number;
+  layoutRevision?: number;
   lastSubmittedAt?: string;
   annotatedPngStale?: boolean;
   referenceSheetStale?: boolean;

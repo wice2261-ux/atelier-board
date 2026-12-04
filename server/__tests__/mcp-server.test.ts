@@ -122,6 +122,42 @@ describe('画板 MCP 下行协议', () => {
     expect(sync.structuredContent).toMatchObject({ document: { critique: { historyCount: 1 } } });
   });
 
+  it.each([
+    { readTool: 'get_board_state', locale: 'zh', placementNotice: '基于较早布局' },
+    { readTool: 'open_atelier_board', locale: 'en', placementNotice: 'based on an older layout' },
+  ] as const)('$readTool 读取后的应用端拖动会阻止旧 MOSS 覆盖', async ({ readTool, locale, placementNotice }) => {
+    const seed = store.state.document;
+    const { document, revision } = store.sync({ document: { ...seed, locale, draftElements: [
+      { id: 'box', kind: 'subject', label: 'Subject', caption: '', bbox: [0, 0, 32, 32], zIndex: 0, locked: false },
+    ] } }, 'app');
+    const read = await client.callTool({ name: readTool, arguments: readTool === 'get_board_state' ? { includeImage: false } : {} });
+    if (readTool === 'get_board_state') {
+      expect(read.content).toMatchObject([{ text: expect.stringContaining('布局版本：1') }]);
+    } else {
+      expect(read.structuredContent).toMatchObject({ layoutRevision: 1 });
+    }
+    const movedElements = [{ ...document.draftElements[0], bbox: [64, 48, 112, 96] }];
+    const move = await client.callTool({ name: 'app_sync_state', arguments: {
+      document: { ...document, draftElements: movedElements }, baseRevision: revision,
+    } });
+    expect(move.structuredContent).toMatchObject({ revision: revision + 1, layoutRevision: 2 });
+    const poll = await client.callTool({ name: 'app_get_state', arguments: { knownRevision: revision + 1 } });
+    expect(poll.structuredContent).toMatchObject({ layoutRevision: 2 });
+
+    const positivePrompt = JSON.stringify({ width: 128, height: 192, items: [{ label: 'Old layout', bbox: [0, 0, 16, 16] }] });
+    const stale = await client.callTool({ name: 'sync_prompt_to_board', arguments: { positivePrompt } });
+    expect(stale.structuredContent).toMatchObject({ layoutRevision: 2, staleBasedOnOldLayout: true });
+    expect(stale.content).toMatchObject([{ text: expect.stringContaining(placementNotice) }]);
+    expect(store.state.document.draftElements).toEqual(movedElements);
+    expect(store.state.document.critique.sourceContext).toMatchObject({ basedOnOlderLayout: true, positivePrompt });
+
+    const fresh = await client.callTool({ name: 'sync_prompt_to_board', arguments: { positivePrompt, basedOnLayoutRevision: 2 } });
+    expect(fresh.structuredContent).toMatchObject({ layoutRevision: 3 });
+    expect(fresh.structuredContent).not.toHaveProperty('staleBasedOnOldLayout');
+    expect(fresh.content).toMatchObject([{ text: expect.not.stringContaining(placementNotice) }]);
+    expect(store.state.document.draftElements[0].label).toBe('Old layout');
+  });
+
   it('uses the saved English locale for semantic context and file paths', async () => {
     store.sync({ document: { ...store.state.document, locale: 'en' }, annotatedPngBase64: png }, 'test');
     const { locale: _locale, ...legacyBoard } = store.state.document;

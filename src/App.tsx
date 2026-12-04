@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type For
 import { Aperture, FolderOpen, Grid2X2, Redo2, Save, TriangleAlert, Undo2 } from 'lucide-react';
 import { ClipboardFileAdapter, downloadFile } from './adapters/clipboard-file';
 import { LocalDirectoryAdapter } from './adapters/local-fs';
-import { useRealtimeBoard } from './adapters/use-realtime-board';
+import { useRealtimeBoard, type RemoteReplaceMeta } from './adapters/use-realtime-board';
 import { reconcileVectorsForCanvas, syncVectorsForMovedBox } from './core/vector-anchors';
 import { prepareSketchPoints, scaleSketchStroke } from './core/sketch';
 import { sanitizeBoardBoxReferences } from './ui/board-objects';
@@ -16,13 +16,15 @@ import { renderAnnotatedSnapshot, renderReferenceSheet } from './canvas/snapshot
 import { MAX_SCAN_BYTES, parseSourceMossDraft } from './core/comfy-metadata';
 import { parseImageMetadata } from './core/image-metadata';
 import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from './core/prompt-history';
-import { restorePromptBaseline } from './ui/prompt-baseline';
+import { clearStalePrompt, findPromptRevertLayout, rememberPromptLayout, restorePromptBaseline, revertPromptLayout, samePromptSource,
+  type PromptLayoutSnapshot, type PromptMatchedLayout } from './ui/prompt-baseline';
+import { loadUiMode, saveUiMode } from './ui/ui-mode';
 import { PromptHistoryModal } from './ui/PromptHistoryModal';
 import { compileMossLayout, parseMossJsonToDraft } from './core/moss-compiler';
 import { compileRegionalLayout } from './core/regional-compiler';
 import { buildSemanticContext } from './core/semantic-lens';
 import { CANVAS_PRESETS, MAX_REFERENCE_ASSETS, canvasPresetName, canvasSizeError, draftKindLabel, critiqueOpLabel, vectorKindLabel, clampPoint, createId, createInitialDocument, draftOrder,
-  effectiveCritiqueStrategy, hasActivePalette, nextReferenceCode, resolveOpenItems, scaleBBox, scaleCritiqueItems, scaleCritiqueSuggestions, type AtelierBoardDocument,
+  effectiveCritiqueStrategy, extractLayoutSnapshot, hasActivePalette, mergeRemotePromptIntoLocalLayout, nextReferenceCode, resolveOpenItems, scaleBBox, scaleCritiqueItems, scaleCritiqueSuggestions, type AtelierBoardDocument,
   isValidCanvasSize, MAX_CANVAS_EDGE, MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, type BBoxXYXY, type BoardMode, type BoardSketchStroke, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
 import { createPosterExample } from './ui/example';
 import { Inspector, StudioActions, type UpdateDocument } from './ui/Inspector';
@@ -43,10 +45,11 @@ type History = {
   present: AtelierBoardDocument;
   future: AtelierBoardDocument[];
   coldStart?: boolean;
+  promptMatchedLayout?: PromptMatchedLayout;
   coalescing?: { key: string; at: number; sliding?: boolean };
   imageNotice?: ImageNotice;
 };
-type Action = { type: 'remote'; doc: AtelierBoardDocument } | { type: 'undo' | 'redo' } | {
+type Action = { type: 'remote'; doc: AtelierBoardDocument; mergedPrompt?: true; matchedLayout?: PromptLayoutSnapshot } | { type: 'undo' | 'redo' } | {
   type: 'edit';
   change: Parameters<UpdateDocument>[0];
   coalesceKey?: string;
@@ -57,12 +60,26 @@ type Action = { type: 'remote'; doc: AtelierBoardDocument } | { type: 'undo' | '
 
 export function historyReducer(state: History, action: Action): History {
   const { past, present, future } = state;
-  if (action.type === 'remote') return { past: state.coldStart ? [] : [...past, present].slice(-40), present: action.doc, future: [] };
+  if (action.type === 'remote') {
+    // 已排队但尚未渲染的本地编辑也要保留。
+    const next = action.mergedPrompt ? mergeRemotePromptIntoLocalLayout(present, action.doc) : action.doc;
+    const promptMatchedLayout = rememberPromptLayout(next, state.promptMatchedLayout, action.matchedLayout);
+    if (action.mergedPrompt) return { ...state, present: next, promptMatchedLayout };
+    return { past: state.coldStart ? [] : [...past, present].slice(-40), present: next, future: [], promptMatchedLayout };
+  }
   if (action.type === 'undo') {
-    return past.length ? { past: past.slice(0, -1), present: past[past.length - 1], future: [present, ...future] } : state;
+    const next = past.at(-1);
+    return next ? {
+      past: past.slice(0, -1), present: next, future: [present, ...future],
+      promptMatchedLayout: rememberPromptLayout(next, state.promptMatchedLayout),
+    } : state;
   }
   if (action.type === 'redo') {
-    return future.length ? { past: [...past, present].slice(-40), present: future[0], future: future.slice(1) } : state;
+    const next = future[0];
+    return next ? {
+      past: [...past, present].slice(-40), present: next, future: future.slice(1),
+      promptMatchedLayout: rememberPromptLayout(next, state.promptMatchedLayout),
+    } : state;
   }
   if (action.type !== 'edit') return state;
   const next = action.change(present);
@@ -79,6 +96,7 @@ export function historyReducer(state: History, action: Action): History {
     present: next,
     future: [],
     coalescing,
+    promptMatchedLayout: rememberPromptLayout(next, state.promptMatchedLayout),
     imageNotice: action.imageNotice?.(present, next) ?? state.imageNotice,
   };
 }
@@ -181,6 +199,8 @@ function Board() {
   const doc = useMemo(() => history.present.locale === locale
     ? history.present : { ...history.present, locale }, [history.present, locale]);
   const currentDocument = useRef(doc);
+  const submittedPromptLayout = useRef<PromptLayoutSnapshot | undefined>(undefined);
+  const [uiMode, setUiMode] = useState(loadUiMode);
   const update = useCallback((change: Parameters<UpdateDocument>[0], coalesceKey?: string, sliding?: boolean) => dispatch({
     type: 'edit', coalesceKey, sliding, editedAt: performance.now(),
     change(current) {
@@ -241,7 +261,23 @@ function Board() {
     currentDocument.current = doc;
   }, [doc]);
   const notify = useCallback((message: string, error = false) => setToast(previous => ({ message, error, id: previous.id + 1 })), []);
-  const replaceRemote = useCallback((next: AtelierBoardDocument, meta: { overwroteLocalEdits: boolean }) => {
+  const replaceRemote = useCallback((next: AtelierBoardDocument, meta: RemoteReplaceMeta) => {
+    const current = currentDocument.current;
+    const source = next.critique.sourceContext;
+    const previousSource = current.critique.sourceContext;
+    const promptUpdated = source?.source === 'atelier-ai' && (
+      !samePromptSource(previousSource, source) || previousSource?.basedOnOlderLayout !== source.basedOnOlderLayout
+      || current.critique.history?.at(-1)?.id !== next.critique.history?.at(-1)?.id
+    );
+    let matchedLayout: PromptLayoutSnapshot | undefined;
+    if (meta.promptMatchedDocument) matchedLayout = extractLayoutSnapshot(meta.promptMatchedDocument);
+    else if (promptUpdated) matchedLayout = source.basedOnOlderLayout ? submittedPromptLayout.current : extractLayoutSnapshot(next);
+    if (promptUpdated) submittedPromptLayout.current = undefined;
+    if (meta.mergedPrompt) {
+      dispatch({ type: 'remote', doc: next, mergedPrompt: true, matchedLayout });
+      return;
+    }
+
     stage.current?.cancelGesture();
     imageRequest.current++;
     resetReferenceUi();
@@ -250,7 +286,7 @@ function Board() {
       setGhostSettings(previous => previous.ghost && previous.opacity > 0 ? previous : { ghost: true, opacity: 0.45 });
     }
     resetDocumentUi();
-    dispatch({ type: 'remote', doc: next });
+    dispatch({ type: 'remote', doc: next, matchedLayout });
     if (meta.overwroteLocalEdits) notify(translate.current('remoteOverwrite'));
   }, [notify, resetReferenceUi, resetDocumentUi]);
 
@@ -289,6 +325,8 @@ function Board() {
   const bridgeUrl = realtime.channel?.mode === 'mcp-app' ? realtime.bridgeUrl : undefined;
   const connection = realtime.channel?.mode === 'mcp-app' ? t('liveAntigravity') : offline ? t('offline') : t('liveBridge');
   const sourceContext = doc.critique.sourceContext;
+  const revertLayout = useMemo(() => findPromptRevertLayout(doc, history.past, history.promptMatchedLayout),
+    [doc, history.past, history.promptMatchedLayout]);
   const sourceDraft = useMemo(() => sourceContext && parseSourceMossDraft(sourceContext, doc.canvas), [sourceContext, doc.canvas]);
   const compiled = mossMode ? compileMossLayout(doc) : null;
   const regional = regionalMode ? compileRegionalLayout(doc) : null;
@@ -552,6 +590,7 @@ function Board() {
   }
 
   function replace(next: AtelierBoardDocument) {
+    submittedPromptLayout.current = undefined;
     resetDocumentUi();
     imageRequest.current++;
     resetReferenceUi();
@@ -791,19 +830,51 @@ function Board() {
     }
   }
 
-  function submit(attach: boolean) {
+  function revertToPromptLayout() {
+    if (!revertLayout || !sourceContext?.basedOnOlderLayout) return;
+    stage.current?.cancelGesture();
+    imageRequest.current++;
+    resetReferenceUi();
+    update(current => current.critique.sourceContext === sourceContext ? revertPromptLayout(current, revertLayout) : current);
+    if (doc.canvas.width !== revertLayout.canvas.width || doc.canvas.height !== revertLayout.canvas.height) {
+      setViewKey(key => key + 1);
+    }
+    notify(t('revertedToPromptLayout'));
+  }
+
+  function dismissStalePrompt() {
+    update(clearStalePrompt);
+    notify(t('stalePromptDismissed'));
+  }
+
+  function submit(attach: boolean, regenerate = false) {
     void run(async () => {
       if (offline) {
-        if (doc.references?.length) {
+        if (!regenerate && doc.references?.length) {
           const [annotated, sheet] = await Promise.all([snapshot(), renderReferenceSheet(doc)]);
-          return clipboard.syncToHarness({ document: doc, markdown, annotatedPng: annotated.blob, referenceSheetPng: sheet?.blob });
+          const message = await clipboard.syncToHarness({ document: doc, markdown, annotatedPng: annotated.blob, referenceSheetPng: sheet?.blob });
+          submittedPromptLayout.current = extractLayoutSnapshot(doc);
+          return message;
         }
         await clipboard.copySemanticMarkdown(markdown);
-        return t('offlineCopied');
+        submittedPromptLayout.current = extractLayoutSnapshot(doc);
+        return t(regenerate ? 'regeneratePromptCopied' : 'offlineCopied');
       }
-      const result = await realtime.submit(() => renderLiveSnapshot(doc), attach);
-      if (result?.deliveryFailed) notify(result.message, true);
-      else return result?.message;
+      if (realtime.submitting) return;
+      const copyBrief = regenerate && realtime.channel?.mode === 'local-bridge';
+      const [result] = await Promise.all([
+        realtime.submit(() => renderLiveSnapshot(doc), attach).then(receipt => {
+          if (receipt) submittedPromptLayout.current = extractLayoutSnapshot(doc);
+          return receipt;
+        }),
+        copyBrief ? clipboard.copySemanticMarkdown(markdown) : undefined,
+      ]);
+      if (!result) return;
+      if (result.deliveryFailed) {
+        notify(result.message, true);
+        return;
+      }
+      return copyBrief ? t('regeneratePromptCopied') : result.message;
     });
   }
 
@@ -857,30 +928,32 @@ function Board() {
           <option value="" disabled>{t('customCanvas')}</option>
           {CANVAS_PRESETS.map(entry => <option key={entry.id} value={entry.id}>{canvasPresetName(entry, locale)}</option>)}
         </select>
-        <div className="dimensions">
-          <Dimension key={`width-${doc.canvas.width}`} label={t('width')} value={doc.canvas.width} regional={regionalMode} onChange={value => changeDimension('width', value)} />
-          <span>×</span>
-          <Dimension key={`height-${doc.canvas.height}`} label={t('height')} value={doc.canvas.height} regional={regionalMode} onChange={value => changeDimension('height', value)} />
-        </div>
-        <button className="top-btn" aria-pressed={grid} onClick={() => setGrid(!grid)}><Grid2X2 size={15} /> {t('grid')}</button>
-        <select className="guide-select" aria-label={t('guides')} value={guide} onChange={event => setGuide(event.target.value as CompositionGuide)}>
-          <option value="none">{t('noGuide')}</option>
-          <option value="thirds">{t('thirds')}</option>
-          <option value="diagonal">{t('diagonal')}</option>
-          <option value="golden">{t('golden')}</option>
-        </select>
-        <button className="top-btn" aria-pressed={doc.camera?.horizon?.enabled === true} onClick={() => {
-          update(current => ({ ...current, camera: setHorizonEnabled(current.camera, !current.camera?.horizon?.enabled) }));
-          if (!doc.camera?.horizon?.enabled) setTool('select');
-        }}>{t('horizon')}</button>
-        <button className="top-btn" aria-pressed={snap} onClick={() => setSnap(!snap)}>{t('snap')}</button>
+        {uiMode === 'pro' && <>
+          <div className="dimensions">
+            <Dimension key={`width-${doc.canvas.width}`} label={t('width')} value={doc.canvas.width} regional={regionalMode} onChange={value => changeDimension('width', value)} />
+            <span>×</span>
+            <Dimension key={`height-${doc.canvas.height}`} label={t('height')} value={doc.canvas.height} regional={regionalMode} onChange={value => changeDimension('height', value)} />
+          </div>
+          <button className="top-btn" aria-pressed={grid} onClick={() => setGrid(!grid)}><Grid2X2 size={15} /> {t('grid')}</button>
+          <select className="guide-select" aria-label={t('guides')} value={guide} onChange={event => setGuide(event.target.value as CompositionGuide)}>
+            <option value="none">{t('noGuide')}</option>
+            <option value="thirds">{t('thirds')}</option>
+            <option value="diagonal">{t('diagonal')}</option>
+            <option value="golden">{t('golden')}</option>
+          </select>
+          <button className="top-btn" aria-pressed={doc.camera?.horizon?.enabled === true} onClick={() => {
+            update(current => ({ ...current, camera: setHorizonEnabled(current.camera, !current.camera?.horizon?.enabled) }));
+            if (!doc.camera?.horizon?.enabled) setTool('select');
+          }}>{t('horizon')}</button>
+          <button className="top-btn" aria-pressed={snap} onClick={() => setSnap(!snap)}>{t('snap')}</button>
+        </>}
         <div className="history-controls">
           <button className="icon-btn" title={t('undoTitle')} aria-label={t('undo')} disabled={!history.past.length}
             onMouseDown={event => event.preventDefault()} onClick={() => navigateHistory('undo')}><Undo2 size={17} /></button>
           <button className="icon-btn" title={t('redoTitle')} aria-label={t('redo')} disabled={!history.future.length}
             onMouseDown={event => event.preventDefault()} onClick={() => navigateHistory('redo')}><Redo2 size={17} /></button>
         </div>
-        <button className="top-btn" onClick={() => { setMossError(''); dialog.current?.showModal(); }}>{t('importMoss')}</button>
+        {uiMode === 'pro' && <button className="top-btn" onClick={() => { setMossError(''); dialog.current?.showModal(); }}>{t('importMoss')}</button>}
         <button className="icon-btn" title={t('loadProject')} aria-label={t('loadProject')} onClick={() => void run(async () => {
           const loaded = await clipboard.importDocument();
           if (loaded) { replace(loaded); return t('projectLoaded'); }
@@ -889,6 +962,12 @@ function Board() {
           await clipboard.exportDocument(doc, realtime.channel?.downloadFile);
           return t('projectDownloaded');
         })}><Save size={17} /></button>
+        <div className="mode-tabs ui-mode-toggle" role="group" aria-label={t('uiMode')}>
+          {(['simple', 'pro'] as const).map(mode => <button key={mode} type="button" aria-pressed={uiMode === mode} onClick={() => {
+            setUiMode(mode);
+            saveUiMode(mode);
+          }}>{t(mode === 'simple' ? 'simpleView' : 'proView')}</button>)}
+        </div>
         <button className="top-btn" aria-label={t('switchLanguage')} title={t('switchLanguage')}
           onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}>
           <span lang="zh-CN" aria-current={locale === 'zh' ? 'true' : undefined}>{locale === 'zh' ? <strong>中</strong> : '中'}</span>
@@ -899,7 +978,7 @@ function Board() {
     </header>
 
     <main className="workspace">
-      <Sidebar doc={doc} tool={activeTool} selected={selected} ghost={ghost} opacity={opacity}
+      <Sidebar doc={doc} uiMode={uiMode} tool={activeTool} selected={selected} ghost={ghost} opacity={opacity}
         underlay={underlay ?? false} underlayOpacity={underlayOpacity} setUnderlay={setUnderlay} setUnderlayOpacity={setUnderlayOpacity}
         setTool={setTool} select={id => { select(id); setTool('select'); }}
         setGhost={value => setGhostSettings(previous => ({ ...previous, ghost: value }))}
@@ -934,7 +1013,9 @@ function Board() {
         <div className="canvas-footer"><span>{doc.canvas.width} × {doc.canvas.height} px</span><span>{t('canvasHelp')}</span></div>
       </div>
       <aside className="right-panel" aria-label={t('propertiesAndStudio')}>
-        <Inspector doc={doc} layer={layer} item={item} suggestion={suggestion} documentVersion={documentVersion}
+        <Inspector doc={doc} uiMode={uiMode} canRevertPromptLayout={!!revertLayout} regeneratingPrompt={realtime.submitting}
+          onRegeneratePrompt={() => submit(false, true)} onRevertPromptLayout={revertToPromptLayout} onDismissStalePrompt={dismissStalePrompt}
+          layer={layer} item={item} suggestion={suggestion} documentVersion={documentVersion}
           onAcceptSuggestion={id => review({ type: 'accept', id })} onDismissSuggestion={id => review({ type: 'dismiss', id })} vector={vector} sketch={sketch} update={update}
           updateSketch={(patch, key) => { if (sketch) patchSketch(sketch.id, patch, key); }}
           deleteSketch={id => update(current => ({ ...current, sketches: current.sketches?.filter(entry => entry.id !== id) }))}

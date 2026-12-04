@@ -237,6 +237,22 @@ describe('工程档案 v0.1 的可选提示词字段', () => {
     expect(parseDocument(JSON.stringify(dirty)).critique).toEqual({ ...project.critique, sourceContext });
   });
 
+  it.each([true, false])('保留基底的陈旧标记 %s 并从历史中剥离', basedOnOlderLayout => {
+    const sourceContext = { ...project.critique.sourceContext, basedOnOlderLayout };
+    const parsed = parseDocument(JSON.stringify({ ...project, critique: {
+      ...project.critique, sourceContext, history: [{ ...entry, basedOnOlderLayout }],
+    } }));
+    expect(parsed.critique.sourceContext).toEqual(sourceContext);
+    expect(parsed.critique.history).toEqual([entry]);
+    expect(parseDocument(JSON.stringify(parsed))).toEqual(parsed);
+  });
+
+  it.each(['true', 1, null])('拒绝非布尔基底陈旧标记 %s', basedOnOlderLayout => {
+    expect(() => parseDocument(JSON.stringify({ ...project, critique: {
+      ...project.critique, sourceContext: { ...project.critique.sourceContext, basedOnOlderLayout },
+    } }))).toThrow();
+  });
+
   function parseHistory(history: unknown[]) {
     return parseDocument(JSON.stringify({ ...project, critique: { ...project.critique, history } })).critique.history;
   }

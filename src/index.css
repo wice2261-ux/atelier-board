@@ -55,6 +55,8 @@
     background: #30304c; color: #dfe0ff;
   }
   .top-actions { @apply flex flex-wrap items-center gap-1.5; }
+  .ui-mode-toggle { @apply shrink-0 border; border-color: #41415a; }
+  .ui-mode-toggle button { @apply text-xs font-semibold; }
   .top-btn, .action-btn, .primary-btn {
     @apply inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1;
     border-color: var(--edge); background: #21212b;
@@ -90,11 +92,52 @@
   .source-badge[data-source="atelier-ai"] { background: #34d39926; color: #6ee7b7; }
   .source-badge[data-source="manual"] { background: #818cf826; color: #a5b4fc; }
   .source-parameters { overflow-wrap: anywhere; }
+  .stale-prompt-banner {
+    @apply grid min-w-0 gap-2 rounded-lg border p-2.5;
+    border-color: #946425; background: #382a1c; color: #fff0cd;
+    overflow-wrap: anywhere;
+  }
+  .stale-prompt-banner strong { color: #ffdda0; }
+  .stale-prompt-banner p { color: #f2d3a5; }
+  .stale-prompt-actions { @apply flex flex-wrap gap-1.5; }
+  .stale-prompt-actions .action-btn {
+    @apply min-w-0 max-w-full px-2 text-xs;
+    border-color: #946425; background: #4b3420;
+  }
+  .stale-prompt-actions .action-btn:first-child { background: #6b481e; }
 
   .panel-section { @apply p-3.5; border-bottom: 1px solid var(--edge); }
   .panel-section h2, .panel-section > summary { @apply mb-2.5 font-semibold; color: #efeff7; }
   .panel-section h2 { @apply flex items-center justify-between gap-2; }
   .panel-section > summary { @apply mb-0; }
+  .more-controls {
+    @apply min-w-0 rounded-md border px-2.5 py-2;
+    border-color: var(--edge); background: #16161e;
+  }
+  .more-controls > summary {
+    @apply flex items-center gap-2 font-medium;
+    color: #dedeea; overflow-wrap: anywhere;
+  }
+  .more-controls > summary::before {
+    content: ''; flex: none; width: 6px; height: 6px; margin-right: 2px;
+    border-right: 1px solid var(--muted); border-top: 1px solid var(--muted);
+    transform: rotate(45deg);
+  }
+  .more-controls[open] > summary::before { transform: translateY(-1px) rotate(135deg); }
+  .more-controls > summary:focus-visible, .more-tools > summary:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 3px;
+  }
+  .more-controls-badge {
+    @apply ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs;
+    background: #30304c; color: #d3d4ff;
+  }
+  .more-controls > .more-controls-content, .more-tools > .tools-list { @apply mt-2; }
+  .more-controls-section {
+    @apply rounded-none border-x-0 border-t-0 p-3.5;
+    background: #1c1c25;
+  }
+  .more-controls-section > .more-controls-content > .panel-section { @apply px-0; }
+  .more-controls-section > .more-controls-content > .panel-section:last-child { @apply border-0 pb-0; }
   .muted { color: var(--muted); font-size: 12px; font-weight: 400; }
   .tools-list, .layers-list, .inspector-fields, .exports { @apply grid gap-2; }
   .inspector-fields h2, .exports h2 { @apply mb-0; }
@@ -137,7 +180,6 @@
   .field { @apply grid min-w-0 gap-1; }
   .field > span { color: #b2b2c4; font-size: 12px; }
   .check { @apply flex cursor-pointer items-center gap-2; }
-  .camera-panel[open] > summary { @apply mb-3; }
   .camera-horizon-fields { @apply grid min-w-0 gap-2 border-t pt-2; border-color: var(--edge); }
   .camera-panel :is(select, input[type=range]), .compact-controls input[type=range] { max-width: 100%; min-width: 0; }
   .compact-controls, .color-control, .vector-anchor-row, .facing-dial-heading {
@@ -214,6 +256,7 @@
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem;
     padding: .45rem; border: 1px solid var(--edge); border-radius: .4rem;
   }
+  .palette-panel[data-mode=simple] .palette-swatch { grid-template-columns: minmax(0, 1fr); }
   .palette-swatch-title { grid-column: 1 / -1; display: flex; align-items: center; gap: .4rem; overflow-wrap: anywhere; }
   .palette-swatch-title input { width: 2rem; height: 1.6rem; padding: .1rem; flex: none; }
   .palette-swatch-title button { margin-left: auto; }

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { resolveBoardLocale, type BoardLocale } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
+import { translator } from '../src/i18n';
 import { createBridgeHandler } from './local-bridge';
 import { agentPromptInput, draftInput, getBoardStateDescription, isMossLayout, isRegionalLayout, openBoardDescription, pushDraftDescription, StateStore, syncPromptDescription, type BoardState } from './state-store';
 
@@ -93,20 +94,30 @@ function nativeTool<S extends z.ZodType>(
 }
 
 function summarize(state: BoardState, note?: string): ToolOutput {
-  const english = resolveBoardLocale(state.document.locale) === 'en';
+  const locale = resolveBoardLocale(state.document.locale);
+  const english = locale === 'en';
+  const t = translator(locale);
   const context = buildSemanticContext(state.document);
   const summary = context.length > 12_000
     ? `${context.slice(0, 12_000)}\n\n${english ? '…Call get_board_state for the full semantic context.' : '…完整语义稿可通过 get_board_state 获取。'}`
     : context;
   return {
     revision: state.revision,
-    text: [english ? `Board revision ${state.revision}` : `画板版本 ${state.revision}`, summary, note].filter(Boolean).join('\n\n'),
+    text: [
+      english ? `Board revision ${state.revision}` : `画板版本 ${state.revision}`,
+      t('layoutRevision', state.layoutRevision ?? 0),
+      summary,
+      state.document.critique.sourceContext?.basedOnOlderLayout && t('stalePromptLayout'),
+      note,
+    ].filter(Boolean).join('\n\n'),
   };
 }
 
 function readBoard(store: StateStore, includeImage: boolean): ToolOutput {
   const state = store.state;
-  const english = resolveBoardLocale(state.document.locale) === 'en';
+  const layoutRevision = store.markAgentReadLayout(state.layoutRevision ?? 0);
+  const locale = resolveBoardLocale(state.document.locale);
+  const english = locale === 'en';
   const t = (zh: string, en: string) => english ? en : zh;
   const files = [
     { label: t('工程状态', 'Board project state'), path: store.statePath },
@@ -122,6 +133,8 @@ function readBoard(store: StateStore, includeImage: boolean): ToolOutput {
   ];
   const lines = [
     buildSemanticContext(state.document),
+    '',
+    translator(locale)('layoutRevision', layoutRevision),
     '',
     `### ${t(`落盘文件（版本 ${state.revision}）`, `Saved files (revision ${state.revision})`)}`,
     ...files.map(({ label, path, missing }) => `- ${label}${t('：', ': ')}${path ?? t('尚未落盘', 'not written')}${path && !existsSync(path) ? missing ?? t('（尚未落盘）', ' (not written)') : ''}`),
@@ -143,10 +156,13 @@ export function createDshRuntime(options: DshRuntimeOptions) {
   });
   const getLocale = () => resolveBoardLocale(store.state.document.locale);
   const tools = [
-    nativeTool('open_atelier_board', openBoardDescription, openInput, ({ mode }) =>
-      summarize(store.setMode(mode), getLocale() === 'en'
+    nativeTool('open_atelier_board', openBoardDescription, openInput, ({ mode }) => {
+      const state = store.setMode(mode);
+      store.markAgentReadLayout(state.layoutRevision ?? 0);
+      return summarize(state, resolveBoardLocale(state.document.locale) === 'en'
         ? 'Open or edit the board from the Atelier Board panel in the DSH sidebar.'
-        : '画板位于 DSH 左侧栏「Atelier Board」面板，用户可随时点击侧栏直接打开或编辑。'), getLocale),
+        : '画板位于 DSH 左侧栏「Atelier Board」面板，用户可随时点击侧栏直接打开或编辑。');
+    }, getLocale),
     nativeTool('get_board_state', getBoardStateDescription, readInput, ({ includeImage = true }) =>
       readBoard(store, includeImage), getLocale),
     nativeTool('push_draft_to_board', pushDraftDescription, pushInput, input =>

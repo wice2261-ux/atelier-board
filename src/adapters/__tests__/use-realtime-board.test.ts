@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createInitialDocument, type AtelierBoardDocument, type ReferenceAsset } from '../../core/schema';
+import { createInitialDocument, type AtelierBoardDocument, type DraftElement, type ReferenceAsset } from '../../core/schema';
 import { buildSubmissionContent } from '../mcp-app';
 import { connectLiveBridge } from '../live-bridge';
 import { connectMcpApp } from '../mcp-app';
-import { SyncPayloadTooLargeError, UNCHANGED_IMAGE_REF, type RealtimeChannel, type RealtimeState } from '../port';
+import { SyncConflictError, SyncPayloadTooLargeError, UNCHANGED_IMAGE_REF, type RealtimeChannel, type RealtimeState } from '../port';
 import { restoreRemoteImages, useRealtimeBoard } from '../use-realtime-board';
 
 describe('远端画板图片缓存', () => {
@@ -165,6 +165,63 @@ describe('实时画板连接和快照同步', () => {
     expect(board.pushState).toHaveBeenCalledWith(expect.objectContaining(edit), {
       baseRevision: 1, annotatedPngBase64: 'AA==', referenceSheetPngBase64: undefined,
     });
+  });
+
+
+  it.each([false, true])('提示词回写保留本地未同步位置，冲突拉取=%s', async afterConflict => {
+    const layer: DraftElement = {
+      id: 'box', label: '主体', caption: '', kind: 'subject', bbox: [32, 32, 128, 128], locked: false, zIndex: 1,
+    };
+    const document = createInitialDocument(undefined, 'en');
+    document.draftElements = [layer];
+    const imageHash = 'initial-image';
+    const imageDataUrl = 'data:image/png;base64,AA==';
+    document.critique.imageDataUrl = imageDataUrl;
+    const board = fixture({ revision: 1, layoutRevision: 1, document, imageHash });
+    board.render();
+    await vi.advanceTimersByTimeAsync(0);
+    board.render();
+    const moved: DraftElement = { ...layer, bbox: [160, 64, 256, 160] };
+    board.edit({ draftElements: [moved] });
+    board.render();
+
+    const sourceContext = { source: 'atelier-ai' as const, positivePrompt: 'Prompt for the first composition' };
+    const incoming = structuredClone(document);
+    incoming.locale = 'zh';
+    incoming.critique = {
+      ...incoming.critique,
+      imageDataUrl: afterConflict ? imageDataUrl : UNCHANGED_IMAGE_REF,
+      round: 2,
+      sourceContext,
+    };
+    board.pullState.mockResolvedValueOnce({ revision: 2, layoutRevision: 1, document: incoming, imageHash });
+    if (afterConflict) {
+      board.pushState.mockRejectedValueOnce(new SyncConflictError('en'));
+      await vi.advanceTimersByTimeAsync(400);
+    } else {
+      board.notify(2);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    expect(board.replace).toHaveBeenLastCalledWith(expect.objectContaining({
+      draftElements: [moved], locale: 'en', critique: expect.objectContaining({
+        imageDataUrl, round: 2, sourceContext: { ...sourceContext, basedOnOlderLayout: true },
+      }),
+    }), {
+      overwroteLocalEdits: false, mergedPrompt: true,
+      promptMatchedDocument: expect.objectContaining({ draftElements: [layer], locale: 'zh' }),
+    });
+    board.pushState.mockClear();
+    board.pushState.mockResolvedValueOnce({ revision: 3, layoutRevision: 2 });
+    board.render();
+    await vi.advanceTimersByTimeAsync(399);
+    expect(board.pushState).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(board.pushState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      draftElements: [moved], locale: 'en', critique: expect.objectContaining({
+        imageDataUrl: UNCHANGED_IMAGE_REF, sourceContext: { ...sourceContext, basedOnOlderLayout: true },
+      }),
+    }), expect.objectContaining({ baseRevision: 2, annotatedPngBase64: 'AA==' }));
   });
 
   it('收到过期标记时补传标注图，状态查询可以省略文档', async () => {

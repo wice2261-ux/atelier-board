@@ -1,12 +1,13 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, Eye, EyeOff, LockKeyhole, LockKeyholeOpen, MousePointer2, Plus, Trash2, Upload, X } from 'lucide-react';
-import { boardBoxTools, boardTools, colors, critiqueOpShortLabel, critiqueOps, draftKinds, sketchColors, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
+import { boardBoxTools, boardTools, colors, critiqueOpShortLabel, critiqueOps, draftKinds, isSketchTool, sketchColors, vectorColors, vectorKinds, type Tool } from '../canvas/geometry';
 import { useLocale } from '../i18n/react';
 import { MAX_REFERENCE_ASSETS, SKETCH_KIND_KEYS, referenceRoleShortLabel, suggestionSeverityLabel, draftKindLabel, critiqueOpLabel, sketchKindLabel, vectorKindLabel, draftOrder, openItems, type AtelierBoardDocument,
   type ReferenceAsset, type ReferenceRole, type VectorKind } from '../core/schema';
 import type { BoardSelection } from '../canvas/Stage';
 import type { UpdateDocument } from './Inspector';
 import { removeBoardBox } from './board-objects';
+import type { UiMode } from './ui-mode';
 
 type ReferenceActions = {
   loadingReferences: boolean;
@@ -81,10 +82,11 @@ export function changeReviewRound(doc: AtelierBoardDocument, delta: number): Ate
   return { ...doc, critique: { ...critique, round, suggestions: delta > 0 ? undefined : critique.suggestions } };
 }
 
-export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underlayOpacity,
+export function Sidebar({ doc, tool, uiMode = 'pro', selected, ghost, opacity, underlay, underlayOpacity,
   setTool, select, setGhost, setOpacity, setUnderlay, setUnderlayOpacity, image, update, onAcceptSuggestion, onDismissSuggestion, onAcceptAllSuggestions, onClearSuggestions, ...referenceActions }: ReferenceActions & {
   doc: AtelierBoardDocument;
   tool: Tool;
+  uiMode?: UiMode;
   selected: BoardSelection | null;
   ghost: boolean;
   opacity: number;
@@ -111,6 +113,10 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
   const numbers = new Map(openItems(doc).map((item, index) => [item.id, index + 1]));
   const references = doc.references ?? [];
   const referenceCodes = new Map(references.map(asset => [asset.id, asset.code]));
+  const [moreToolsOpen, setMoreToolsOpen] = useState(() => isSketchTool(tool));
+  useEffect(() => {
+    if (uiMode === 'simple' && isSketchTool(tool)) setMoreToolsOpen(true);
+  }, [tool, uiMode]);
 
   function changeRound(delta: number) {
     update(current => changeReviewRound(current, delta));
@@ -126,6 +132,13 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
       return { ...current, draftElements: ordered.map((layer, rank) => ({ ...layer, zIndex: rank + 1 })) };
     });
   }
+
+  const referenceStrip = <ReferenceStrip references={references} {...referenceActions} />;
+  const sketchTools = <div className="tools-list sketch-tools" role="group" aria-label={t('sketchTools')}>
+    {SKETCH_KIND_KEYS.map(kind => <button key={kind} type="button" aria-pressed={tool === kind} onClick={() => setTool(kind)}>
+      <span className="tool-dot" style={{ color: sketchColors[kind] }} />{sketchKindLabel(kind, locale)} <kbd>{kind === 'flow' ? 'F' : 'C'}</kbd>
+    </button>)}
+  </div>;
 
   return <aside className="sidebar" aria-label={draft ? t('toolsLayers') : t('toolsCritique')}>
     <section className="panel-section">
@@ -151,14 +164,17 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
         })}
       </div>
     </section>
-    <section className="panel-section">
+    {uiMode === 'pro' ? <section className="panel-section">
       <h2>{t('sketchTools')}</h2>
-      <div className="tools-list sketch-tools">
-        {SKETCH_KIND_KEYS.map(kind => <button key={kind} type="button" aria-pressed={tool === kind} onClick={() => setTool(kind)}>
-          <span className="tool-dot" style={{ color: sketchColors[kind] }} />{sketchKindLabel(kind, locale)} <kbd>{kind === 'flow' ? 'F' : 'C'}</kbd>
-        </button>)}
-      </div>
-    </section>
+      {sketchTools}
+    </section> : <>
+      {referenceStrip}
+      <details className="panel-section more-tools" open={moreToolsOpen}
+        onToggle={event => setMoreToolsOpen(event.currentTarget.open)}>
+        <summary>{t('moreTools')}</summary>
+        {sketchTools}
+      </details>
+    </>}
     {!draft && <section className="panel-section inspector-fields">
       <h2>{t('critiqueBase')}</h2>
       <div className="round-controls">
@@ -187,7 +203,7 @@ export function Sidebar({ doc, tool, selected, ghost, opacity, underlay, underla
           onChange={event => setUnderlayOpacity(event.target.valueAsNumber / 100)} />
       </label>
     </section>}
-    <ReferenceStrip references={references} {...referenceActions} />
+    {uiMode === 'pro' && referenceStrip}
     {!draft && !!doc.critique.suggestions?.length && <section className="panel-section suggestion-panel">
       <header className="v040-row">
         <h2>{t('aiSuggestions')} <span className="count-badge">{doc.critique.suggestions.length}</span></h2>

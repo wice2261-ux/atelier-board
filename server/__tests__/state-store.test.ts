@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
 import { parseDocument } from '../../src/adapters/clipboard-file';
-import { CRITIQUE_SOURCE_ORIGINS, createInitialDocument, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
+import { CRITIQUE_SOURCE_ORIGINS, createInitialDocument, hasLayoutChanged, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
 import { createPromptHistoryEntry } from '../../src/core/prompt-history';
 import { buildSemanticContext } from '../../src/core/semantic-lens';
 import { agentPromptInput, draftInput, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput } from '../state-store';
@@ -85,7 +85,8 @@ describe('画板状态存储', () => {
     store.sync({ document: { ...document, critique: { ...document.critique, items: [item] },
       vectors: [{ ...document.vectors![0], toAnchor: anchor }] } }, 'test');
     const mossJson = JSON.stringify({ width: 128, height: 192, items: [{ label: '新版', caption: '新版', bbox: [0, 0, 16, 16] }] });
-    const next = (replacement === 'blueprint' ? store.syncPromptFromAgent({ positivePrompt: mossJson })
+    const next = (replacement === 'blueprint'
+      ? store.syncPromptFromAgent({ positivePrompt: mossJson, basedOnLayoutRevision: store.markAgentReadLayout() })
       : store.pushDraft(replacement === 'mossJson' ? { mossJson } : { elements: [], canvas: { width: 128, height: 192 } })).document;
     expect(next.canvas).toMatchObject({ width: 128, height: 192 });
     expect(next.camera).toEqual({ lens: 'telephoto', horizon: camera.horizon });
@@ -911,6 +912,79 @@ describe('画板状态存储', () => {
       { ...document.critique.items[0], status: 'resolved' }, document.critique.items[1],
     ]);
     expect(new StateStore(dataDir).state.document.critique.items).toEqual(state.document.critique.items);
+  });
+
+  it('独立记录布局变更并持久化，语言、模型预设和补传 PNG 只更新总版本', () => {
+    const store = new StateStore(dataDir);
+    const start = store.pushDraft({ elements });
+    expect(start.layoutRevision).toBe(1);
+    const save = (edit: Partial<typeof start.document> = {}, annotatedPngBase64?: string) =>
+      store.sync({ document: { ...store.state.document, ...edit }, annotatedPngBase64 }, 'user');
+    expect(save({ locale: 'en' })).toMatchObject({ revision: 2, layoutRevision: 1 });
+    expect(save({ promptProfile: { targetModel: 'flux', promptLanguage: 'en' } })).toMatchObject({ revision: 3, layoutRevision: 1 });
+    expect(save({}, pngBase64)).toMatchObject({ revision: 4, layoutRevision: 1, annotatedPngStale: false });
+    expect(save({ draftElements: start.document.draftElements.map(element => ({ ...element, bbox: [12, 14, 34, 36] })) }).layoutRevision).toBe(2);
+    expect(save({ palette: { key: 'low-key', swatches: [{ hex: '#335577', role: 'dominant' }] } }).layoutRevision).toBe(3);
+    expect(save({ camera: { lens: 'wide' } }).layoutRevision).toBe(4);
+    expect(new StateStore(dataDir).state).toMatchObject({ revision: 7, layoutRevision: 4 });
+  });
+
+  it('隐式旧版本保存 MOSS 提示词，同时保留用户的新布局与评审框', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ elements, vectors: [vector], summary: { caption: '本地构图' } });
+    const beforeRead = readFileSync(store.statePath, 'utf8');
+    expect(store.markAgentReadLayout()).toBe(1);
+    expect(readFileSync(store.statePath, 'utf8')).toBe(beforeRead);
+    const item: CritiqueItem = { id: 'moved-item', op: 'fix', label: '边缘', comment: '', actualBbox: [24, 32, 60, 72], status: 'open' };
+    const moved = store.sync({ document: {
+      ...document, draftElements: [{ ...document.draftElements[0], bbox: [24, 32, 60, 72] }, document.draftElements[1]],
+      critique: { ...document.critique, items: [item], strategy: 'reference-remix' },
+    } }, 'user');
+    const positivePrompt = JSON.stringify({
+      width: 128, height: 192, summary: { meta: ['旧构图'], caption: '旧构图' },
+      items: [{ label: '旧位置', caption: '', bbox: [0, 0, 16, 16] }],
+    });
+    const synced = store.syncPromptFromAgent({ positivePrompt, advanceRound: true, markItemsResolved: true });
+    expect(synced).toMatchObject({ revision: moved.revision + 1, layoutRevision: moved.layoutRevision });
+    expect(hasLayoutChanged(moved.document, synced.document)).toBe(false);
+    expect(synced.document.critique.sourceContext).toMatchObject({ positivePrompt, basedOnOlderLayout: true, hasMossLayout: true });
+    expect(synced.document.critique.history?.at(-1)).toMatchObject({ positivePrompt, round: 2 });
+    expect(synced.document.critique.history?.at(-1)).not.toHaveProperty('basedOnOlderLayout');
+    expect(new StateStore(dataDir).state.document.critique.sourceContext?.basedOnOlderLayout).toBe(true);
+    expect(store.syncPromptFromAgent({ positivePrompt }).document.critique.sourceContext?.basedOnOlderLayout).toBe(true);
+  });
+
+  it('显式版本优先于最近读取，当前版本可清除陈旧标记并刷新 MOSS 蓝图', () => {
+    const store = new StateStore(dataDir);
+    const pushed = store.pushDraft({ elements });
+    const positivePrompt = JSON.stringify({ width: 128, height: 192, items: [{ label: 'MOSS', bbox: [0, 0, 16, 16] }] });
+    expect(store.syncPromptFromAgent({ positivePrompt: '构图提示词' }).layoutRevision).toBe(pushed.layoutRevision);
+    const stale = store.syncPromptFromAgent({ positivePrompt, basedOnLayoutRevision: 0 });
+    expect(stale.document.critique.sourceContext?.basedOnOlderLayout).toBe(true);
+    expect(hasLayoutChanged(pushed.document, stale.document)).toBe(false);
+    const fresh = store.syncPromptFromAgent({ positivePrompt, basedOnLayoutRevision: pushed.layoutRevision });
+    expect(fresh.layoutRevision).toBe(2);
+    expect(fresh.document.critique.sourceContext).not.toHaveProperty('basedOnOlderLayout');
+    expect(fresh.document.draftElements[0].label).toBe('MOSS');
+    expect(fresh.document.canvas).toMatchObject({ width: 128, height: 192 });
+    const followUp = store.syncPromptFromAgent({ positivePrompt: '延续新构图' });
+    expect(followUp.layoutRevision).toBe(fresh.layoutRevision);
+    expect(followUp.document.critique.sourceContext).not.toHaveProperty('basedOnOlderLayout');
+  });
+
+  it('旧版存档的布局版本从零开始，读取时保留既有画板版本', () => {
+    const originalStore = new StateStore(dataDir);
+    const legacy = originalStore.pushDraft({ elements });
+    const { layoutRevision: _layoutRevision, ...legacyState } = legacy;
+    writeFileSync(originalStore.statePath, JSON.stringify(legacyState));
+    const store = new StateStore(dataDir);
+    expect(store.state).toMatchObject({ revision: legacy.revision, layoutRevision: 0, document: { schemaVersion: '0.1' } });
+    expect(store.state.document.draftElements).toEqual(legacy.document.draftElements);
+    expect(store.markAgentReadLayout()).toBe(0);
+    expect(JSON.parse(readFileSync(store.statePath, 'utf8'))).not.toHaveProperty('layoutRevision');
+    const next = store.sync({ document: { ...legacy.document, summary: { ...legacy.document.summary, caption: '已调整' } } }, 'user');
+    expect(next).toMatchObject({ revision: legacy.revision + 1, layoutRevision: 1 });
+    expect(JSON.parse(readFileSync(store.statePath, 'utf8'))).toMatchObject({ layoutRevision: 1 });
   });
 
   it('默认覆盖已有蓝图、更新摘要与输出意图，显式关闭时跳过', () => {

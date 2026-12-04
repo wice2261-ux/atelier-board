@@ -40,7 +40,7 @@ function positiveInteger(value: unknown) {
   return finite(value) && Number.isSafeInteger(value) && value > 0;
 }
 
-type PromptFields = Omit<CritiqueSourceContext, 'hasMossLayout'>;
+type PromptFields = Omit<CritiqueSourceContext, 'hasMossLayout' | 'basedOnOlderLayout'>;
 
 const promptKeys = [
   'source', 'positivePrompt', 'negativePrompt', 'model', 'sampler', 'scheduler',
@@ -75,12 +75,15 @@ function validPromptFields(context: Record<string, unknown>): context is Record<
 
 function parseSourceContext(value: unknown, t: ReturnType<typeof translator>): CritiqueSourceContext {
   const context = record(value, t);
-  if (!validPromptFields(context) || (context.hasMossLayout !== undefined && typeof context.hasMossLayout !== 'boolean')) {
+  if (!validPromptFields(context)
+    || (context.hasMossLayout !== undefined && typeof context.hasMossLayout !== 'boolean')
+    || (context.basedOnOlderLayout !== undefined && typeof context.basedOnOlderLayout !== 'boolean')) {
     throw new Error(t('invalidSource'));
   }
   return {
     ...cleanPromptFields(context),
     ...(context.hasMossLayout !== undefined && { hasMossLayout: context.hasMossLayout }),
+    ...(context.basedOnOlderLayout !== undefined && { basedOnOlderLayout: context.basedOnOlderLayout }),
   };
 }
 
