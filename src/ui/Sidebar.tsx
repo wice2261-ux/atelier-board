@@ -6,6 +6,7 @@ import { MAX_REFERENCE_ASSETS, SKETCH_KIND_KEYS, referenceRoleShortLabel, sugges
   type ReferenceAsset, type ReferenceRole, type VectorKind } from '../core/schema';
 import type { BoardSelection } from '../canvas/Stage';
 import type { UpdateDocument } from './Inspector';
+import { LayoutComparisonCard, type LayoutComparisonCardProps } from './LayoutComparisonCard';
 import { removeBoardBox } from './board-objects';
 import type { UiMode } from './ui-mode';
 
@@ -79,11 +80,36 @@ export function changeReviewRound(doc: AtelierBoardDocument, delta: number): Ate
   const { critique } = doc;
   const round = Math.max(1, critique.round + delta);
   if (round === critique.round) return doc;
-  return { ...doc, critique: { ...critique, round, suggestions: delta > 0 ? undefined : critique.suggestions } };
+  return { ...doc, critique: {
+    ...critique, round, ...(delta > 0 && { suggestions: undefined, suggestionsMeta: undefined }),
+  } };
+}
+
+type StaleSuggestionsActions = {
+  comparison?: LayoutComparisonCardProps;
+  regenerating: boolean;
+  onRegenerate: () => void;
+  onRevert?: () => void;
+  onDismiss: () => void;
+};
+
+function StaleSuggestionsBanner({ comparison, regenerating, onRegenerate, onRevert, onDismiss }: StaleSuggestionsActions) {
+  const { t } = useLocale();
+  return <div className="stale-prompt-banner stale-suggestions-banner" role="status">
+    <strong>{t('staleSuggestionsTitle')}</strong>
+    <p>{t('staleSuggestionsDesc')}</p>
+    {comparison && <LayoutComparisonCard {...comparison} compact />}
+    <div className="stale-prompt-actions">
+      <button type="button" className="action-btn" disabled={regenerating} onClick={onRegenerate}>{t('staleSuggestionsRegenerate')}</button>
+      <button type="button" className="action-btn" disabled={!onRevert} onClick={onRevert}>{t('revertMove')}</button>
+      <button type="button" className="action-btn" onClick={onDismiss}>{t('staleSuggestionsDismiss')}</button>
+    </div>
+  </div>;
 }
 
 export function Sidebar({ doc, tool, uiMode = 'pro', selected, ghost, opacity, underlay, underlayOpacity,
-  setTool, select, setGhost, setOpacity, setUnderlay, setUnderlayOpacity, image, update, onAcceptSuggestion, onDismissSuggestion, onAcceptAllSuggestions, onClearSuggestions, ...referenceActions }: ReferenceActions & {
+  setTool, select, setGhost, setOpacity, setUnderlay, setUnderlayOpacity, image, update, onAcceptSuggestion, onDismissSuggestion, onAcceptAllSuggestions, onClearSuggestions,
+  staleSuggestionsActions, ...referenceActions }: ReferenceActions & {
   doc: AtelierBoardDocument;
   tool: Tool;
   uiMode?: UiMode;
@@ -104,6 +130,7 @@ export function Sidebar({ doc, tool, uiMode = 'pro', selected, ghost, opacity, u
   onDismissSuggestion: (id: string) => void;
   onAcceptAllSuggestions: () => void;
   onClearSuggestions: () => void;
+  staleSuggestionsActions: StaleSuggestionsActions;
 }) {
   const { locale, t } = useLocale();
   const draft = doc.mode === 'draft';
@@ -212,6 +239,7 @@ export function Sidebar({ doc, tool, uiMode = 'pro', selected, ghost, opacity, u
           <button className="action-btn" onClick={onClearSuggestions}>{t('clearSuggestions')}</button>
         </div>
       </header>
+      {doc.critique.suggestionsMeta?.basedOnOlderLayout === true && <StaleSuggestionsBanner {...staleSuggestionsActions} />}
       {doc.critique.suggestions.map(({ id, op, label, severity }) => <div className="suggestion-row" key={id}
         data-selected={selected?.kind === 'suggestion' && selected.id === id}>
         <button className="row-title suggestion-title" onClick={() => select({ kind: 'suggestion', id })}

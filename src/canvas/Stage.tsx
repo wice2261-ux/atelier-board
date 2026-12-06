@@ -6,11 +6,12 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { clampBBox, clampPoint, draftOrder, effectiveCritiqueStrategy, normalizeBBox, normalizeRotation, openItems, rotatedBBoxBounds, snapValue,
-  type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CompositionGuide, type ReferenceClipBinding } from '../core/schema';
+  type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CompositionGuide, type LayoutSnapshotPreview, type ReferenceClipBinding } from '../core/schema';
 import { facingIndicatorGeometry, horizonColor, horizonDragUpdate, horizonLabel, horizonLineGeometry,
-  isSketchTool, moveSketchPoints, sketchColors, sketchSvgPath, sketchTipHead, type HorizonHandle, annotationBadgeUnit, badgeMetrics, boxCenter, boxRect, critiqueOpShortLabel, colors, draftKinds, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
+  isSketchTool, moveSketchPoints, sketchColors, sketchSvgPath, sketchTipHead, type HorizonHandle, annotationBadgeUnit, badgeMetrics, boxCenter, boxRect, boxTransform, critiqueOpShortLabel, colors, draftKinds, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
   isVectorTool, moveArrow, moveFreeBBox, moveVector, placeBadge, resizeRotatedBox, rotatePoint, vectorBadgeAnchor, vectorColors, vectorKinds,
   type Point, type Tool, type VectorEndpoints } from './geometry';
+import { OldLayoutOverlay } from './OldLayoutOverlay';
 import { VectorArrow } from './VectorArrow';
 
 export type BoardSelection = { kind: 'layer' | 'item' | 'vector' | 'sketch' | 'suggestion'; id: string };
@@ -51,6 +52,7 @@ interface StageProps {
   guide?: CompositionGuide;
   ghostOpacity: number;
   underlayOpacity?: number;
+  oldLayoutOverlay?: LayoutSnapshotPreview | null;
   onSelect: (selection: BoardSelection | null) => void;
   onCreate: (box: BBoxXYXY) => void;
   onEdit: (id: string, part: BoxPart, box: BBoxXYXY, rotation?: number) => void;
@@ -61,12 +63,6 @@ interface StageProps {
   onEditSketch?: (id: string, points: Point[]) => void;
   onEditVector: (id: string, patch: Partial<BoardVector>) => void;
   onImage: (file: File) => void;
-}
-
-function boxTransform(box: BBoxXYXY, rotation?: number): string | undefined {
-  if (!rotation) return;
-  const [cx, cy] = boxCenter(box);
-  return `rotate(${rotation} ${cx} ${cy})`;
 }
 
 function CompositionGuides({ guide, width, height, unit }: { guide: CompositionGuide; width: number; height: number; unit: number }) {
@@ -88,7 +84,7 @@ function CompositionGuides({ guide, width, height, unit }: { guide: CompositionG
   </g>;
 }
 
-export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none', ghostOpacity, underlayOpacity = 0,
+export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none', ghostOpacity, underlayOpacity = 0, oldLayoutOverlay,
   onSelect, onCreate, onEdit, onCreateVector, onEditVector, onImage, onEditCamera, onSketchRejected, onCreateSketch, onEditSketch }: StageProps) {
   const { locale, t } = useLocale();
   const svg = useRef<SVGSVGElement>(null);
@@ -711,6 +707,10 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
         })}
         {!showTarget && preview?.type === 'vector' && preview.id === null && isVectorTool(tool) &&
           <VectorArrow vector={{ kind: tool, from: preview.from, to: preview.to }} unit={unit} />}
+        {oldLayoutOverlay && <OldLayoutOverlay older={oldLayoutOverlay} canvas={doc.canvas} unit={unit}
+          clipPath={`url(#${uid}canvas)`} currentBoxes={new Map(isDraft
+            ? draftFrames.map(({ layer, edit }) => [layer.id, edit.box])
+            : doc.critique.items.map(item => [item.id, displayed(item.id, 'actual', item.actualBbox, item.actualRotation).box]))} />}
       </g>
     </svg>
     <div className="stage-controls">

@@ -15,19 +15,22 @@ type ImageCache = KnownImageHashes & Pick<AtelierBoardDocument['critique'], 'ima
   references?: ReadonlyMap<string, string>;
 };
 
+export type RemotePromptMerge = {
+  remote: AtelierBoardDocument;
+  base: AtelierBoardDocument;
+  baseLayoutRevision?: number;
+};
+
 export type RemoteReplaceMeta = {
   overwroteLocalEdits: boolean;
   mergedPrompt?: true;
+  promptMerge?: RemotePromptMerge;
   promptMatchedDocument?: AtelierBoardDocument;
 };
 
 function canonical(value: unknown) {
   return JSON.stringify(value, (_key, entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
     ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right))) : entry);
-}
-
-function promptMetadata({ critique: { sourceContext, history, round, suggestions } }: AtelierBoardDocument) {
-  return { sourceContext, history, round, suggestions };
 }
 
 function isEmptyInitialState({ revision, document }: RealtimeState) {
@@ -97,7 +100,9 @@ export function useRealtimeBoard(
   const [status, setStatus] = useState<'remoteReadFailed' | 'autoSyncing' | 'autoSyncFailed' | 'syncPayloadTooLarge' | Date>();
   const [submitting, setSubmitting] = useState(false);
   const [bridgeUrl, setBridgeUrl] = useState<string>();
+  const [layoutRevision, setLayoutRevision] = useState<number>();
   const revision = useRef(-1);
+  const layoutRevisionRef = useRef<number | undefined>(undefined);
   const remoteLocale = useRef<BoardLocale | undefined>(undefined);
   const syncedImage = useRef<string | undefined>(undefined);
   const syncedTargetImage = useRef<string | undefined>(undefined);
@@ -125,12 +130,18 @@ export function useRealtimeBoard(
     annotatedPngStale.current = stale;
   }, []);
 
+  const updateLayoutRevision = useCallback((next: number | undefined) => {
+    layoutRevisionRef.current = next;
+    setLayoutRevision(next);
+  }, []);
+
   const markSynced = useCallback((receipt: RealtimeReceipt, document: AtelierBoardDocument) => {
     revision.current = receipt.revision;
     remoteLocale.current = document.locale;
     updateAnnotatedPngStale(receipt.annotatedPngStale);
     referenceSheetStale.current = receipt.referenceSheetStale ?? false;
     accepted.current = document;
+    updateLayoutRevision(receipt.layoutRevision);
     if (document.critique.imageDataUrl !== syncedImage.current) imageHashes.current.knownImageHash = undefined;
     if (document.critique.targetImageDataUrl !== syncedTargetImage.current) imageHashes.current.knownTargetImageHash = undefined;
     syncedImage.current = document.critique.imageDataUrl;
@@ -143,7 +154,7 @@ export function useRealtimeBoard(
     syncedReferences.current = nextReferences;
     if (!nextReferences.size) referenceSheet.current = undefined;
     setStatus(new Date());
-  }, [updateAnnotatedPngStale]);
+  }, [updateAnnotatedPngStale, updateLayoutRevision]);
 
   const acceptRemote = useCallback((state: RealtimeState, afterConflict = false) => {
     if (!afterConflict && state.revision < revision.current) return;
@@ -152,12 +163,15 @@ export function useRealtimeBoard(
     const overwroteLocalEdits = current.current !== (accepted.current ?? initialDocRef.current);
     if (firstConnection && overwroteLocalEdits && isEmptyInitialState(state)) {
       revision.current = state.revision;
+      updateLayoutRevision(state.layoutRevision);
+      accepted.current = state.document;
       remoteLocale.current = state.document?.locale;
       updateAnnotatedPngStale(state.annotatedPngStale);
       referenceSheetStale.current = state.referenceSheetStale ?? false;
       return;
     }
     if (!state.document || (!afterConflict && state.revision === revision.current)) {
+      if (state.revision === revision.current && state.layoutRevision !== undefined) updateLayoutRevision(state.layoutRevision);
       updateAnnotatedPngStale(state.annotatedPngStale);
       referenceSheetStale.current = state.referenceSheetStale ?? false;
       return;
@@ -167,27 +181,41 @@ export function useRealtimeBoard(
       references: syncedReferences.current,
     });
     const previous = accepted.current;
-    const mergePrompt = !firstConnection && previous !== undefined && hasLayoutChanged(previous, current.current)
-      && !hasLayoutChanged(previous, incoming) && canonical(promptMetadata(previous)) !== canonical(promptMetadata(incoming));
-    const selectedLocale = current.current.locale;
+    const baseLayoutRevision = layoutRevisionRef.current;
     const source = incoming.critique.sourceContext;
+    const promptChanged = previous && (
+      canonical(previous.critique.sourceContext) !== canonical(source)
+      || canonical(previous.critique.history) !== canonical(incoming.critique.history)
+    );
+    const suggestionsChanged = previous && canonical(previous.critique.suggestions) !== canonical(incoming.critique.suggestions);
+    const suggestionsMetaChanged = previous && canonical(previous.critique.suggestionsMeta) !== canonical(incoming.critique.suggestionsMeta);
+    // 建议单独推回时服务端可能自动打开评审，本地仍需保留尚未同步的构图。
+    const suggestionModeSwitch = suggestionsChanged && previous?.mode === 'draft' && incoming.mode === 'critique';
+    const comparable = suggestionModeSwitch ? { ...incoming, mode: 'draft' as const } : incoming;
+    const promptMerge: RemotePromptMerge | undefined = !firstConnection && previous !== undefined
+      && (promptChanged || suggestionsChanged || suggestionsMetaChanged || previous.critique.round !== incoming.critique.round)
+      && !hasLayoutChanged(previous, comparable) && hasLayoutChanged(previous, current.current)
+      ? { remote: incoming, base: previous, baseLayoutRevision } : undefined;
+    const selectedLocale = current.current.locale;
     const localized = !firstConnection && selectedLocale && incoming.locale !== selectedLocale
       ? { ...incoming, locale: selectedLocale } : incoming;
-    // 并入纯提示词回写时，以远端文档为同步基线，让防抖任务继续保存本地布局。
-    const document = mergePrompt ? mergeRemotePromptIntoLocalLayout(current.current, incoming) : localized;
+    // 并入回写时，以远端文档为同步基线，让防抖任务继续保存本地布局。
+    const document = promptMerge
+      ? mergeRemotePromptIntoLocalLayout(current.current, incoming, promptMerge.base, baseLayoutRevision) : localized;
     remoteGeneration.current++;
     current.current = document;
-    markSynced(state, mergePrompt ? incoming : document);
+    markSynced(state, promptMerge ? incoming : document);
     remoteLocale.current = incoming.locale;
     imageHashes.current = {
       knownImageHash: incoming.critique.imageDataUrl ? state.imageHash : undefined,
       knownTargetImageHash: incoming.critique.targetImageDataUrl ? state.targetImageHash : undefined,
       knownReferenceHashes: incoming.references?.length ? state.referenceHashes : undefined,
     };
-    replace(document, mergePrompt
-      ? { overwroteLocalEdits: false, mergedPrompt: true, ...(source && !source.basedOnOlderLayout && { promptMatchedDocument: incoming }) }
+    replace(document, promptMerge
+      ? { overwroteLocalEdits: false, mergedPrompt: true, promptMerge,
+        ...(promptChanged && source && !source.basedOnOlderLayout && { promptMatchedDocument: incoming }) }
       : { overwroteLocalEdits });
-  }, [markSynced, replace, updateAnnotatedPngStale]);
+  }, [markSynced, replace, updateAnnotatedPngStale, updateLayoutRevision]);
 
   const toWireDocument = useCallback((document: AtelierBoardDocument): AtelierBoardDocument => {
     if (revision.current < 0) return document;
@@ -358,5 +386,8 @@ export function useRealtimeBoard(
   const statusText = status instanceof Date
     ? t('liveSynced', status.toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', { hour12: false }))
     : status ? t(status) : '';
-  return { channel, status: statusText, submitting, submit, bridgeUrl };
+  // 本地几何尚未确认时，最新服务端版本号只代表已同步的画布。
+  const currentLayoutRevision = layoutRevision !== undefined && accepted.current && !hasLayoutChanged(accepted.current, doc)
+    ? layoutRevision : undefined;
+  return { channel, status: statusText, submitting, submit, bridgeUrl, layoutRevision, currentLayoutRevision };
 }

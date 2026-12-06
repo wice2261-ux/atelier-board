@@ -60,9 +60,13 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
     ? `${context.slice(0, maxLength)}\n\n${more}`
     : context;
   const staleBasedOnOldLayout = critique.sourceContext?.basedOnOlderLayout === true;
+  const staleSuggestionsBasedOnOldLayout = Boolean(critique.suggestions?.length) && critique.suggestionsMeta?.basedOnOlderLayout === true;
+  const t = translator(locale);
   const text = [
     summary,
-    staleBasedOnOldLayout && translator(locale)('stalePromptLayout'),
+    staleBasedOnOldLayout && t('stalePromptLayout'),
+    staleSuggestionsBasedOnOldLayout && t(critique.suggestionsMeta?.basedOnLayout
+      ? 'staleSuggestionsLayout' : 'staleSuggestionsLayoutWithoutPreview'),
     bridgeUrl && `Local Bridge: ${bridgeUrl}`,
   ].filter(Boolean).join('\n\n');
   return {
@@ -70,6 +74,7 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
     structuredContent: {
       ...statusOf(state), lastUpdatedAt, bridgeUrl,
       ...(staleBasedOnOldLayout && { staleBasedOnOldLayout }),
+      ...(staleSuggestionsBasedOnOldLayout && { staleSuggestionsBasedOnOldLayout }),
       document: {
         schemaVersion: document.schemaVersion, mode, canvas, outputIntent,
         ...(document.locale && { locale: document.locale }),

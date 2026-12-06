@@ -68,6 +68,7 @@ describe('DeepSeek Harness 原生画板插件', () => {
       expect(runtime.tools).toHaveLength(4);
       const [, , push, sync] = runtime.tools;
       expect(push.parameters).toMatchObject({ properties: {
+        basedOnLayoutRevision: { type: 'integer', description: expect.stringContaining('Minimum: 0') },
         promptProfile: { type: 'object', required: ['targetModel'], properties: {
           targetModel: { type: 'string', enum: ['auto', 'flux', 'qwen-image', 'sdxl-illustrious', 'novelai', 'midjourney', 'custom'] },
           customModel: { type: 'string' },
@@ -126,7 +127,7 @@ describe('DeepSeek Harness 原生画板插件', () => {
   ] as const)('读取后由另一实例移动框位时，DSH 保留新布局并用 $locale 提醒', async ({ locale, versionText, placementNotice }) => {
     const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
     try {
-      const [, read, , sync] = runtime.tools;
+      const [, read, push, sync] = runtime.tools;
       const editor = new StateStore(fixture);
       const seed = editor.state.document;
       const { document } = editor.sync({ document: { ...seed, locale, draftElements: [
@@ -135,14 +136,22 @@ describe('DeepSeek Harness 原生画板插件', () => {
       expect((await read.execute({ includeImage: false })).text).toContain(versionText);
       const draftElements = [{ ...document.draftElements[0], bbox: [64, 48, 112, 96] }];
       const moved = editor.sync({ document: { ...document, draftElements } }, 'editor');
+      const args = { keepMode: true, critiqueSuggestions: [{ op: 'fix', label: 'Subject', bbox: [0, 0, 32, 32] }] };
+      await expect(push.execute({ ...args, basedOnLayoutRevision: -1 })).rejects.toThrow('basedOnLayoutRevision');
+      const proposed = await push.execute({ ...args, basedOnLayoutRevision: 1 });
+      expect(proposed.text).toContain(locale === 'en' ? 'with an earlier layout preview attached.' : '并附带旧版构图对照。');
+      const earlier = { layoutRevision: 1, boxes: [{ id: 'box', bbox: [0, 0, 32, 32] }] };
+      expect(editor.state.document.critique.suggestionsMeta).toMatchObject({
+        basedOnOlderLayout: true, basedOnLayoutRevision: 1, basedOnLayout: earlier,
+      });
       const positivePrompt = JSON.stringify({ width: 128, height: 192, items: [{ label: 'MOSS', bbox: [0, 0, 16, 16] }] });
       await expect(sync.execute({ positivePrompt, basedOnLayoutRevision: -1 })).rejects.toThrow('basedOnLayoutRevision');
       const stale = await sync.execute({ positivePrompt });
       expect(stale.text).toContain(placementNotice);
       expect(editor.state).toMatchObject({ layoutRevision: moved.layoutRevision, document: {
-        draftElements, critique: { sourceContext: { basedOnOlderLayout: true, positivePrompt } },
+        draftElements, critique: { sourceContext: { basedOnOlderLayout: true, positivePrompt, basedOnLayout: earlier } },
       } });
-      const fresh = await sync.execute({ positivePrompt, basedOnLayoutRevision: moved.layoutRevision });
+      const fresh = await sync.execute({ positivePrompt, basedOnLayoutRevision: moved.layoutRevision, advanceRound: true });
       expect(fresh.text).not.toContain(placementNotice);
       expect(editor.state.document.critique.sourceContext).not.toHaveProperty('basedOnOlderLayout');
       expect(editor.state.document.draftElements[0].label).toBe('MOSS');

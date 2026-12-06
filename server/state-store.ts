@@ -20,8 +20,8 @@ import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, isValidRegionStr
   CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_KEYS, MAX_HORIZON_ROLL,
   MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, SHOT_SIZE_KEYS, SKETCH_KIND_KEYS, clampPoint, normalizeFacingYaw,
   CRITIQUE_OP_KEYS, MAX_CRITIQUE_SUGGESTIONS, SUGGESTION_SEVERITY_KEYS, MAX_PALETTE_SWATCHES, isBBoxWithinCanvas, scaleCritiqueSuggestions,
-  PALETTE_KEY_KEYS, PALETTE_ROLE_KEYS, PALETTE_SATURATION_KEYS, hasActivePalette, hasLayoutChanged,
-  type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type BoardVector,
+  PALETTE_KEY_KEYS, PALETTE_ROLE_KEYS, PALETTE_SATURATION_KEYS, buildLayoutSnapshotPreview, hasActivePalette, hasLayoutChanged,
+  type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type BoardVector, type LayoutSnapshotPreview,
   scaleCritiqueItems, type CritiqueItem, type CritiqueSourceContext, type CritiqueSuggestion, type DraftElement } from '../src/core/schema';
 import { buildSemanticContext } from '../src/core/semantic-lens';
 import { translator } from '../src/i18n';
@@ -76,6 +76,8 @@ export const syncPromptDescription = 'Persist a finalized positive/negative imag
   + 'Use this after synthesizing or revising generation prompts; use push_draft_to_board to create/move spatial layout boxes, vectors, palettes, or Critique diagnostic suggestions, and use get_board_state to read current canvas edits or images first.';
 
 export const draftInput = z.object({
+  basedOnLayoutRevision: z.number().int().nonnegative().optional()
+    .describe('Optional layout revision these draft edits or critique suggestions were generated from. If omitted, the server compares against the last layout revision read by the agent.'),
   keepMode: z.boolean().optional().describe('Keep the current mode when true. Palette or prompt-profile updates alone also keep the current mode; suggestions alone open Critique; draft layout content opens Draft Layout.'),
   mossJson: z.string().optional().describe('Single-line MOSS abs_centralized JSON layout string. Ignored if elements is also provided.'),
   outputIntent: z.enum(['spatial-discussion', 'moss-layout-json', 'regional-area']).optional().describe('Preferred prompt compiler output dialect.'),
@@ -338,6 +340,7 @@ export class StateStore {
   readonly targetPath: string;
   #state: BoardState;
   #lastAgentReadLayoutRevision?: number;
+  #layoutHistory = new Map<number, LayoutSnapshotPreview>();
   #stateStat?: Pick<Stats, 'mtimeMs' | 'size' | 'ino'>;
   #listeners = new Set<(event: StateEvent) => void>();
 
@@ -355,6 +358,7 @@ export class StateStore {
 
     this.#state = { document: createInitialDocument(), revision: 0, layoutRevision: 0, lastUpdatedAt: new Date().toISOString() };
     this.withWriteLock(() => this.initialize());
+    this.#rememberLayout(this.#state);
   }
 
   private initialize() {
@@ -484,6 +488,7 @@ export class StateStore {
       if (stat.mtimeMs === this.#stateStat?.mtimeMs && stat.size === this.#stateStat.size && stat.ino === this.#stateStat.ino) return;
       this.#state = this.readStateFromDisk();
       this.#stateStat = stat;
+      this.#rememberLayout(this.#state);
     } catch {
       // 文件临时缺失或内容未通过校验时，继续使用上一次有效状态。
       return;
@@ -496,9 +501,20 @@ export class StateStore {
     return this.#state;
   }
 
-  markAgentReadLayout(layoutRevision = currentLayoutRevision(this.state)): number {
-    this.#lastAgentReadLayoutRevision = layoutRevision;
-    return layoutRevision;
+  #rememberLayout(state: BoardState): void {
+    const revision = currentLayoutRevision(state);
+    if (this.#layoutHistory.has(revision)) return;
+    this.#layoutHistory.set(revision, buildLayoutSnapshotPreview(state.document, revision));
+    if (this.#layoutHistory.size > 16) this.#layoutHistory.delete(this.#layoutHistory.keys().next().value!);
+  }
+
+  markAgentReadLayout(layoutRevision?: number): number {
+    const state = this.state;
+    const current = currentLayoutRevision(state);
+    const revision = layoutRevision ?? current;
+    if (revision === current) this.#rememberLayout(state);
+    this.#lastAgentReadLayoutRevision = revision;
+    return revision;
   }
 
   subscribe(listener: (event: StateEvent) => void): () => void {
@@ -549,15 +565,13 @@ export class StateStore {
   pushDraft(input: z.infer<typeof draftInput>): BoardState {
     const previous = this.state;
     const current = previous.document;
-    const { keepMode, ...draft } = input;
+    const { keepMode, basedOnLayoutRevision, ...draft } = input;
     const hasDraftContent = [draft.elements, draft.mossJson, draft.summary, draft.camera, draft.sketches, draft.outputIntent, draft.canvas, draft.vectors]
       .some(value => value !== undefined);
     const mode = keepMode === true ? current.mode
       : hasDraftContent ? 'draft' : draft.critiqueSuggestions !== undefined ? 'critique' : current.mode;
-    if (!Object.values(draft).some(value => value !== undefined)) {
-      this.markAgentReadLayout(currentLayoutRevision(previous));
-      return previous;
-    }
+    if (!Object.values(draft).some(value => value !== undefined)) return previous;
+    const currentLayoutRev = currentLayoutRevision(previous);
     const locale = resolveBoardLocale(current.locale);
     const english = locale === 'en';
     input.elements?.forEach(({ bbox: [x1, y1, x2, y2], strength }, index) => {
@@ -583,6 +597,8 @@ export class StateStore {
     const profile = input.promptProfile;
     const customModel = profile?.targetModel === 'custom' ? profile.customModel?.trim() : undefined;
     const critiqueItems = scaleCritiqueItems(current.critique.items, current.canvas, canvas);
+    const pendingSuggestions = draft.critiqueSuggestions === undefined
+      ? scaleCritiqueSuggestions(current.critique.suggestions, current.canvas, canvas) : undefined;
     const document: AtelierBoardDocument = {
       ...current,
       mode,
@@ -600,8 +616,10 @@ export class StateStore {
       },
       draftElements,
       ...carryDraftAnnotations(current, canvas, draftElements, critiqueItems),
-      critique: { ...current.critique, items: critiqueItems, suggestions: input.critiqueSuggestions === undefined
-        ? scaleCritiqueSuggestions(current.critique.suggestions, current.canvas, canvas) : undefined },
+      critique: {
+        ...current.critique, items: critiqueItems, suggestions: pendingSuggestions,
+        suggestionsMeta: pendingSuggestions?.length ? current.critique.suggestionsMeta : undefined,
+      },
     };
     if (input.palette !== undefined) {
       const palette = {
@@ -611,12 +629,17 @@ export class StateStore {
       document.palette = hasActivePalette(palette) ? palette : undefined;
     }
     if (input.critiqueSuggestions !== undefined) {
+      const effectiveBasedOn = basedOnLayoutRevision ?? this.#lastAgentReadLayoutRevision;
+      const staleSuggestions = effectiveBasedOn !== undefined && effectiveBasedOn < currentLayoutRev;
+      const basedOnLayout = staleSuggestions ? this.#layoutHistory.get(effectiveBasedOn) : undefined;
+      // 仅在输入未指定画幅时，用生成建议的旧画幅解释坐标。
+      const suggestionCanvas = (input.canvas === undefined && !imported ? basedOnLayout?.canvas : undefined) ?? canvas;
       const suggestions = input.critiqueSuggestions.map(({ bbox, targetBbox, rotation, targetRotation, comment = '', ...suggestion }, index) => {
         function checkedBox(box: number[] | undefined, field: string): BBoxXYXY {
-          if (!box || box.length !== 4 || !isBBoxWithinCanvas(box as BBoxXYXY, canvas)) {
+          if (!box || box.length !== 4 || !isBBoxWithinCanvas(box as BBoxXYXY, suggestionCanvas)) {
             throw new Error(english
-              ? `Suggestion ${index + 1} requires ${field} fully inside the ${canvas.width} × ${canvas.height} canvas with x1 < x2 and y1 < y2`
-              : `第 ${index + 1} 条建议必须提供完全位于 ${canvas.width} × ${canvas.height} 画布内且满足 x1 < x2、y1 < y2 的 ${field}`);
+              ? `Suggestion ${index + 1} requires ${field} fully inside the ${suggestionCanvas.width} × ${suggestionCanvas.height} canvas with x1 < x2 and y1 < y2`
+              : `第 ${index + 1} 条建议必须提供完全位于 ${suggestionCanvas.width} × ${suggestionCanvas.height} 画布内且满足 x1 < x2、y1 < y2 的 ${field}`);
           }
           return box as BBoxXYXY;
         }
@@ -626,7 +649,12 @@ export class StateStore {
           ...(suggestion.op === 'move' && { targetBbox: checkedBox(targetBbox, 'targetBbox'), targetRotation }),
         } satisfies CritiqueSuggestion;
       });
-      document.critique = { ...current.critique, suggestions: suggestions.length ? suggestions : undefined };
+      document.critique.suggestions = suggestions.length ? scaleCritiqueSuggestions(suggestions, suggestionCanvas, canvas) : undefined;
+      if (document.critique.suggestions?.length && staleSuggestions) {
+        document.critique.suggestionsMeta = {
+          basedOnOlderLayout: true, basedOnLayoutRevision: effectiveBasedOn, ...(basedOnLayout && { basedOnLayout }),
+        };
+      }
     }
     if (input.camera) {
       const { shotSize, angle, lens, dof, horizon, focusElementIndex } = input.camera;
@@ -675,7 +703,10 @@ export class StateStore {
       });
     }
     const next = this.update(previous, parseDocument(JSON.stringify(document), locale), 'mcp');
-    this.markAgentReadLayout(currentLayoutRevision(next));
+    // 建议回写及其自动切换模式不代表 AI 已读取用户的新布局。
+    if (hasDraftContent || (input.palette !== undefined && !isDeepStrictEqual(current.palette, next.document.palette))) {
+      this.markAgentReadLayout(currentLayoutRevision(next));
+    }
     return next;
   }
 
@@ -695,8 +726,15 @@ export class StateStore {
       negativePrompt: negativePrompt === undefined ? critique.sourceContext?.negativePrompt
         : negativePrompt.trim() ? negativePrompt : undefined,
     };
-    if (staleBasedOnOldLayout) context.basedOnOlderLayout = true;
-    else delete context.basedOnOlderLayout;
+    if (staleBasedOnOldLayout) {
+      context.basedOnOlderLayout = true;
+      context.basedOnLayoutRevision = effectiveBasedOn;
+      context.basedOnLayout = this.#layoutHistory.get(effectiveBasedOn);
+    } else {
+      delete context.basedOnOlderLayout;
+      delete context.basedOnLayoutRevision;
+      delete context.basedOnLayout;
+    }
     const { sourceContext, imageName } = critique;
     const previousContext = sourceContext && (sourceContext.positivePrompt.trim() || sourceContext.negativePrompt?.trim())
       ? sourceContext : undefined;
@@ -715,6 +753,8 @@ export class StateStore {
     history = appendPromptHistory(history, createPromptHistoryEntry(context, { round: nextRound, imageName, note: revisionNote }));
     const canvas = blueprint?.canvas ?? current.canvas;
     const critiqueItems = scaleCritiqueItems(critique.items, current.canvas, canvas);
+    const suggestions = advanceRound || markItemsResolved ? undefined
+      : scaleCritiqueSuggestions(critique.suggestions, current.canvas, canvas);
     const nextDoc: AtelierBoardDocument = {
       ...current,
       canvas,
@@ -727,8 +767,8 @@ export class StateStore {
       critique: {
         ...critique,
         items: markItemsResolved && !staleBasedOnOldLayout ? resolveOpenItems(critiqueItems) : critiqueItems,
-        suggestions: advanceRound || markItemsResolved ? undefined
-          : scaleCritiqueSuggestions(critique.suggestions, current.canvas, canvas),
+        suggestions,
+        suggestionsMeta: suggestions?.length ? critique.suggestionsMeta : undefined,
         round: nextRound,
         strategy: staleBasedOnOldLayout || critique.sourceContext?.positivePrompt.trim() || critique.strategy === 'iterative-restore'
           ? critique.strategy : undefined,
@@ -803,6 +843,7 @@ export class StateStore {
       }
       this.#stateStat = this.persist(next, options.png, targetPng, referenceSheetPng);
       this.#state = next;
+      this.#rememberLayout(next);
     });
     this.publish({ revision: next.revision, source });
     return next;

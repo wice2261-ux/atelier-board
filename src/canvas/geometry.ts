@@ -56,6 +56,12 @@ export function boxCenter(box: BBoxXYXY): Point {
   return [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
 }
 
+export function boxTransform(box: BBoxXYXY, rotation?: number): string | undefined {
+  if (!rotation) return;
+  const [cx, cy] = boxCenter(box);
+  return `rotate(${rotation} ${cx} ${cy})`;
+}
+
 export function rotatePoint(point: Point, center: Point, degrees: number): Point {
   const radians = normalizeRotation(degrees) * Math.PI / 180;
   const cos = Math.cos(radians);

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { PalettePanel } from './PalettePanel';
+import { LayoutComparisonCard } from './LayoutComparisonCard';
 import { MoreControls } from './MoreControls';
 import { countGlobalAdvancedSettings, countItemAdvancedSettings, countLayerAdvancedSettings, countVectorAdvancedSettings, type UiMode } from './ui-mode';
 import { Eye, EyeOff, Plus } from 'lucide-react';
@@ -11,7 +12,7 @@ import { normalizeCamera, setHorizonEnabled } from './camera';
 import { FacingDial } from './FacingDial';
 import { sourceParameterLabels } from '../core/semantic-lens';
 import { useLocale } from '../i18n/react';
-import { TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, targetModelLabel, promptLanguageLabel, critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds,
+import { TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, targetModelLabel, promptLanguageLabel, critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds, buildLayoutSnapshotPreview, type LayoutSnapshotPreview,
   type PromptProfile, type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSuggestion, suggestionSeverityLabel, type CritiqueSourceContext, type CritiqueStrategy,
   type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind,
   CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_COLORS, LIGHT_TEMP_KEYS,
@@ -236,11 +237,23 @@ type StalePromptActions = {
   regeneratingPrompt?: boolean;
 };
 
-export function StalePromptBanner({ canRevertPromptLayout, onRegeneratePrompt, onRevertPromptLayout, onDismissStalePrompt, regeneratingPrompt }: StalePromptActions) {
+type PromptLayoutComparison = {
+  olderLayout?: LayoutSnapshotPreview;
+  currentLayout: LayoutSnapshotPreview;
+  overlayActive: boolean;
+  onToggleOverlay: () => void;
+};
+
+export function StalePromptBanner({
+  canRevertPromptLayout, onRegeneratePrompt, onRevertPromptLayout, onDismissStalePrompt, regeneratingPrompt,
+  olderLayout, currentLayout, overlayActive, onToggleOverlay,
+}: StalePromptActions & PromptLayoutComparison) {
   const { t } = useLocale();
   return <div className="stale-prompt-banner" role="status">
     <strong>{t('stalePromptTitle')}</strong>
     <p>{t('stalePromptDesc')}</p>
+    {olderLayout && <LayoutComparisonCard older={olderLayout} current={currentLayout}
+      overlayActive={overlayActive} onToggleOverlay={onToggleOverlay} />}
     <div className="stale-prompt-actions">
       <button type="button" className="action-btn" disabled={!onRegeneratePrompt || regeneratingPrompt}
         onClick={onRegeneratePrompt}>{t('regeneratePrompt')}</button>
@@ -254,7 +267,8 @@ export function StalePromptBanner({ canRevertPromptLayout, onRegeneratePrompt, o
 
 export function Inspector({ doc, layer, item, suggestion, onAcceptSuggestion, onDismissSuggestion, documentVersion, vector, sketch, update, updateLayer, updateItem, updateVector, updateSketch, deleteSketch,
   restoreSourceDraft, pinRestoreTarget, recropReference, notify, copyPrompt, openHistory, uiMode = 'pro',
-  canRevertPromptLayout, onRegeneratePrompt, onRevertPromptLayout, onDismissStalePrompt, regeneratingPrompt }: StalePromptActions & {
+  canRevertPromptLayout, onRegeneratePrompt, onRevertPromptLayout, onDismissStalePrompt, regeneratingPrompt,
+  olderLayout, currentLayout, overlayActive = false, onToggleOverlay = () => {} }: StalePromptActions & Partial<PromptLayoutComparison> & {
   doc: AtelierBoardDocument;
   uiMode?: UiMode;
   layer?: DraftElement;
@@ -417,7 +431,9 @@ export function Inspector({ doc, layer, item, suggestion, onAcceptSuggestion, on
       </span></summary>
       <div className="inspector-fields pt-3">
         {stalePrompt && <StalePromptBanner canRevertPromptLayout={canRevertPromptLayout} onRegeneratePrompt={onRegeneratePrompt}
-          onRevertPromptLayout={onRevertPromptLayout} onDismissStalePrompt={onDismissStalePrompt} regeneratingPrompt={regeneratingPrompt} />}
+          onRevertPromptLayout={onRevertPromptLayout} onDismissStalePrompt={onDismissStalePrompt} regeneratingPrompt={regeneratingPrompt}
+          olderLayout={olderLayout ?? source?.basedOnLayout} currentLayout={currentLayout ?? buildLayoutSnapshotPreview(doc)}
+          overlayActive={overlayActive} onToggleOverlay={onToggleOverlay} />}
         <div className="flex flex-wrap gap-2">
           <button type="button" className="action-btn" disabled={!hasPrompt} onClick={savePromptSnapshot}>{t('savePromptSnapshot')}</button>
           <button type="button" className="action-btn" onClick={openHistory}>{t('promptHistoryCount', critique.history?.length ?? 0)}</button>

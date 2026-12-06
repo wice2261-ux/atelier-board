@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
 import { parseDocument } from '../../src/adapters/clipboard-file';
-import { CRITIQUE_SOURCE_ORIGINS, createInitialDocument, hasLayoutChanged, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
+import { acceptAllCritiqueSuggestions, buildLayoutSnapshotPreview, CRITIQUE_SOURCE_ORIGINS, createInitialDocument, hasLayoutChanged, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
 import { createPromptHistoryEntry } from '../../src/core/prompt-history';
 import { buildSemanticContext } from '../../src/core/semantic-lens';
 import { agentPromptInput, draftInput, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput } from '../state-store';
@@ -947,9 +947,14 @@ describe('画板状态存储', () => {
     const synced = store.syncPromptFromAgent({ positivePrompt, advanceRound: true, markItemsResolved: true });
     expect(synced).toMatchObject({ revision: moved.revision + 1, layoutRevision: moved.layoutRevision });
     expect(hasLayoutChanged(moved.document, synced.document)).toBe(false);
-    expect(synced.document.critique.sourceContext).toMatchObject({ positivePrompt, basedOnOlderLayout: true, hasMossLayout: true });
+    expect(synced.document.critique.sourceContext).toMatchObject({
+      positivePrompt, basedOnOlderLayout: true, hasMossLayout: true, basedOnLayoutRevision: 1,
+      basedOnLayout: buildLayoutSnapshotPreview(document, 1),
+    });
     expect(synced.document.critique.history?.at(-1)).toMatchObject({ positivePrompt, round: 2 });
     expect(synced.document.critique.history?.at(-1)).not.toHaveProperty('basedOnOlderLayout');
+    expect(synced.document.critique.history?.at(-1)).not.toHaveProperty('basedOnLayout');
+    expect(synced.document.critique.history?.at(-1)).not.toHaveProperty('basedOnLayoutRevision');
     expect(new StateStore(dataDir).state.document.critique.sourceContext?.basedOnOlderLayout).toBe(true);
     expect(store.syncPromptFromAgent({ positivePrompt }).document.critique.sourceContext?.basedOnOlderLayout).toBe(true);
   });
@@ -965,6 +970,8 @@ describe('画板状态存储', () => {
     const fresh = store.syncPromptFromAgent({ positivePrompt, basedOnLayoutRevision: pushed.layoutRevision });
     expect(fresh.layoutRevision).toBe(2);
     expect(fresh.document.critique.sourceContext).not.toHaveProperty('basedOnOlderLayout');
+    expect(fresh.document.critique.sourceContext).not.toHaveProperty('basedOnLayout');
+    expect(fresh.document.critique.sourceContext).not.toHaveProperty('basedOnLayoutRevision');
     expect(fresh.document.draftElements[0].label).toBe('MOSS');
     expect(fresh.document.canvas).toMatchObject({ width: 128, height: 192 });
     const followUp = store.syncPromptFromAgent({ positivePrompt: '延续新构图' });
@@ -1077,10 +1084,65 @@ describe('画板状态存储', () => {
     expect(replaced.document.critique.suggestions?.[0]?.actualBbox).toEqual(moveSuggestion.bbox);
   });
 
-  it.each(['advanceRound', 'markItemsResolved'])('同步时启用 %s 清空建议', field => {
+  it('建议回写保留新框位置和 AI 最近读取版本，显式版本可覆盖', () => {
     const store = new StateStore(dataDir);
-    pushMove(store);
-    expect(store.syncPromptFromAgent({ positivePrompt: '新提示词', [field]: true }).document.critique.suggestions).toBeUndefined();
+    const initial = store.pushDraft({ elements: [{ label: '主体', bbox: [0, 0, 16, 16] }] });
+    const readRevision = store.markAgentReadLayout(initial.layoutRevision);
+    const moved = store.sync({ document: { ...initial.document, draftElements: [
+      { ...initial.document.draftElements[0], bbox: [24, 32, 60, 72] },
+    ] } }, 'user');
+    const suggested = pushMove(store);
+    const oldLayout = buildLayoutSnapshotPreview(initial.document, readRevision);
+    expect(suggested.document.draftElements).toEqual(moved.document.draftElements);
+    expect(suggested.document.mode).toBe('critique');
+    expect(suggested.document.critique.suggestionsMeta).toEqual({
+      basedOnOlderLayout: true, basedOnLayoutRevision: readRevision, basedOnLayout: oldLayout,
+    });
+    const prompt = store.syncPromptFromAgent({ positivePrompt: '旧构图的提示词' });
+    expect(prompt.document.critique.sourceContext).toMatchObject({
+      basedOnOlderLayout: true, basedOnLayoutRevision: readRevision, basedOnLayout: oldLayout,
+    });
+    const fresh = store.pushDraft(draftInput.parse({ critiqueSuggestions: [moveSuggestion], basedOnLayoutRevision: suggested.layoutRevision }));
+    expect(fresh.document.critique.suggestionsMeta).toBeUndefined();
+    expect(fresh.document.critique.suggestions).toHaveLength(1);
+  });
+
+  it('在用户缩小画幅后仍接收旧画幅内的建议，按新画幅换算坐标', () => {
+    const store = new StateStore(dataDir);
+    const initial = store.pushDraft({ canvas: { width: 128, height: 128 } });
+    const readRevision = store.markAgentReadLayout();
+    const canvas = { ...initial.document.canvas, width: 64, height: 64 };
+    store.sync({ document: { ...initial.document, canvas } }, 'user');
+    const { document } = store.pushDraft({
+      critiqueSuggestions: [{ op: 'move', label: '主体', bbox: [40, 80, 60, 100], targetBbox: [60, 80, 120, 100] }],
+    });
+    expect(document.canvas).toEqual(canvas);
+    expect(document.critique.suggestions?.[0]).toMatchObject({ actualBbox: [20, 40, 30, 50], targetBbox: [30, 40, 60, 50] });
+    expect(document.critique.suggestionsMeta?.basedOnLayout).toEqual(buildLayoutSnapshotPreview(initial.document, readRevision));
+  });
+
+  it('只缓存最近 16 个布局版本，淘汰后仍保留陈旧版本号', () => {
+    const store = new StateStore(dataDir);
+    for (let i = 1; i <= 16; i++) store.pushDraft({ summary: { caption: String(i) } });
+    const stale = store.syncPromptFromAgent({ positivePrompt: '旧词', basedOnLayoutRevision: 0 });
+    expect(stale.document.critique.sourceContext).toMatchObject({ basedOnOlderLayout: true, basedOnLayoutRevision: 0 });
+    expect(stale.document.critique.sourceContext).not.toHaveProperty('basedOnLayout');
+    const recent = store.syncPromptFromAgent({ positivePrompt: '仍有快照', basedOnLayoutRevision: 1 });
+    expect(recent.document.critique.sourceContext?.basedOnLayout).toMatchObject({ layoutRevision: 1 });
+  });
+
+  it.each(['advanceRound', 'markItemsResolved', 'clear', 'accept'] as const)('执行 %s 后清空建议与旧布局元数据', action => {
+    const store = new StateStore(dataDir);
+    store.markAgentReadLayout();
+    store.setMode('critique');
+    const { document } = pushMove(store);
+    expect(document.critique.suggestionsMeta?.basedOnOlderLayout).toBe(true);
+    const next = action === 'accept'
+      ? store.sync({ document: { ...document, critique: acceptAllCritiqueSuggestions(document.critique).critique } }, 'user')
+      : action === 'clear' ? store.pushDraft({ critiqueSuggestions: [] })
+        : store.syncPromptFromAgent({ positivePrompt: '新提示词', [action]: true });
+    expect(next.document.critique.suggestions).toBeUndefined();
+    expect(next.document.critique.suggestionsMeta).toBeUndefined();
   });
 
   it.each([

@@ -148,12 +148,14 @@ it('切换评审底图时清空仅适用于旧图的待审建议', async () => {
   const load = openBoard(doc => {
     doc.critique.imageDataUrl = 'data:image/png;base64,old';
     doc.critique.suggestions = [{ id: 'old', op: 'fix', label: '旧图诊断', comment: '', actualBbox: [0, 0, 10, 10] }];
+    doc.critique.suggestionsMeta = { basedOnOlderLayout: true };
   });
   const pending = load(imageFile(MAX_SCAN_BYTES + 1));
   pendingReads[0]();
   await pending;
   expect(board.history!.present.critique.imageDataUrl).toBe('data:image/png;base64,new');
   expect(board.history!.present.critique.suggestions).toBeUndefined();
+  expect(board.history!.present.critique.suggestionsMeta).toBeUndefined();
 });
 
 it('同一评审底图改变画幅时重投影待审建议', async () => {

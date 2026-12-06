@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createInitialDocument, type BoardVector } from '../../core/schema';
+import { createInitialDocument, MAX_PREVIEW_BOXES, MAX_PREVIEW_VECTORS, type BoardVector, type LayoutSnapshotPreview } from '../../core/schema';
 import { parseDocument } from '../clipboard-file';
 
 describe('工程档案的通用区域与生成参数', () => {
@@ -14,6 +14,68 @@ describe('工程档案的通用区域与生成参数', () => {
   it('拒绝非有限的 Guidance', () => {
     const raw = JSON.stringify(doc).replace('"guidance":3.5', '"guidance":1e309');
     expect(() => parseDocument(raw)).toThrow('原图基底上下文格式无效');
+  });
+});
+
+describe('工程档案的构图对照元数据', () => {
+  const preview: LayoutSnapshotPreview = {
+    mode: 'critique', layoutRevision: 0, canvas: { width: 128, height: 64 },
+    boxes: [{ id: 'box', label: '主体', role: 'move', bbox: [-10, 0, 30, 40], rotation: 15, targetBbox: [20, 10, 60, 50] }],
+    vectors: [{ kind: 'gaze', from: [0, 1], to: [10, 11] }], horizonY: 1,
+  };
+  const meta = { basedOnOlderLayout: true, basedOnLayoutRevision: 0, basedOnLayout: preview };
+  const doc = createInitialDocument();
+  doc.critique.sourceContext = { source: 'atelier-ai', positivePrompt: '主体', ...meta };
+  doc.critique.suggestions = [{ id: 'sug', op: 'fix', label: '边缘', comment: '', actualBbox: [0, 0, 16, 16] }];
+  doc.critique.suggestionsMeta = meta;
+
+  it('往返保留两处对照，剥离各层额外字段与历史对照', () => {
+    const imageDataUrl = 'data:image/png;base64,AA==';
+    const injected = {
+      ...preview, imageDataUrl, canvas: { ...preview.canvas, imageDataUrl },
+      boxes: preview.boxes.map(box => ({ ...box, imageDataUrl, comment: '额外字段' })),
+      vectors: preview.vectors?.map(vector => ({ ...vector, imageDataUrl, fromAnchor: { elementId: 'box' } })),
+    };
+    const historyEntry = { id: 'h', round: 1, createdAt: '2026-12-01', source: 'atelier-ai', positivePrompt: '主体' };
+    const parsed = parseDocument(JSON.stringify({ ...doc, critique: {
+      ...doc.critique,
+      sourceContext: { ...doc.critique.sourceContext, basedOnLayout: injected, imageDataUrl },
+      suggestionsMeta: { ...meta, basedOnLayout: injected, imageDataUrl },
+      history: [{ ...historyEntry, ...meta, basedOnLayout: injected }],
+    } }));
+    expect(parsed.critique).toEqual({ ...doc.critique, history: [historyEntry] });
+    expect(JSON.stringify(parsed.critique)).not.toContain('imageDataUrl');
+  });
+
+  it('保留独立的合法可选建议元数据', () => {
+    const parsed = parseDocument(JSON.stringify({ ...doc, critique: { ...doc.critique, suggestions: undefined } }));
+    expect(parsed.critique.suggestionsMeta).toEqual(meta);
+  });
+
+  it.each([
+    { mode: 'other' }, { layoutRevision: -1 }, { layoutRevision: 1.5 }, { layoutRevision: Number.MAX_SAFE_INTEGER + 1 },
+    { canvas: { width: 8193, height: 64 } }, { horizonY: 1.1 },
+    { boxes: Array(MAX_PREVIEW_BOXES + 1).fill(preview.boxes[0]) },
+    { vectors: Array(MAX_PREVIEW_VECTORS + 1).fill(preview.vectors?.[0]) },
+    ...[
+      { id: ' ' }, { id: 'a'.repeat(129) }, { label: 'a'.repeat(501) }, { role: 'constructor' },
+      { rotation: 181 }, { bbox: [-1e308, 0, 1e308, 100] }, { targetBbox: [1e308, 0, 1.2e308, 100] },
+    ].map(box => ({ boxes: [{ ...preview.boxes[0], ...box }] })),
+    { vectors: [{ kind: 'unsupported', from: [0, 1], to: [2, 3] }] },
+    { vectors: [{ kind: 'gaze', from: [0], to: [2, 3] }] },
+  ])('拒绝非法旧构图字段 %j', patch => {
+    const raw = JSON.stringify({ ...doc, critique: { ...doc.critique, suggestionsMeta: { ...meta, basedOnLayout: { ...preview, ...patch } } } });
+    expect(() => parseDocument(raw)).toThrow();
+  });
+
+  it('拒绝溢出箭头坐标和非法元数据对象', () => {
+    const raw = JSON.stringify(doc).replace('"to":[10,11]', '"to":[1e309,11]');
+    expect(() => parseDocument(raw)).toThrow();
+    for (const patch of [null, [], { basedOnOlderLayout: 'true' }, { basedOnLayoutRevision: -1 }]) {
+      expect(() => parseDocument(JSON.stringify({ ...doc, critique: { ...doc.critique, suggestionsMeta: patch } }))).toThrow();
+    }
+    const sourceContext = { ...doc.critique.sourceContext, basedOnLayoutRevision: Number.MAX_SAFE_INTEGER + 1 };
+    expect(() => parseDocument(JSON.stringify({ ...doc, critique: { ...doc.critique, sourceContext } }))).toThrow();
   });
 });
 

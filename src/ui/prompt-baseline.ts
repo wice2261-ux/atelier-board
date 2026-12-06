@@ -1,6 +1,7 @@
 import { parseSourceMossDraft } from '../core/comfy-metadata';
 import { historyEntryToSourceContext, isSamePromptSnapshot } from '../core/prompt-history';
-import { extractLayoutSnapshot, hasLayoutChanged, type AtelierBoardDocument, type CritiqueSourceContext, type CritiqueSourceOrigin, type PromptHistoryEntry } from '../core/schema';
+import { buildLayoutSnapshotPreview, extractLayoutSnapshot, hasLayoutChanged, matchesLayoutSnapshotPreview, scaleCritiqueSuggestions,
+  type AtelierBoardDocument, type CritiqueSourceContext, type CritiqueSourceOrigin, type LayoutSnapshotPreview, type PromptHistoryEntry } from '../core/schema';
 
 export const promptSourceMessage = {
   'comfyui-png': 'comfySource',
@@ -44,12 +45,32 @@ export function clearStalePrompt(doc: AtelierBoardDocument): AtelierBoardDocumen
   const { critique } = doc;
   const source = critique.sourceContext;
   return source?.basedOnOlderLayout ? {
-    ...doc, critique: { ...critique, sourceContext: { ...source, basedOnOlderLayout: undefined } },
+    ...doc, critique: { ...critique, sourceContext: {
+      ...source, basedOnOlderLayout: undefined, basedOnLayoutRevision: undefined, basedOnLayout: undefined,
+    } },
   } : doc;
 }
 
-function applyPromptLayout(doc: AtelierBoardDocument, { critique, ...layout }: PromptLayoutSnapshot): AtelierBoardDocument {
-  return { ...doc, ...layout, critique: { ...doc.critique, ...critique } };
+function applyMatchedLayout(doc: AtelierBoardDocument, { critique, ...layout }: PromptLayoutSnapshot): AtelierBoardDocument {
+  const suggestions = scaleCritiqueSuggestions(doc.critique.suggestions, doc.canvas, layout.canvas);
+  return { ...doc, ...layout, critique: {
+    ...doc.critique, ...critique, suggestions, suggestionsMeta: suggestions?.length ? doc.critique.suggestionsMeta : undefined,
+  } };
+}
+
+export function findLayoutRevert(
+  doc: AtelierBoardDocument, past: AtelierBoardDocument[], older?: LayoutSnapshotPreview, matched?: PromptLayoutSnapshot,
+): PromptLayoutSnapshot | undefined {
+  if (matched) {
+    const candidate = applyMatchedLayout(doc, matched);
+    if (!older || matchesLayoutSnapshotPreview(candidate, older)) {
+      return hasLayoutChanged(doc, candidate) ? matched : undefined;
+    }
+  }
+  if (!older) return;
+  // 轻快照只用于匹配会话中的完整布局，无法单独恢复完整项目。
+  const previous = [...past].reverse().find(entry => matchesLayoutSnapshotPreview(entry, older) && hasLayoutChanged(doc, entry));
+  return previous && extractLayoutSnapshot(previous);
 }
 
 export function findPromptRevertLayout(
@@ -57,13 +78,27 @@ export function findPromptRevertLayout(
 ): PromptLayoutSnapshot | undefined {
   const source = doc.critique.sourceContext;
   if (!source?.basedOnOlderLayout) return;
-  if (matched?.source === source) {
-    return hasLayoutChanged(doc, applyPromptLayout(doc, matched.layout)) ? matched.layout : undefined;
+  const matchedLayout = matched?.source === source ? matched.layout : undefined;
+  if (source.basedOnLayout || matchedLayout) {
+    return findLayoutRevert(doc, past, source.basedOnLayout, matchedLayout);
   }
   const previous = [...past].reverse().find(entry => hasLayoutChanged(doc, entry));
   return previous && extractLayoutSnapshot(previous);
 }
 
 export function revertPromptLayout(doc: AtelierBoardDocument, snapshot: PromptLayoutSnapshot): AtelierBoardDocument {
-  return clearStalePrompt(applyPromptLayout(doc, snapshot));
+  return clearStalePrompt(applyMatchedLayout(doc, snapshot));
+}
+
+export function previewMatchedLayout(doc: AtelierBoardDocument, layout: PromptLayoutSnapshot, revision?: number): LayoutSnapshotPreview {
+  return buildLayoutSnapshotPreview(applyMatchedLayout(doc, layout), revision);
+}
+
+export function clearStaleSuggestions(doc: AtelierBoardDocument): AtelierBoardDocument {
+  return doc.critique.suggestionsMeta
+    ? { ...doc, critique: { ...doc.critique, suggestionsMeta: undefined } } : doc;
+}
+
+export function revertSuggestionsLayout(doc: AtelierBoardDocument, snapshot: PromptLayoutSnapshot): AtelierBoardDocument {
+  return clearStaleSuggestions(applyMatchedLayout(doc, snapshot));
 }

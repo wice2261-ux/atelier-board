@@ -144,16 +144,32 @@ describe('画板 MCP 下行协议', () => {
     const poll = await client.callTool({ name: 'app_get_state', arguments: { knownRevision: revision + 1 } });
     expect(poll.structuredContent).toMatchObject({ layoutRevision: 2 });
 
+    const suggestions = await client.callTool({ name: 'push_draft_to_board', arguments: {
+      keepMode: true, critiqueSuggestions: [{ op: 'fix', label: 'Subject', bbox: [0, 0, 32, 32] }],
+    } });
+    expect(suggestions.structuredContent).toMatchObject({ layoutRevision: 2, staleSuggestionsBasedOnOldLayout: true });
+    const notice = locale === 'en' ? 'with an earlier layout preview attached.' : '并附带旧版构图对照。';
+    expect(suggestions.content).toMatchObject([{ text: expect.stringContaining(notice) }]);
+    const appState = await client.callTool({ name: 'app_get_state', arguments: {} });
+    const older = { layoutRevision: 1, mode: 'draft', boxes: [{ id: 'box', bbox: [0, 0, 32, 32] }] };
+    expect(appState.structuredContent).toMatchObject({ document: {
+      draftElements: movedElements,
+      critique: { suggestionsMeta: { basedOnLayoutRevision: 1, basedOnLayout: older } },
+    } });
+
     const positivePrompt = JSON.stringify({ width: 128, height: 192, items: [{ label: 'Old layout', bbox: [0, 0, 16, 16] }] });
     const stale = await client.callTool({ name: 'sync_prompt_to_board', arguments: { positivePrompt } });
     expect(stale.structuredContent).toMatchObject({ layoutRevision: 2, staleBasedOnOldLayout: true });
     expect(stale.content).toMatchObject([{ text: expect.stringContaining(placementNotice) }]);
     expect(store.state.document.draftElements).toEqual(movedElements);
-    expect(store.state.document.critique.sourceContext).toMatchObject({ basedOnOlderLayout: true, positivePrompt });
+    expect(store.state.document.critique.sourceContext).toMatchObject({ basedOnOlderLayout: true, positivePrompt, basedOnLayout: older });
 
-    const fresh = await client.callTool({ name: 'sync_prompt_to_board', arguments: { positivePrompt, basedOnLayoutRevision: 2 } });
+    const fresh = await client.callTool({ name: 'sync_prompt_to_board', arguments: {
+      positivePrompt, basedOnLayoutRevision: 2, advanceRound: true,
+    } });
     expect(fresh.structuredContent).toMatchObject({ layoutRevision: 3 });
     expect(fresh.structuredContent).not.toHaveProperty('staleBasedOnOldLayout');
+    expect(fresh.structuredContent).not.toHaveProperty('staleSuggestionsBasedOnOldLayout');
     expect(fresh.content).toMatchObject([{ text: expect.not.stringContaining(placementNotice) }]);
     expect(store.state.document.draftElements[0].label).toBe('Old layout');
   });

@@ -1,8 +1,8 @@
-import { createElement, type ReactElement } from 'react';
+import { Children, createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import App, { historyReducer } from '../../App';
-import { createInitialDocument, extractLayoutSnapshot, type AtelierBoardDocument, type BoardVector, type CritiqueItem, type DraftElement } from '../../core/schema';
+import { buildLayoutSnapshotPreview, createInitialDocument, extractLayoutSnapshot, type AtelierBoardDocument, type BoardVector, type CritiqueItem, type DraftElement } from '../../core/schema';
 import { Inspector, StalePromptBanner } from '../Inspector';
 import { clearStalePrompt, findPromptRevertLayout, revertPromptLayout } from '../prompt-baseline';
 import { countGlobalAdvancedSettings, countItemAdvancedSettings, countLayerAdvancedSettings, countVectorAdvancedSettings, loadUiMode, saveUiMode, UI_MODE_STORAGE_KEY } from '../ui-mode';
@@ -91,8 +91,10 @@ it('过期提示条位于展开的基准卡片顶部，三个按钮各自调用�
   expect(markup).toContain('You updated the canvas while this prompt was being written.');
 
   function buttons(canRevertPromptLayout: boolean) {
-    const banner = StalePromptBanner({ ...props, canRevertPromptLayout });
-    const actions = banner.props.children[2] as ReactElement<{ children: ReactElement<{
+    const banner = StalePromptBanner({
+      ...props, canRevertPromptLayout, currentLayout: buildLayoutSnapshotPreview(doc), overlayActive: false, onToggleOverlay() {},
+    });
+    const actions = Children.toArray(banner.props.children).at(-1) as ReactElement<{ children: ReactElement<{
       children: string; disabled?: boolean; onClick: () => void;
     }>[] }>;
     return actions.props.children;

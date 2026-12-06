@@ -12,7 +12,8 @@ import {
   resolveBoardLocale, type BoardLocale, type AtelierBoardDocument, type BBoxXYXY, type ReferenceAsset, type ReferenceClipBinding,
   type CritiqueSourceContext, type PromptHistoryEntry,
   PALETTE_KEY_KEYS, PALETTE_SATURATION_KEYS, PALETTE_ROLE_KEYS, MAX_PALETTE_SWATCHES, isValidSwatchWeight, isBBoxWithinCanvas,
-  SUGGESTION_SEVERITY_KEYS, MAX_CRITIQUE_SUGGESTIONS,
+  SUGGESTION_SEVERITY_KEYS, MAX_CRITIQUE_SUGGESTIONS, MAX_PREVIEW_BOXES, MAX_PREVIEW_VECTORS,
+  type CritiqueSuggestionsMeta, type LayoutPreviewBox, type LayoutPreviewVector, type LayoutSnapshotPreview,
 } from '../core/schema';
 import type { HarnessPayload, HarnessPort, HostDownload } from './port';
 
@@ -40,7 +41,7 @@ function positiveInteger(value: unknown) {
   return finite(value) && Number.isSafeInteger(value) && value > 0;
 }
 
-type PromptFields = Omit<CritiqueSourceContext, 'hasMossLayout' | 'basedOnOlderLayout'>;
+type PromptFields = Omit<CritiqueSourceContext, 'hasMossLayout' | keyof CritiqueSuggestionsMeta>;
 
 const promptKeys = [
   'source', 'positivePrompt', 'negativePrompt', 'model', 'sampler', 'scheduler',
@@ -75,15 +76,13 @@ function validPromptFields(context: Record<string, unknown>): context is Record<
 
 function parseSourceContext(value: unknown, t: ReturnType<typeof translator>): CritiqueSourceContext {
   const context = record(value, t);
-  if (!validPromptFields(context)
-    || (context.hasMossLayout !== undefined && typeof context.hasMossLayout !== 'boolean')
-    || (context.basedOnOlderLayout !== undefined && typeof context.basedOnOlderLayout !== 'boolean')) {
+  if (!validPromptFields(context) || (context.hasMossLayout !== undefined && typeof context.hasMossLayout !== 'boolean')) {
     throw new Error(t('invalidSource'));
   }
   return {
     ...cleanPromptFields(context),
     ...(context.hasMossLayout !== undefined && { hasMossLayout: context.hasMossLayout }),
-    ...(context.basedOnOlderLayout !== undefined && { basedOnOlderLayout: context.basedOnOlderLayout }),
+    ...parseLayoutProvenance(context, t, 'invalidSource'),
   };
 }
 
@@ -218,6 +217,61 @@ function enumValue<T extends string>(keys: readonly T[], value: unknown): value 
 
 function nonemptyId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function validLayoutRevision(value: unknown): value is number {
+  return finite(value) && Number.isSafeInteger(value) && value >= 0;
+}
+
+const previewBoxRoles = [...Object.keys(draftKinds) as (keyof typeof draftKinds)[], ...CRITIQUE_OP_KEYS];
+const previewVectorKinds = Object.keys(VECTOR_KIND_LABELS) as (keyof typeof VECTOR_KIND_LABELS)[];
+
+function parseLayoutSnapshotPreview(value: unknown, t: ReturnType<typeof translator>): LayoutSnapshotPreview {
+  const { mode, layoutRevision, canvas, boxes, vectors, horizonY } = record(value, t);
+  const { width, height } = record(canvas, t);
+  if ((mode !== 'draft' && mode !== 'critique') || (layoutRevision !== undefined && !validLayoutRevision(layoutRevision))
+    || !finite(width) || !finite(height) || !isValidCanvasSize(width, height)
+    || !Array.isArray(boxes) || boxes.length > MAX_PREVIEW_BOXES
+    || (vectors !== undefined && (!Array.isArray(vectors) || vectors.length > MAX_PREVIEW_VECTORS))
+    || (horizonY !== undefined && !isValidUnitRatio(horizonY))) {
+    throw new Error(t('invalidProjectFields'));
+  }
+  const cleanBoxes = boxes.map((entry): LayoutPreviewBox => {
+    const { id, label, role, bbox: bounds, rotation, targetBbox } = record(entry, t);
+    if (!nonemptyId(id) || id.length > 128 || typeof label !== 'string' || label.length > 500
+      || !enumValue(previewBoxRoles, role) || !bbox(bounds) || (targetBbox !== undefined && !bbox(targetBbox))) {
+      throw new Error(t('invalidBoxes'));
+    }
+    if (invalidBoxRotation(bounds, rotation)) throw new Error(t('invalidRotation'));
+    return {
+      id, label, role, bbox: bounds, ...(typeof rotation === 'number' && { rotation }),
+      ...(targetBbox !== undefined && { targetBbox }),
+    };
+  });
+  const cleanVectors = vectors?.map((entry): LayoutPreviewVector => {
+    const { kind, from, to } = record(entry, t);
+    if (!enumValue(previewVectorKinds, kind) || !point(from) || !point(to)) throw new Error(t('invalidVectors'));
+    return { kind, from, to };
+  });
+  return {
+    mode, canvas: { width, height }, boxes: cleanBoxes, ...(layoutRevision !== undefined && { layoutRevision }),
+    ...(cleanVectors !== undefined && { vectors: cleanVectors }), ...(horizonY !== undefined && { horizonY }),
+  };
+}
+
+function parseLayoutProvenance(
+  { basedOnOlderLayout, basedOnLayoutRevision, basedOnLayout }: Record<string, unknown>, t: ReturnType<typeof translator>,
+  error: 'invalidSource' | 'invalidProjectFields',
+): CritiqueSuggestionsMeta {
+  if ((basedOnOlderLayout !== undefined && typeof basedOnOlderLayout !== 'boolean')
+    || (basedOnLayoutRevision !== undefined && !validLayoutRevision(basedOnLayoutRevision))) {
+    throw new Error(t(error));
+  }
+  return {
+    ...(basedOnOlderLayout !== undefined && { basedOnOlderLayout }),
+    ...(basedOnLayoutRevision !== undefined && { basedOnLayoutRevision }),
+    ...(basedOnLayout !== undefined && { basedOnLayout: parseLayoutSnapshotPreview(basedOnLayout, t) }),
+  };
 }
 
 function parseHorizon(value: unknown, t: ReturnType<typeof translator>): HorizonSpec {
@@ -363,6 +417,8 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   const layers = value.draftElements.map(readRecord);
   const items = critique.items.map(readRecord);
   const suggestions = critique.suggestions === undefined ? undefined : parseSuggestions(critique.suggestions, { width: canvas.width, height: canvas.height }, t);
+  const suggestionsMeta = critique.suggestionsMeta === undefined ? undefined
+    : parseLayoutProvenance(readRecord(critique.suggestionsMeta), t, 'invalidProjectFields');
   const palette = value.palette === undefined ? undefined : parsePalette(value.palette, t);
   if (!uniqueIds([...layers, ...items, ...(suggestions ?? [])])
     || layers.some(layer => !strings(layer, ['id', 'label', 'caption', 'kind'])
@@ -437,6 +493,7 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
         'imageDataUrl', 'imageNaturalWidth', 'imageNaturalHeight', 'globalNote']),
       items: cleanItems,
       ...(suggestions !== undefined && { suggestions }),
+      ...(suggestionsMeta !== undefined && { suggestionsMeta }),
       ...(sourceContext !== undefined && { sourceContext }),
       ...(history !== undefined && { history }),
     },

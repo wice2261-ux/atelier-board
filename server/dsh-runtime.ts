@@ -97,6 +97,7 @@ function summarize(state: BoardState, note?: string): ToolOutput {
   const locale = resolveBoardLocale(state.document.locale);
   const english = locale === 'en';
   const t = translator(locale);
+  const { critique } = state.document;
   const context = buildSemanticContext(state.document);
   const summary = context.length > 12_000
     ? `${context.slice(0, 12_000)}\n\n${english ? '…Call get_board_state for the full semantic context.' : '…完整语义稿可通过 get_board_state 获取。'}`
@@ -107,7 +108,9 @@ function summarize(state: BoardState, note?: string): ToolOutput {
       english ? `Board revision ${state.revision}` : `画板版本 ${state.revision}`,
       t('layoutRevision', state.layoutRevision ?? 0),
       summary,
-      state.document.critique.sourceContext?.basedOnOlderLayout && t('stalePromptLayout'),
+      critique.sourceContext?.basedOnOlderLayout && t('stalePromptLayout'),
+      critique.suggestions?.length && critique.suggestionsMeta?.basedOnOlderLayout
+        && t(critique.suggestionsMeta.basedOnLayout ? 'staleSuggestionsLayout' : 'staleSuggestionsLayoutWithoutPreview'),
       note,
     ].filter(Boolean).join('\n\n'),
   };

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createInitialDocument, type AtelierBoardDocument, type DraftElement, type ReferenceAsset } from '../../core/schema';
+import { buildLayoutSnapshotPreview, createInitialDocument, type AtelierBoardDocument, type CritiqueItem, type CritiqueSuggestion, type DraftElement, type ReferenceAsset } from '../../core/schema';
 import { buildSubmissionContent } from '../mcp-app';
 import { connectLiveBridge } from '../live-bridge';
 import { connectMcpApp } from '../mcp-app';
@@ -203,12 +203,16 @@ describe('实时画板连接和快照同步', () => {
       await vi.advanceTimersByTimeAsync(0);
     }
 
+    const staleSource = {
+      ...sourceContext, basedOnOlderLayout: true, basedOnLayoutRevision: 1, basedOnLayout: buildLayoutSnapshotPreview(document, 1),
+    };
     expect(board.replace).toHaveBeenLastCalledWith(expect.objectContaining({
       draftElements: [moved], locale: 'en', critique: expect.objectContaining({
-        imageDataUrl, round: 2, sourceContext: { ...sourceContext, basedOnOlderLayout: true },
+        imageDataUrl, round: 2, sourceContext: staleSource,
       }),
     }), {
       overwroteLocalEdits: false, mergedPrompt: true,
+      promptMerge: expect.objectContaining({ base: document, baseLayoutRevision: 1 }),
       promptMatchedDocument: expect.objectContaining({ draftElements: [layer], locale: 'zh' }),
     });
     board.pushState.mockClear();
@@ -219,11 +223,100 @@ describe('实时画板连接和快照同步', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(board.pushState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       draftElements: [moved], locale: 'en', critique: expect.objectContaining({
-        imageDataUrl: UNCHANGED_IMAGE_REF, sourceContext: { ...sourceContext, basedOnOlderLayout: true },
+        imageDataUrl: UNCHANGED_IMAGE_REF, sourceContext: staleSource,
       }),
     }), expect.objectContaining({ baseRevision: 2, annotatedPngBase64: 'AA==' }));
   });
 
+  it('仅推回建议并自动进入评审时保留本地草案编辑和已匹配的提示词', async () => {
+    const document = createInitialDocument();
+    const layer: DraftElement = { id: 'hero', label: '主体', caption: '', kind: 'subject', bbox: [0, 0, 32, 32], locked: false, zIndex: 0 };
+    document.draftElements = [layer];
+    document.critique.sourceContext = { source: 'atelier-ai', positivePrompt: '匹配构图' };
+    const board = fixture({ revision: 1, layoutRevision: 1, document });
+    board.render();
+    await vi.advanceTimersByTimeAsync(0);
+    board.render();
+    const moved: DraftElement = { ...layer, bbox: [32, 16, 64, 48] };
+    board.edit({ draftElements: [moved] });
+    board.render();
+
+    const incoming: AtelierBoardDocument = { ...document, mode: 'critique', critique: { ...document.critique,
+      suggestions: [{ id: 's', op: 'fix', label: '边缘', comment: '', actualBbox: [0, 0, 32, 32] }],
+    } };
+    board.pullState.mockResolvedValueOnce({ revision: 2, layoutRevision: 2, document: incoming });
+    board.notify(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(board.replace).toHaveBeenLastCalledWith(expect.objectContaining({
+      mode: 'draft', draftElements: [moved], critique: expect.objectContaining({
+        sourceContext: document.critique.sourceContext, suggestions: incoming.critique.suggestions,
+        suggestionsMeta: { basedOnOlderLayout: true, basedOnLayoutRevision: 1, basedOnLayout: buildLayoutSnapshotPreview(document, 1) },
+      }),
+    }), { overwroteLocalEdits: false, mergedPrompt: true, promptMerge: { remote: incoming, base: document, baseLayoutRevision: 1 } });
+  });
+
+
+  it.each([
+    ['suggestions', true],
+    ['suggestionsMeta', false],
+  ] as const)('评审收到纯 %s 回写时保留本地框位并延迟同步', async (field, afterConflict) => {
+    const document = createInitialDocument();
+    document.mode = 'critique';
+    const item: CritiqueItem = {
+      id: 'hero', op: 'fix', label: '主体', comment: '', actualBbox: [16, 24, 80, 96], status: 'open',
+    };
+    const suggestion: CritiqueSuggestion = { id: 's', op: 'fix', label: '主体', comment: '', actualBbox: [16, 24, 80, 96] };
+    document.critique.items = [item];
+    document.critique.suggestions = field === 'suggestionsMeta' ? [suggestion] : undefined;
+    const board = fixture({ revision: 7, layoutRevision: 4, document });
+    board.render();
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = board.render();
+    const local = board.edit({ critique: {
+      ...document.critique, items: [{ ...item, actualBbox: [48, 32, 112, 104] }],
+    } });
+    board.render();
+
+    const incoming = structuredClone(document);
+    if (field === 'suggestions') incoming.critique.suggestions = [suggestion];
+    else incoming.critique.suggestionsMeta = { basedOnLayoutRevision: 4 };
+    board.pullState.mockResolvedValueOnce({ revision: 8, layoutRevision: 4, document: incoming });
+    if (afterConflict) {
+      board.pushState.mockRejectedValueOnce(new SyncConflictError());
+      await vi.advanceTimersByTimeAsync(400);
+      board.pushState.mockClear();
+    } else {
+      board.notify(8);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    const merged = expect.objectContaining({ critique: expect.objectContaining({
+      items: local.critique.items,
+      suggestions: [suggestion],
+      suggestionsMeta: {
+        basedOnOlderLayout: true, basedOnLayoutRevision: 4, basedOnLayout: {
+          mode: 'critique', layoutRevision: 4,
+          canvas: { width: document.canvas.width, height: document.canvas.height },
+          boxes: [{ id: 'hero', label: '主体', role: 'fix', bbox: [16, 24, 80, 96] }],
+        },
+      },
+    }) });
+    expect(board.replace).toHaveBeenCalledTimes(2);
+    expect(board.replace).toHaveBeenLastCalledWith(merged, {
+      overwroteLocalEdits: false, mergedPrompt: true, promptMerge: { remote: incoming, base: document, baseLayoutRevision: 4 },
+    });
+    const pending = board.render();
+    board.pushState.mockResolvedValueOnce({ revision: 9, layoutRevision: 5 });
+    await vi.advanceTimersByTimeAsync(399);
+    expect(board.pushState).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(board.pushState).toHaveBeenCalledExactlyOnceWith(merged, expect.objectContaining({ baseRevision: 8, annotatedPngBase64: 'AA==' }));
+    expect(initial).toMatchObject({ layoutRevision: 4, currentLayoutRevision: 4 });
+    expect(pending.layoutRevision).toBe(4);
+    expect(pending.currentLayoutRevision).toBeUndefined();
+    expect(board.render()).toMatchObject({ layoutRevision: 5, currentLayoutRevision: 5 });
+  });
   it('收到过期标记时补传标注图，状态查询可以省略文档', async () => {
     const document = createInitialDocument();
     const board = fixture({ revision: 1, document });
@@ -233,10 +326,10 @@ describe('实时画板连接和快照同步', () => {
     await vi.advanceTimersByTimeAsync(400);
     expect(board.pushState).not.toHaveBeenCalled();
 
-    board.pullState.mockResolvedValueOnce({ revision: 1, annotatedPngStale: true });
+    board.pullState.mockResolvedValueOnce({ revision: 1, layoutRevision: 0, annotatedPngStale: true });
     board.notify();
     await vi.advanceTimersByTimeAsync(0);
-    board.render();
+    expect(board.render().layoutRevision).toBe(0);
     await vi.advanceTimersByTimeAsync(400);
     expect(board.snapshot).toHaveBeenCalledExactlyOnceWith(document);
     expect(board.pushState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'draft' }),
@@ -301,10 +394,11 @@ describe('实时画板连接和快照同步', () => {
     await vi.advanceTimersByTimeAsync(0);
     const local = board.edit({ summary: { ...document.summary, caption: '握手期间的本地草稿' } });
     board.render();
-    complete({ revision, document, bridgeUrl: 'https://atelier.example/board/' });
+    const layoutRevision = revision ? 2 : 0;
+    complete({ revision, layoutRevision, document, bridgeUrl: 'https://atelier.example/board/' });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(board.render().bridgeUrl).toBe('https://atelier.example/board/');
+    expect(board.render()).toMatchObject({ bridgeUrl: 'https://atelier.example/board/', layoutRevision });
     await vi.advanceTimersByTimeAsync(400);
     if (revision) {
       expect(board.replace).toHaveBeenCalledExactlyOnceWith(document, { overwroteLocalEdits: true });

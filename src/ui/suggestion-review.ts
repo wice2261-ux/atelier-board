@@ -21,8 +21,7 @@ export function reviewSuggestions(critique: CritiqueState, action: ReviewAction)
       return { critique: dismissCritiqueSuggestion(critique, action.id) };
     case 'clear': {
       if (!critique.suggestions?.length) return { critique };
-      const { suggestions: _pending, ...remaining } = critique;
-      return { critique: remaining };
+      return { critique: { ...critique, suggestions: undefined, suggestionsMeta: undefined } };
     }
   }
 }

@@ -540,6 +540,40 @@ export interface CritiqueSourceLora {
 export const CRITIQUE_SOURCE_ORIGINS = ['comfyui-png', 'a1111-png', 'novelai-png', 'image-exif', 'manual', 'atelier-ai'] as const;
 export type CritiqueSourceOrigin = typeof CRITIQUE_SOURCE_ORIGINS[number];
 
+export const MAX_PREVIEW_BOXES = 64;
+export const MAX_PREVIEW_VECTORS = 32;
+
+export interface LayoutPreviewBox {
+  id: string;
+  label: string;
+  /** 草案元素类型或评审操作类型。 */
+  role: DraftElementKind | CritiqueOp;
+  bbox: BBoxXYXY;
+  rotation?: number;
+  targetBbox?: BBoxXYXY;
+}
+
+export interface LayoutPreviewVector {
+  kind: VectorKind;
+  from: [number, number];
+  to: [number, number];
+}
+
+export interface LayoutSnapshotPreview {
+  mode: BoardMode;
+  layoutRevision?: number;
+  canvas: { width: number; height: number };
+  boxes: LayoutPreviewBox[];
+  vectors?: LayoutPreviewVector[];
+  horizonY?: number;
+}
+
+export interface CritiqueSuggestionsMeta {
+  basedOnOlderLayout?: boolean;
+  basedOnLayoutRevision?: number;
+  basedOnLayout?: LayoutSnapshotPreview;
+}
+
 export interface CritiqueSourceContext {
   source: CritiqueSourceOrigin;
   positivePrompt: string;
@@ -559,6 +593,8 @@ export interface CritiqueSourceContext {
   hasMossLayout?: boolean;
   /** 标记该提示词是基于较早一版画布布局生成（AI 生成期间用户已调整布局）。 */
   basedOnOlderLayout?: boolean;
+  basedOnLayoutRevision?: number;
+  basedOnLayout?: LayoutSnapshotPreview;
 }
 
 export const MAX_PROMPT_HISTORY = 30;
@@ -571,7 +607,7 @@ export function countPromptCharacters({ positivePrompt, negativePrompt }:
   return positivePrompt.length + (negativePrompt?.length ?? 0);
 }
 
-export interface PromptHistoryEntry extends Omit<CritiqueSourceContext, 'hasMossLayout' | 'basedOnOlderLayout'> {
+export interface PromptHistoryEntry extends Omit<CritiqueSourceContext, 'hasMossLayout' | keyof CritiqueSuggestionsMeta> {
   id: string;
   round: number;
   createdAt: string;
@@ -597,15 +633,17 @@ export interface CritiqueSession {
   globalNote: string;
   items: CritiqueItem[];
   suggestions?: CritiqueSuggestion[];
+  suggestionsMeta?: CritiqueSuggestionsMeta;
 }
 
 export type CritiqueState = CritiqueSession;
 
 export function dismissCritiqueSuggestion(critique: CritiqueState, suggestionId: string): CritiqueState {
+  if (!critique.suggestions?.length && critique.suggestionsMeta) return { ...critique, suggestionsMeta: undefined };
   if (!critique.suggestions?.some(suggestion => suggestion.id === suggestionId)) return critique;
   const { suggestions, ...remaining } = critique;
   const pending = suggestions.filter(suggestion => suggestion.id !== suggestionId);
-  return pending.length ? { ...remaining, suggestions: pending } : remaining;
+  return pending.length ? { ...remaining, suggestions: pending } : { ...remaining, suggestionsMeta: undefined };
 }
 
 function acceptSuggestion(suggestion: CritiqueSuggestion, reserved: Set<string>): CritiqueItem {
@@ -623,7 +661,7 @@ function critiqueIds(critique: CritiqueState): Set<string> {
 export function acceptCritiqueSuggestion(critique: CritiqueState, suggestionId: string):
   { critique: CritiqueState; acceptedItem?: CritiqueItem } {
   const suggestion = critique.suggestions?.find(item => item.id === suggestionId);
-  if (!suggestion) return { critique };
+  if (!suggestion) return { critique: dismissCritiqueSuggestion(critique, suggestionId) };
   const acceptedItem = acceptSuggestion(suggestion, critiqueIds(critique));
   return { critique: { ...dismissCritiqueSuggestion(critique, suggestionId), items: [...critique.items, acceptedItem] }, acceptedItem };
 }
@@ -631,10 +669,12 @@ export function acceptCritiqueSuggestion(critique: CritiqueState, suggestionId: 
 export function acceptAllCritiqueSuggestions(critique: CritiqueState):
   { critique: CritiqueState; acceptedItems: CritiqueItem[] } {
   const { suggestions, ...remaining } = critique;
-  if (!suggestions?.length) return { critique, acceptedItems: [] };
+  if (!suggestions?.length) return {
+    critique: critique.suggestionsMeta ? { ...critique, suggestionsMeta: undefined } : critique, acceptedItems: [],
+  };
   const reserved = critiqueIds(critique);
   const acceptedItems = suggestions.map(suggestion => acceptSuggestion(suggestion, reserved));
-  return { critique: { ...remaining, items: [...critique.items, ...acceptedItems] }, acceptedItems };
+  return { critique: { ...remaining, items: [...critique.items, ...acceptedItems], suggestionsMeta: undefined }, acceptedItems };
 }
 
 export function effectiveCritiqueStrategy(critique: CritiqueSession): CritiqueStrategy {
@@ -665,6 +705,85 @@ export interface AtelierBoardDocument {
   references?: ReferenceAsset[];
   palette?: BoardPalette;
   critique: CritiqueSession;
+}
+
+export function buildLayoutSnapshotPreview(doc: AtelierBoardDocument, layoutRevision?: number): LayoutSnapshotPreview {
+  const { width, height } = doc.canvas;
+  const horizon = doc.camera?.horizon;
+  // 兼容旧文档中的超长 ID 和标签，保证生成的预览仍能通过导入校验。
+  const boxes: LayoutPreviewBox[] = doc.mode === 'draft'
+    ? draftOrder(doc).filter(el => el.reference?.visible !== false && el.id.length <= 128).slice(0, MAX_PREVIEW_BOXES)
+      .map(({ id, label, kind, bbox, rotation }) => ({
+        id, label: label.slice(0, 500), role: kind, bbox: [...bbox], ...(rotation && { rotation }),
+      }))
+    : openItems(doc).filter(item => item.id.length <= 128).slice(0, MAX_PREVIEW_BOXES)
+      .map(({ id, label, op, actualBbox, actualRotation, targetBbox }) => ({
+        id, label: label.slice(0, 500), role: op, bbox: [...actualBbox], ...(actualRotation && { rotation: actualRotation }),
+        ...(targetBbox && { targetBbox: [...targetBbox] }),
+      }));
+  const vectors = doc.vectors?.slice(0, MAX_PREVIEW_VECTORS).map(({ kind, from, to }): LayoutPreviewVector => ({
+    kind, from: [...from], to: [...to],
+  }));
+  return {
+    mode: doc.mode, ...(layoutRevision !== undefined && { layoutRevision }), canvas: { width, height }, boxes,
+    ...(vectors?.length && { vectors }), ...(horizon?.enabled && { horizonY: horizon.y }),
+  };
+}
+
+export function summarizeLayoutDiff(older: LayoutSnapshotPreview, current: LayoutSnapshotPreview, locale: BoardLocale): string {
+  const english = locale === 'en';
+  const parts: string[] = [];
+  if (older.mode !== current.mode) {
+    const modes = english ? { draft: 'Draft', critique: 'Critique' } : { draft: '草案', critique: '评审' };
+    parts.push(`${english ? 'Mode' : '模式'} ${modes[older.mode]} → ${modes[current.mode]}`);
+  }
+  const size = ({ width, height }: LayoutSnapshotPreview['canvas']) => `${width}×${height}`;
+  if (size(older.canvas) !== size(current.canvas)) {
+    parts.push(`${english ? 'Canvas' : '画布'} ${size(older.canvas)} → ${size(current.canvas)}`);
+  }
+  const previous = new Map(older.boxes.map(box => [box.id, box]));
+  let added = 0;
+  let resized = 0;
+  let adjusted = 0;
+  let moved: { label: string; dx: number; dy: number; distance: number } | undefined;
+  for (const box of current.boxes) {
+    const before = previous.get(box.id);
+    if (!before) { added++; continue; }
+    previous.delete(box.id);
+    const [x1, y1, x2, y2] = box.bbox;
+    const [a1, b1, a2, b2] = before.bbox;
+    const dx = (x1 + x2) / 2 - (a1 + a2) / 2;
+    const dy = (y1 + y2) / 2 - (b1 + b2) / 2;
+    const distance = Math.hypot(dx, dy);
+    if (distance > (moved?.distance ?? 0)) moved = { label: box.label, dx, dy, distance };
+    if (x2 - x1 !== a2 - a1 || y2 - y1 !== b2 - b1) resized++;
+    if (box.role !== before.role || (box.rotation ?? 0) !== (before.rotation ?? 0)
+      || !equalLayoutValues(box.targetBbox, before.targetBbox)) adjusted++;
+  }
+  if (moved) {
+    const label = moved.label.replace(/\s+/g, ' ').trim().slice(0, 48) || (english ? 'Box' : '框体');
+    const direction = (delta: number, positive: string, negative: string) => {
+      const pixels = Number(delta.toFixed(2)) || delta;
+      const signed = `${pixels > 0 ? '+' : ''}${pixels}px`;
+      const side = delta > 0 ? positive : negative;
+      return english ? `${signed} ${side}` : `向${side}移动 ${signed}`;
+    };
+    const movement = [
+      moved.dx && direction(moved.dx, english ? 'right' : '右', english ? 'left' : '左'),
+      moved.dy && direction(moved.dy, english ? 'down' : '下', english ? 'up' : '上'),
+    ].filter(Boolean).join(english ? ', ' : '、');
+    parts.push(english ? `Moved "${label}" ${movement}` : `“${label}” ${movement}`);
+  }
+  const counts = [
+    [added, 'Added', '新增'], [previous.size, 'Removed', '移除'],
+    [resized, 'Resized', '缩放'], [adjusted, 'Adjusted', '调整'],
+  ] as const;
+  for (const [count, en, zh] of counts) {
+    if (count) parts.push(english ? `${en} ${count} ${count === 1 ? 'box' : 'boxes'}` : `${zh} ${count} 个框`);
+  }
+  if (!equalLayoutValues(older.vectors ?? [], current.vectors ?? [])) parts.push(english ? 'Arrows changed' : '箭头有变动');
+  if (older.horizonY !== current.horizonY) parts.push(english ? 'Horizon changed' : '视平线有变动');
+  return parts.join(english ? ' · ' : '；') || (english ? 'Layout unchanged' : '构图无变化');
 }
 
 export function extractLayoutSnapshot(doc: AtelierBoardDocument) {
@@ -700,18 +819,43 @@ function equalLayoutValues(left: unknown, right: unknown): boolean {
     && leftKeys.every(key => Object.hasOwn(rightFields, key) && equalLayoutValues(leftFields[key], rightFields[key]));
 }
 
+export function matchesLayoutSnapshotPreview(doc: AtelierBoardDocument, preview: LayoutSnapshotPreview): boolean {
+  return equalLayoutValues(buildLayoutSnapshotPreview(doc, preview.layoutRevision), preview);
+}
+
 export function hasLayoutChanged(previous: AtelierBoardDocument, next: AtelierBoardDocument): boolean {
   return !equalLayoutValues(extractLayoutSnapshot(previous), extractLayoutSnapshot(next));
 }
 
-export function mergeRemotePromptIntoLocalLayout(localDoc: AtelierBoardDocument, remoteDoc: AtelierBoardDocument): AtelierBoardDocument {
-  const { sourceContext, history, round, suggestions } = remoteDoc.critique;
+export function mergeRemotePromptIntoLocalLayout(
+  localDoc: AtelierBoardDocument, remoteDoc: AtelierBoardDocument, baseDoc?: AtelierBoardDocument, baseLayoutRevision?: number,
+): AtelierBoardDocument {
+  const local = localDoc.critique;
+  const base = (baseDoc ?? localDoc).critique;
+  const { sourceContext, history, round, suggestions, suggestionsMeta } = remoteDoc.critique;
+  const sourceChanged = !equalLayoutValues(base.sourceContext, sourceContext);
+  const suggestionsChanged = !equalLayoutValues(base.suggestions, suggestions) || !equalLayoutValues(base.suggestionsMeta, suggestionsMeta);
+  const needsPreview = (sourceChanged && sourceContext && !sourceContext.basedOnLayout)
+    || (suggestionsChanged && suggestions?.length && !suggestionsMeta?.basedOnLayout);
+  const preview = needsPreview && baseDoc ? buildLayoutSnapshotPreview(baseDoc, baseLayoutRevision) : undefined;
+  const mergedSuggestions = baseDoc && suggestionsChanged
+    ? scaleCritiqueSuggestions(suggestions, remoteDoc.canvas, localDoc.canvas) : suggestions;
   return {
     ...localDoc,
     critique: {
-      ...localDoc.critique,
-      sourceContext: sourceContext === undefined ? undefined : { ...sourceContext, basedOnOlderLayout: true },
-      history, round, suggestions,
+      ...local,
+      ...(sourceChanged && { sourceContext: sourceContext && {
+        ...sourceContext, basedOnOlderLayout: true,
+        basedOnLayoutRevision: sourceContext.basedOnLayoutRevision ?? baseLayoutRevision,
+        basedOnLayout: sourceContext.basedOnLayout ?? preview,
+      } }),
+      ...(!equalLayoutValues(base.history, history) && { history }),
+      ...(base.round !== round && { round }),
+      ...(suggestionsChanged && { suggestions: mergedSuggestions, suggestionsMeta: mergedSuggestions?.length ? {
+        ...suggestionsMeta, basedOnOlderLayout: true,
+        basedOnLayoutRevision: suggestionsMeta?.basedOnLayoutRevision ?? baseLayoutRevision,
+        basedOnLayout: suggestionsMeta?.basedOnLayout ?? preview,
+      } : undefined }),
     },
   };
 }
@@ -950,7 +1094,8 @@ function ensureCritiqueBoxSpan(
 }
 
 export function scaleCritiqueSuggestions(
-  suggestions: CritiqueSuggestion[] | undefined, fromCanvas: CanvasSpec, toCanvas: CanvasSpec,
+  suggestions: CritiqueSuggestion[] | undefined,
+  fromCanvas: Pick<CanvasSpec, 'width' | 'height'>, toCanvas: Pick<CanvasSpec, 'width' | 'height'>,
 ): CritiqueSuggestion[] | undefined {
   if (!suggestions || (fromCanvas.width === toCanvas.width && fromCanvas.height === toCanvas.height)) return suggestions;
   const scale = (box: BBoxXYXY) => {

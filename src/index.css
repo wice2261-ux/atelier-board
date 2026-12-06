@@ -106,6 +106,35 @@
   }
   .stale-prompt-actions .action-btn:first-child { background: #6b481e; }
 
+  .stale-suggestions-banner { @apply gap-1.5 p-2; line-height: 1.4; }
+  .stale-suggestions-banner > p, .stale-suggestions-banner .stale-prompt-actions { font-size: .75rem; }
+
+  .layout-compare-card {
+    @apply grid min-w-0 gap-1.5 rounded-md border p-2;
+    border-color: #574431; background: #211d1e;
+  }
+  .layout-compare-card[data-compact=true] { @apply p-1.5; }
+  .layout-compare-grid { @apply grid min-w-0 gap-1.5; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .layout-compare-pane { @apply flex min-w-0 flex-col gap-1 rounded p-1; background: #191820; }
+  .layout-compare-pane figcaption {
+    @apply text-center font-semibold;
+    color: #fcd291; font-size: .6875rem; line-height: 1.25; overflow-wrap: anywhere;
+  }
+  .layout-compare-pane + .layout-compare-pane figcaption { color: #bae6fd; }
+  .layout-compare-pane svg { @apply mt-auto block w-full; height: 5.25rem; }
+  .layout-compare-card[data-compact=true] .layout-compare-pane svg { height: 3.75rem; }
+  .layout-compare-card .layout-compare-diff {
+    @apply min-w-0 truncate text-xs;
+    color: #e7d7c7;
+  }
+  .layout-compare-card .action-btn.layout-compare-overlay-btn {
+    @apply min-h-7 min-w-0 max-w-full px-1.5 text-center text-xs;
+    border-color: #71552f; background: #362a20; color: #ffe1aa;
+  }
+  .layout-compare-overlay-btn[aria-pressed=true] {
+    box-shadow: inset 0 0 0 1px #f59e0b;
+  }
+
   .panel-section { @apply p-3.5; border-bottom: 1px solid var(--edge); }
   .panel-section h2, .panel-section > summary { @apply mb-2.5 font-semibold; color: #efeff7; }
   .panel-section h2 { @apply flex items-center justify-between gap-2; }

@@ -3,9 +3,10 @@ import {
   CANVAS_PRESETS,
   createInitialDocument,
   describeSpatialPosition,
-  extractLayoutSnapshot, hasLayoutChanged, mergeRemotePromptIntoLocalLayout,
+  buildLayoutSnapshotPreview, extractLayoutSnapshot, hasLayoutChanged, mergeRemotePromptIntoLocalLayout, summarizeLayoutDiff,
+  MAX_PREVIEW_BOXES, MAX_PREVIEW_VECTORS,
   acceptAllCritiqueSuggestions, acceptCritiqueSuggestion, dismissCritiqueSuggestion, suggestionSeverityLabel,
-  type AtelierBoardDocument, type CritiqueState,
+  type AtelierBoardDocument, type BoardVector, type CritiqueState, type CritiqueSuggestion, type DraftElement, type LayoutSnapshotPreview,
 } from '../schema';
 import {
   centralizedYxyxToXyxy,
@@ -92,15 +93,133 @@ describe('布局版本比较与提示词合并', () => {
     expect(merged.locale).toBe('zh');
     expect(merged.critique).toEqual({
       ...local.critique, sourceContext: { ...sourceContext, basedOnOlderLayout: true }, history: [...history],
-      round: 2, suggestions: remote.critique.suggestions,
+      round: 2, suggestions: remote.critique.suggestions, suggestionsMeta: { basedOnOlderLayout: true },
     });
     expect(remote.critique.sourceContext?.basedOnOlderLayout).toBe(false);
     expect(mergeRemotePromptIntoLocalLayout(merged, doc).critique.sourceContext).toBeUndefined();
   });
 });
 
+describe('精简构图对照', () => {
+  const layer: DraftElement = {
+    id: 'hero', label: 'Hero', kind: 'subject', bbox: [0, 20, 100, 120], rotation: 15, caption: '细节', locked: false, zIndex: 1,
+  };
+  const vector: BoardVector = { id: 'v', kind: 'gaze', label: '视线', comment: '备注', from: [4, 8], to: [20, 24] };
+  const suggestion: CritiqueSuggestion = {
+    id: 's', label: '主体', comment: '', op: 'move', actualBbox: [10, 20, 100, 120], targetBbox: [20, 30, 110, 130],
+  };
+
+  it('草案只快照可见框和几何箭头，保持图层次序、限制数量并复制坐标', () => {
+    const doc = createInitialDocument();
+    const imageDataUrl = 'data:image/png;base64,AA==';
+    doc.critique.imageDataUrl = imageDataUrl;
+    doc.critique.targetImageDataUrl = imageDataUrl;
+    doc.references = [{ id: 'ref', code: 'A', name: '参考', imageDataUrl, naturalWidth: 1, naturalHeight: 1 }];
+    const visible = Array.from({ length: MAX_PREVIEW_BOXES + 1 }, (_, i) => ({
+      ...layer, id: `box-${i}`, zIndex: i + 1, imageDataUrl,
+    }));
+    doc.draftElements = [...visible.reverse(), {
+      ...layer, id: 'hidden', zIndex: 0,
+      reference: { assetId: 'ref', role: 'character', cropBbox: [0, 0, 1, 1], opacity: 1, visible: false },
+    }];
+    doc.vectors = Array.from({ length: MAX_PREVIEW_VECTORS + 1 }, (_, i) => ({ ...vector, id: `vector-${i}`, imageDataUrl }));
+    doc.camera = { horizon: { enabled: true, y: 0, rollDeg: 3 } };
+    const preview = buildLayoutSnapshotPreview(doc, 0);
+    expect(preview).toEqual({
+      mode: 'draft', layoutRevision: 0, canvas: { width: doc.canvas.width, height: doc.canvas.height },
+      horizonY: 0, boxes: Array.from({ length: MAX_PREVIEW_BOXES }, (_, i) => ({
+        id: `box-${i}`, label: layer.label, role: layer.kind, bbox: layer.bbox, rotation: 15,
+      })),
+      vectors: Array.from({ length: MAX_PREVIEW_VECTORS }, () => ({ kind: vector.kind, from: vector.from, to: vector.to })),
+    });
+    expect(preview.boxes[0].bbox).not.toBe(layer.bbox);
+    expect(preview.vectors?.[0].from).not.toBe(vector.from);
+    expect(JSON.stringify(preview)).not.toMatch(/imageDataUrl|data:image/);
+  });
+
+  it('评审只快照开放条目的当前框和目标框，忽略建议与已解决条目', () => {
+    const doc = createInitialDocument();
+    doc.mode = 'critique';
+    doc.camera = { horizon: { enabled: false, y: 0.25 } };
+    doc.draftElements = [layer];
+    doc.critique.suggestions = [suggestion];
+    doc.critique.items = [{ ...suggestion, id: 'closed', status: 'resolved' },
+      ...Array.from({ length: MAX_PREVIEW_BOXES + 1 }, (_, i) => ({
+        ...suggestion, id: `open-${i}`, actualRotation: -15, status: 'open' as const,
+      }))];
+    const preview = buildLayoutSnapshotPreview(doc);
+    expect(preview.boxes).toHaveLength(MAX_PREVIEW_BOXES);
+    expect(preview.boxes[0]).toEqual({
+      id: 'open-0', label: suggestion.label, role: 'move', bbox: suggestion.actualBbox,
+      targetBbox: suggestion.targetBbox, rotation: -15,
+    });
+    expect(preview.boxes[0].targetBbox).not.toBe(suggestion.targetBbox);
+    expect(preview).not.toHaveProperty('horizonY');
+  });
+
+  it('按 ID 比较中心、尺寸和构图要素，生成单行双语摘要', () => {
+    const hero = { id: 'hero', label: 'Hero\n', role: 'subject' as const, bbox: layer.bbox };
+    const smaller = { ...hero, id: 'small', label: 'Small' };
+    const old: LayoutSnapshotPreview = {
+      mode: 'draft', canvas: { width: 1280, height: 720 },
+      boxes: [hero, smaller, { ...hero, id: 'removed' }], horizonY: 0.3,
+    };
+    const current: LayoutSnapshotPreview = {
+      mode: 'critique', canvas: { width: 1024, height: 1024 }, horizonY: 0.4,
+      boxes: [{ ...hero, id: 'added' }, { ...smaller, bbox: [2, 20, 102, 120] }, { ...hero, bbox: [170, -20, 290, 80] }],
+      vectors: [{ kind: vector.kind, from: vector.from, to: vector.to }],
+    };
+    expect(summarizeLayoutDiff(old, current, 'zh')).toBe(
+      '模式 草案 → 评审；画布 1280×720 → 1024×1024；“Hero” 向右移动 +180px、向上移动 -40px；新增 1 个框；移除 1 个框；缩放 1 个框；箭头有变动；视平线有变动',
+    );
+    expect(summarizeLayoutDiff(old, current, 'en')).toBe(
+      'Mode Draft → Critique · Canvas 1280×720 → 1024×1024 · Moved "Hero" +180px right, -40px up · Added 1 box · Removed 1 box · Resized 1 box · Arrows changed · Horizon changed',
+    );
+    expect(summarizeLayoutDiff(current, current, 'en')).toBe('Layout unchanged');
+  });
+
+  it('只合并相对于基线变化的提示词或建议，附着旧版构图并保留本地布局', () => {
+    const base = createInitialDocument();
+    base.draftElements = [layer];
+    base.critique.sourceContext = { source: 'atelier-ai', positivePrompt: '远端原词' };
+    base.critique.suggestions = [{ ...suggestion, id: 'old' }];
+    const local: AtelierBoardDocument = {
+      ...base, draftElements: [{ ...layer, bbox: [10, 10, 110, 110] }],
+      critique: { ...base.critique, suggestions: undefined, sourceContext: { source: 'atelier-ai', positivePrompt: '本地编辑' } },
+    };
+    const sourceContext = { source: 'atelier-ai' as const, positivePrompt: '远端新词' };
+    const prompt = mergeRemotePromptIntoLocalLayout(local, { ...base, critique: { ...base.critique, sourceContext } }, base, 3);
+    const preview = buildLayoutSnapshotPreview(base, 3);
+    expect(hasLayoutChanged(local, prompt)).toBe(false);
+    expect(prompt.critique.sourceContext).toEqual({ ...sourceContext, basedOnOlderLayout: true, basedOnLayoutRevision: 3, basedOnLayout: preview });
+    expect(prompt.critique.suggestions).toBeUndefined();
+
+    const suggestions = [suggestion];
+    const pushed = mergeRemotePromptIntoLocalLayout(local, { ...base, critique: { ...base.critique, suggestions } }, base, 3);
+    expect(hasLayoutChanged(local, pushed)).toBe(false);
+    expect(pushed.critique.sourceContext).toBe(local.critique.sourceContext);
+    expect(pushed.critique.suggestions).toEqual(suggestions);
+    expect(pushed.critique.suggestionsMeta).toEqual({ basedOnOlderLayout: true, basedOnLayoutRevision: 3, basedOnLayout: preview });
+    const newer = mergeRemotePromptIntoLocalLayout(local, { ...base, critique: {
+      ...base.critique, suggestions, suggestionsMeta: { basedOnLayoutRevision: 2, basedOnLayout: { ...preview, layoutRevision: 2 } },
+    } }, base, 3);
+    expect(newer.critique.suggestionsMeta).toEqual({
+      basedOnOlderLayout: true, basedOnLayoutRevision: 2, basedOnLayout: { ...preview, layoutRevision: 2 },
+    });
+    const cleared = mergeRemotePromptIntoLocalLayout(pushed, { ...base, critique: { ...base.critique, suggestions: undefined } }, base, 3);
+    expect(cleared.critique.suggestions).toBeUndefined();
+    expect(cleared.critique.suggestionsMeta).toBeUndefined();
+
+    const resized = { ...local, canvas: { ...base.canvas, width: base.canvas.width / 2, height: base.canvas.height / 2 } };
+    const mergeResized = mergeRemotePromptIntoLocalLayout(resized, { ...base, critique: { ...base.critique, suggestions } }, base, 3);
+    expect(mergeResized.canvas).toEqual(resized.canvas);
+    expect(mergeResized.critique.suggestions?.[0]).toMatchObject({ actualBbox: [5, 10, 50, 60], targetBbox: [10, 15, 55, 65] });
+    expect(mergeResized.critique.suggestionsMeta?.basedOnLayout).toEqual(preview);
+  });
+});
+
 it('采纳待审建议时分配正式 ID，保留描述并在清空时省略列表', () => {
-  const critique: CritiqueState = { round: 1, globalNote: '', items: [], suggestions: [
+  const critique: CritiqueState = { round: 1, globalNote: '', items: [], suggestionsMeta: { basedOnOlderLayout: true }, suggestions: [
     { id: 's1', op: 'move', label: '主角', comment: '', rationale: '腾出留白',
       actualBbox: [0, 0, 8, 8], targetBbox: [10, 0, 18, 8], severity: 'medium' },
     { id: 's2', op: 'fix', label: '背景', comment: '降低对比', actualBbox: [0, 0, 20, 20] },
@@ -112,9 +231,14 @@ it('采纳待审建议时分配正式 ID，保留描述并在清空时省略列�
   const single = acceptCritiqueSuggestion(critique, 's1');
   expect(single.acceptedItem).toEqual({ id: expect.stringMatching(/^crit_/), op: 'move', label: '主角',
     comment: '腾出留白', actualBbox: [0, 0, 8, 8], targetBbox: [10, 0, 18, 8], status: 'open' });
-  expect(dismissCritiqueSuggestion(single.critique, 's2')).not.toHaveProperty('suggestions');
+  expect(single.critique.suggestionsMeta).toBe(critique.suggestionsMeta);
+  const dismissed = dismissCritiqueSuggestion(single.critique, 's2');
+  expect(dismissed).not.toHaveProperty('suggestions');
+  expect(dismissed.suggestionsMeta).toBeUndefined();
+  expect(acceptCritiqueSuggestion(single.critique, 's2').critique.suggestionsMeta).toBeUndefined();
   const all = acceptAllCritiqueSuggestions(critique);
   expect(all.critique).not.toHaveProperty('suggestions');
+  expect(all.critique.suggestionsMeta).toBeUndefined();
   expect(all.critique.items).toEqual(all.acceptedItems);
   expect(all.acceptedItems.map(item => item.comment)).toEqual(['腾出留白', '降低对比']);
   expect(new Set(all.acceptedItems.map(item => item.id)).size).toBe(2);

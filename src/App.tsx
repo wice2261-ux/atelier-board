@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type For
 import { Aperture, FolderOpen, Grid2X2, Redo2, Save, TriangleAlert, Undo2 } from 'lucide-react';
 import { ClipboardFileAdapter, downloadFile } from './adapters/clipboard-file';
 import { LocalDirectoryAdapter } from './adapters/local-fs';
-import { useRealtimeBoard, type RemoteReplaceMeta } from './adapters/use-realtime-board';
+import { useRealtimeBoard, type RemotePromptMerge, type RemoteReplaceMeta } from './adapters/use-realtime-board';
 import { reconcileVectorsForCanvas, syncVectorsForMovedBox } from './core/vector-anchors';
 import { prepareSketchPoints, scaleSketchStroke } from './core/sketch';
 import { sanitizeBoardBoxReferences } from './ui/board-objects';
@@ -16,7 +16,8 @@ import { renderAnnotatedSnapshot, renderReferenceSheet } from './canvas/snapshot
 import { MAX_SCAN_BYTES, parseSourceMossDraft } from './core/comfy-metadata';
 import { parseImageMetadata } from './core/image-metadata';
 import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from './core/prompt-history';
-import { clearStalePrompt, findPromptRevertLayout, rememberPromptLayout, restorePromptBaseline, revertPromptLayout, samePromptSource,
+import { clearStalePrompt, clearStaleSuggestions, findLayoutRevert, findPromptRevertLayout, previewMatchedLayout, rememberPromptLayout,
+  restorePromptBaseline, revertPromptLayout, revertSuggestionsLayout, samePromptSource,
   type PromptLayoutSnapshot, type PromptMatchedLayout } from './ui/prompt-baseline';
 import { loadUiMode, saveUiMode } from './ui/ui-mode';
 import { PromptHistoryModal } from './ui/PromptHistoryModal';
@@ -24,7 +25,7 @@ import { compileMossLayout, parseMossJsonToDraft } from './core/moss-compiler';
 import { compileRegionalLayout } from './core/regional-compiler';
 import { buildSemanticContext } from './core/semantic-lens';
 import { CANVAS_PRESETS, MAX_REFERENCE_ASSETS, canvasPresetName, canvasSizeError, draftKindLabel, critiqueOpLabel, vectorKindLabel, clampPoint, createId, createInitialDocument, draftOrder,
-  effectiveCritiqueStrategy, extractLayoutSnapshot, hasActivePalette, mergeRemotePromptIntoLocalLayout, nextReferenceCode, resolveOpenItems, scaleBBox, scaleCritiqueItems, scaleCritiqueSuggestions, type AtelierBoardDocument,
+  buildLayoutSnapshotPreview, effectiveCritiqueStrategy, extractLayoutSnapshot, hasActivePalette, mergeRemotePromptIntoLocalLayout, nextReferenceCode, resolveOpenItems, scaleBBox, scaleCritiqueItems, scaleCritiqueSuggestions, type AtelierBoardDocument,
   isValidCanvasSize, MAX_CANVAS_EDGE, MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, type BBoxXYXY, type BoardMode, type BoardSketchStroke, type BoardVector, type CompositionGuide, type CritiqueItem, type DraftElement } from './core/schema';
 import { createPosterExample } from './ui/example';
 import { Inspector, StudioActions, type UpdateDocument } from './ui/Inspector';
@@ -39,6 +40,11 @@ import { reviewSuggestions } from './ui/suggestion-review';
 
 type ReferenceEditor = { assetId: string } & ({ targetMode?: undefined } | ReferenceEditTarget);
 
+type OverlayTarget = 'prompt' | 'suggestions';
+type SuggestionsMatchedLayout = {
+  meta: NonNullable<AtelierBoardDocument['critique']['suggestionsMeta']>;
+  layout: PromptLayoutSnapshot;
+};
 type ImageNotice = { message: string; showGhost: boolean; resetView: boolean };
 type History = {
   past: AtelierBoardDocument[];
@@ -46,10 +52,14 @@ type History = {
   future: AtelierBoardDocument[];
   coldStart?: boolean;
   promptMatchedLayout?: PromptMatchedLayout;
+  suggestionsMatchedLayout?: SuggestionsMatchedLayout;
   coalescing?: { key: string; at: number; sliding?: boolean };
   imageNotice?: ImageNotice;
 };
-type Action = { type: 'remote'; doc: AtelierBoardDocument; mergedPrompt?: true; matchedLayout?: PromptLayoutSnapshot } | { type: 'undo' | 'redo' } | {
+type Action = {
+  type: 'remote'; doc: AtelierBoardDocument; mergedPrompt?: true; promptMerge?: RemotePromptMerge;
+  matchedLayout?: PromptLayoutSnapshot; matchedSuggestionsLayout?: PromptLayoutSnapshot;
+} | { type: 'undo' | 'redo' } | {
   type: 'edit';
   change: Parameters<UpdateDocument>[0];
   coalesceKey?: string;
@@ -62,16 +72,23 @@ export function historyReducer(state: History, action: Action): History {
   const { past, present, future } = state;
   if (action.type === 'remote') {
     // 已排队但尚未渲染的本地编辑也要保留。
-    const next = action.mergedPrompt ? mergeRemotePromptIntoLocalLayout(present, action.doc) : action.doc;
+    const { promptMerge } = action;
+    const next = action.mergedPrompt
+      ? mergeRemotePromptIntoLocalLayout(present, promptMerge?.remote ?? action.doc, promptMerge?.base, promptMerge?.baseLayoutRevision)
+      : action.doc;
     const promptMatchedLayout = rememberPromptLayout(next, state.promptMatchedLayout, action.matchedLayout);
-    if (action.mergedPrompt) return { ...state, present: next, promptMatchedLayout };
-    return { past: state.coldStart ? [] : [...past, present].slice(-40), present: next, future: [], promptMatchedLayout };
+    const meta = next.critique.suggestionsMeta;
+    const suggestionsMatchedLayout = meta?.basedOnOlderLayout && action.matchedSuggestionsLayout
+      ? { meta, layout: action.matchedSuggestionsLayout } : state.suggestionsMatchedLayout;
+    if (action.mergedPrompt) return { ...state, present: next, promptMatchedLayout, suggestionsMatchedLayout };
+    return { past: state.coldStart ? [] : [...past, present].slice(-40), present: next, future: [], promptMatchedLayout, suggestionsMatchedLayout };
   }
   if (action.type === 'undo') {
     const next = past.at(-1);
     return next ? {
       past: past.slice(0, -1), present: next, future: [present, ...future],
       promptMatchedLayout: rememberPromptLayout(next, state.promptMatchedLayout),
+      suggestionsMatchedLayout: state.suggestionsMatchedLayout,
     } : state;
   }
   if (action.type === 'redo') {
@@ -79,6 +96,7 @@ export function historyReducer(state: History, action: Action): History {
     return next ? {
       past: [...past, present].slice(-40), present: next, future: future.slice(1),
       promptMatchedLayout: rememberPromptLayout(next, state.promptMatchedLayout),
+      suggestionsMatchedLayout: state.suggestionsMatchedLayout,
     } : state;
   }
   if (action.type !== 'edit') return state;
@@ -97,6 +115,7 @@ export function historyReducer(state: History, action: Action): History {
     future: [],
     coalescing,
     promptMatchedLayout: rememberPromptLayout(next, state.promptMatchedLayout),
+    suggestionsMatchedLayout: state.suggestionsMatchedLayout,
     imageNotice: action.imageNotice?.(present, next) ?? state.imageNotice,
   };
 }
@@ -105,9 +124,10 @@ export function reconcileBoardGeometry(previous: AtelierBoardDocument, next: Ate
   const { canvas, draftElements, critique } = next;
   const resized = canvas.width !== previous.canvas.width || canvas.height !== previous.canvas.height;
   const items = scaleCritiqueItems(critique.items, previous.canvas, canvas);
+  const suggestions = scaleCritiqueSuggestions(critique.suggestions, previous.canvas, canvas);
   return sanitizeBoardBoxReferences({
     ...next,
-    critique: { ...critique, items, suggestions: scaleCritiqueSuggestions(critique.suggestions, previous.canvas, canvas) },
+    critique: { ...critique, items, suggestions, suggestionsMeta: suggestions?.length ? critique.suggestionsMeta : undefined },
     vectors: reconcileVectorsForCanvas(next.vectors, draftElements, items, previous.canvas, canvas),
     sketches: resized ? next.sketches?.map(stroke => scaleSketchStroke(stroke, previous.canvas, canvas)) : next.sketches,
   });
@@ -200,6 +220,8 @@ function Board() {
     ? history.present : { ...history.present, locale }, [history.present, locale]);
   const currentDocument = useRef(doc);
   const submittedPromptLayout = useRef<PromptLayoutSnapshot | undefined>(undefined);
+  const submittedSuggestionsLayout = useRef<{ layout: PromptLayoutSnapshot; revision?: number } | undefined>(undefined);
+  const [oldLayoutOverlayTarget, setOldLayoutOverlayTarget] = useState<OverlayTarget | null>(null);
   const [uiMode, setUiMode] = useState(loadUiMode);
   const update = useCallback((change: Parameters<UpdateDocument>[0], coalesceKey?: string, sliding?: boolean) => dispatch({
     type: 'edit', coalesceKey, sliding, editedAt: performance.now(),
@@ -225,6 +247,7 @@ function Board() {
   const [linterOpen, setLinterOpen] = useState(false);
   const [documentVersion, setDocumentVersion] = useState(0);
   const resetDocumentUi = useCallback(() => {
+    setOldLayoutOverlayTarget(null);
     setDismissedLints([]);
     setDocumentVersion(version => version + 1);
   }, []);
@@ -255,6 +278,7 @@ function Board() {
     dispatch({ type });
   }, [resetReferenceUi]);
   useEffect(() => {
+    if (currentDocument.current.mode !== doc.mode) setOldLayoutOverlayTarget(null);
     if (currentDocument.current.mode === 'critique' && doc.mode === 'draft' && doc.critique.imageDataUrl) {
       setUnderlay(previous => previous ?? true);
     }
@@ -273,8 +297,20 @@ function Board() {
     if (meta.promptMatchedDocument) matchedLayout = extractLayoutSnapshot(meta.promptMatchedDocument);
     else if (promptUpdated) matchedLayout = source.basedOnOlderLayout ? submittedPromptLayout.current : extractLayoutSnapshot(next);
     if (promptUpdated) submittedPromptLayout.current = undefined;
+    const suggestionsMeta = next.critique.suggestionsMeta;
+    const suggestionsRevision = suggestionsMeta?.basedOnLayoutRevision ?? suggestionsMeta?.basedOnLayout?.layoutRevision;
+    const submitted = submittedSuggestionsLayout.current;
+    const merge = meta.promptMerge;
+    let matchedSuggestionsLayout: PromptLayoutSnapshot | undefined;
+    if (suggestionsMeta?.basedOnOlderLayout && next.critique.suggestions?.length) {
+      if (merge && suggestionsRevision === merge.baseLayoutRevision) {
+        matchedSuggestionsLayout = extractLayoutSnapshot(merge.base);
+      } else if (submitted && submitted.revision === suggestionsRevision) {
+        matchedSuggestionsLayout = submitted.layout;
+      }
+    }
     if (meta.mergedPrompt) {
-      dispatch({ type: 'remote', doc: next, mergedPrompt: true, matchedLayout });
+      dispatch({ type: 'remote', doc: next, mergedPrompt: true, promptMerge: merge, matchedLayout, matchedSuggestionsLayout });
       return;
     }
 
@@ -286,7 +322,7 @@ function Board() {
       setGhostSettings(previous => previous.ghost && previous.opacity > 0 ? previous : { ghost: true, opacity: 0.45 });
     }
     resetDocumentUi();
-    dispatch({ type: 'remote', doc: next, matchedLayout });
+    dispatch({ type: 'remote', doc: next, matchedLayout, matchedSuggestionsLayout });
     if (meta.overwroteLocalEdits) notify(translate.current('remoteOverwrite'));
   }, [notify, resetReferenceUi, resetDocumentUi]);
 
@@ -327,6 +363,31 @@ function Board() {
   const sourceContext = doc.critique.sourceContext;
   const revertLayout = useMemo(() => findPromptRevertLayout(doc, history.past, history.promptMatchedLayout),
     [doc, history.past, history.promptMatchedLayout]);
+  const suggestionsMeta = doc.critique.suggestionsMeta;
+  const staleSuggestions = !draft && !!doc.critique.suggestions?.length && suggestionsMeta?.basedOnOlderLayout === true;
+  const matchedSuggestionsLayout = history.suggestionsMatchedLayout?.meta === suggestionsMeta
+    ? history.suggestionsMatchedLayout?.layout : undefined;
+  const revertSuggestions = useMemo(() => staleSuggestions
+    ? findLayoutRevert(doc, history.past, suggestionsMeta.basedOnLayout, matchedSuggestionsLayout) : undefined,
+  [doc, history.past, staleSuggestions, suggestionsMeta, matchedSuggestionsLayout]);
+  const olderSuggestionsLayout = useMemo(() => staleSuggestions
+    ? suggestionsMeta.basedOnLayout ?? (matchedSuggestionsLayout
+      && previewMatchedLayout(doc, matchedSuggestionsLayout, suggestionsMeta.basedOnLayoutRevision)) : undefined,
+  [doc, staleSuggestions, suggestionsMeta, matchedSuggestionsLayout]);
+  const olderPromptLayout = useMemo(() => sourceContext?.basedOnOlderLayout
+    ? sourceContext.basedOnLayout ?? (revertLayout && previewMatchedLayout(doc, revertLayout, sourceContext.basedOnLayoutRevision)) : undefined,
+  [doc, sourceContext, revertLayout]);
+  const currentLayout = useMemo(() => buildLayoutSnapshotPreview(doc, realtime.currentLayoutRevision), [doc, realtime.currentLayoutRevision]);
+  const oldLayoutOverlay = (oldLayoutOverlayTarget === 'prompt' ? olderPromptLayout
+    : oldLayoutOverlayTarget === 'suggestions' ? olderSuggestionsLayout : undefined) ?? null;
+  useEffect(() => {
+    if (!oldLayoutOverlay) setOldLayoutOverlayTarget(null);
+  }, [oldLayoutOverlay, oldLayoutOverlayTarget]);
+
+  function toggleOldLayoutOverlay(target: OverlayTarget) {
+    setOldLayoutOverlayTarget(active => active === target ? null : target);
+  }
+
   const sourceDraft = useMemo(() => sourceContext && parseSourceMossDraft(sourceContext, doc.canvas), [sourceContext, doc.canvas]);
   const compiled = mossMode ? compileMossLayout(doc) : null;
   const regional = regionalMode ? compileRegionalLayout(doc) : null;
@@ -487,6 +548,7 @@ function Board() {
           critique: {
             ...current.critique, imageDataUrl, imageName,
             suggestions: current.critique.imageDataUrl === imageDataUrl ? current.critique.suggestions : undefined,
+            suggestionsMeta: current.critique.imageDataUrl === imageDataUrl ? current.critique.suggestionsMeta : undefined,
             round: nextRound, history: promptHistory,
             items,
             imageNaturalWidth: dimensions.width, imageNaturalHeight: dimensions.height,
@@ -591,6 +653,7 @@ function Board() {
 
   function replace(next: AtelierBoardDocument) {
     submittedPromptLayout.current = undefined;
+    submittedSuggestionsLayout.current = undefined;
     resetDocumentUi();
     imageRequest.current++;
     resetReferenceUi();
@@ -679,6 +742,7 @@ function Board() {
 
   function setMode(mode: BoardMode) {
     if (doc.mode === mode) return;
+    setOldLayoutOverlayTarget(null);
     imageRequest.current++;
     update(current => ({ ...current, mode }));
     setTool('select');
@@ -830,16 +894,31 @@ function Board() {
     }
   }
 
-  function revertToPromptLayout() {
-    if (!revertLayout || !sourceContext?.basedOnOlderLayout) return;
+  function revertToLayout(layout: PromptLayoutSnapshot, target: OverlayTarget) {
+    setOldLayoutOverlayTarget(null);
     stage.current?.cancelGesture();
     imageRequest.current++;
     resetReferenceUi();
-    update(current => current.critique.sourceContext === sourceContext ? revertPromptLayout(current, revertLayout) : current);
-    if (doc.canvas.width !== revertLayout.canvas.width || doc.canvas.height !== revertLayout.canvas.height) {
-      setViewKey(key => key + 1);
+    update(current => {
+      if (target === 'prompt') {
+        return current.critique.sourceContext === sourceContext ? revertPromptLayout(current, layout) : current;
+      }
+      return current.critique.suggestionsMeta === suggestionsMeta ? revertSuggestionsLayout(current, layout) : current;
+    });
+    if (doc.canvas.width !== layout.canvas.width || doc.canvas.height !== layout.canvas.height) setViewKey(key => key + 1);
+    if (doc.mode !== layout.mode) {
+      select(null);
+      setTool('select');
     }
-    notify(t('revertedToPromptLayout'));
+    notify(t(target === 'prompt' ? 'revertedToPromptLayout' : 'revertedToSuggestionsLayout'));
+  }
+
+  function revertToPromptLayout() {
+    if (revertLayout && sourceContext?.basedOnOlderLayout) revertToLayout(revertLayout, 'prompt');
+  }
+
+  function revertToSuggestionsLayout() {
+    if (revertSuggestions && staleSuggestions) revertToLayout(revertSuggestions, 'suggestions');
   }
 
   function dismissStalePrompt() {
@@ -847,24 +926,37 @@ function Board() {
     notify(t('stalePromptDismissed'));
   }
 
-  function submit(attach: boolean, regenerate = false) {
+  function dismissStaleSuggestions() {
+    update(clearStaleSuggestions);
+    notify(t('staleSuggestionsDismissed'));
+  }
+
+  function rememberSubmittedLayout(revision?: number) {
+    const layout = extractLayoutSnapshot(doc);
+    submittedPromptLayout.current = layout;
+    if (doc.mode === 'critique') submittedSuggestionsLayout.current = { layout, revision };
+  }
+
+  function submit(attach: boolean, regenerate?: OverlayTarget) {
+    if (regenerate) setOldLayoutOverlayTarget(null);
+    const copiedMessage = regenerate === 'suggestions' ? 'regenerateSuggestionsCopied' : 'regeneratePromptCopied';
     void run(async () => {
       if (offline) {
         if (!regenerate && doc.references?.length) {
           const [annotated, sheet] = await Promise.all([snapshot(), renderReferenceSheet(doc)]);
           const message = await clipboard.syncToHarness({ document: doc, markdown, annotatedPng: annotated.blob, referenceSheetPng: sheet?.blob });
-          submittedPromptLayout.current = extractLayoutSnapshot(doc);
+          rememberSubmittedLayout();
           return message;
         }
         await clipboard.copySemanticMarkdown(markdown);
-        submittedPromptLayout.current = extractLayoutSnapshot(doc);
-        return t(regenerate ? 'regeneratePromptCopied' : 'offlineCopied');
+        rememberSubmittedLayout();
+        return t(regenerate ? copiedMessage : 'offlineCopied');
       }
       if (realtime.submitting) return;
       const copyBrief = regenerate && realtime.channel?.mode === 'local-bridge';
       const [result] = await Promise.all([
         realtime.submit(() => renderLiveSnapshot(doc), attach).then(receipt => {
-          if (receipt) submittedPromptLayout.current = extractLayoutSnapshot(doc);
+          if (receipt) rememberSubmittedLayout(receipt.layoutRevision);
           return receipt;
         }),
         copyBrief ? clipboard.copySemanticMarkdown(markdown) : undefined,
@@ -874,7 +966,7 @@ function Board() {
         notify(result.message, true);
         return;
       }
-      return copyBrief ? t('regeneratePromptCopied') : result.message;
+      return copyBrief ? t(copiedMessage) : result.message;
     });
   }
 
@@ -985,6 +1077,14 @@ function Board() {
         setOpacity={value => setGhostSettings(previous => ({ ...previous, opacity: value }))} image={loadImage} update={update}
         onAcceptSuggestion={id => review({ type: 'accept', id })} onDismissSuggestion={id => review({ type: 'dismiss', id })}
         onAcceptAllSuggestions={() => review({ type: 'accept-all' })} onClearSuggestions={() => review({ type: 'clear' })}
+        staleSuggestionsActions={{
+          comparison: olderSuggestionsLayout && {
+            older: olderSuggestionsLayout, current: currentLayout, overlayActive: oldLayoutOverlayTarget === 'suggestions',
+            onToggleOverlay: () => toggleOldLayoutOverlay('suggestions'),
+          },
+          regenerating: realtime.submitting, onRegenerate: () => submit(false, 'suggestions'),
+          onRevert: revertSuggestions ? revertToSuggestionsLayout : undefined, onDismiss: dismissStaleSuggestions,
+        }}
         loadingReferences={loadingReferences} addReferences={addReferenceFiles}
         openReference={assetId => setReferenceEditor({ assetId })} removeReference={removeReference} />
       <div className="canvas-column">
@@ -1003,7 +1103,7 @@ function Board() {
           onRestore={() => setDismissedLints([])} onDismiss={id => setDismissedLints(previous => [...previous, id])}
           onSelect={id => { select({ kind: draft ? 'layer' : 'item', id }); setTool('select'); }} />}
         <Stage ref={stage} key={viewKey} doc={doc} tool={activeTool} selected={selected} snap={snap} showGrid={grid} guide={guide} ghostOpacity={ghostOpacity}
-          underlayOpacity={visibleUnderlayOpacity} onSelect={next => {
+          underlayOpacity={visibleUnderlayOpacity} oldLayoutOverlay={oldLayoutOverlay} onSelect={next => {
             select(next);
             if (next?.kind === 'vector') setTool('select');
           }} onCreate={createBox} onEdit={editBox} onImage={loadImage}
@@ -1014,7 +1114,9 @@ function Board() {
       </div>
       <aside className="right-panel" aria-label={t('propertiesAndStudio')}>
         <Inspector doc={doc} uiMode={uiMode} canRevertPromptLayout={!!revertLayout} regeneratingPrompt={realtime.submitting}
-          onRegeneratePrompt={() => submit(false, true)} onRevertPromptLayout={revertToPromptLayout} onDismissStalePrompt={dismissStalePrompt}
+          onRegeneratePrompt={() => submit(false, 'prompt')} onRevertPromptLayout={revertToPromptLayout} onDismissStalePrompt={dismissStalePrompt}
+          olderLayout={olderPromptLayout} currentLayout={currentLayout} overlayActive={oldLayoutOverlayTarget === 'prompt'}
+          onToggleOverlay={() => toggleOldLayoutOverlay('prompt')}
           layer={layer} item={item} suggestion={suggestion} documentVersion={documentVersion}
           onAcceptSuggestion={id => review({ type: 'accept', id })} onDismissSuggestion={id => review({ type: 'dismiss', id })} vector={vector} sketch={sketch} update={update}
           updateSketch={(patch, key) => { if (sketch) patchSketch(sketch.id, patch, key); }}
