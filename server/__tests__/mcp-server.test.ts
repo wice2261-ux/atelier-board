@@ -11,7 +11,9 @@ import { version } from '../../package.json';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
 import type { CritiqueItem } from '../../src/core/schema';
 import { createMcpServer } from '../mcp-server';
+import { toDshJsonSchema } from '../dsh-runtime';
 import { StateStore, syncPromptDescription } from '../state-store';
+import { fixturePng } from './png-fixture';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 const referenceSheetPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -266,9 +268,17 @@ describe('画板 MCP 下行协议', () => {
     expect(tools.filter(tool => !tool.name.startsWith('app_')).map(tool => tool.name).sort()).toEqual([
       'get_board_state', 'open_atelier_board', 'push_draft_to_board', 'sync_prompt_to_board',
     ]);
+    for (const tool of tools) {
+      if (tool.name !== 'open_atelier_board') expect(tool._meta?.ui ?? {}).not.toHaveProperty('resourceUri');
+      expect(() => toDshJsonSchema(tool.inputSchema, tool.name)).not.toThrow();
+    }
     for (const tool of tools.filter(({ name }) => name.startsWith('app_'))) {
       expect(tool._meta).toMatchObject({ ui: { visibility: ['app'] } });
     }
+    const invalidHashes = await client.callTool({ name: 'app_get_state', arguments: {
+      knownReferenceHashes: { background: 42 },
+    } });
+    expect(invalidHashes.isError).toBe(true);
   });
 
   it.each(['zh', 'en'] as const)('提示 %s 用户检查未落盘的 MOSS 校验结果', async locale => {
@@ -412,6 +422,48 @@ describe('画板 MCP 下行协议', () => {
     ]);
     const textOnly = await client.callTool({ name: 'get_board_state', arguments: { includeImage: false } });
     expect(textOnly.content).toEqual((result.content as unknown[]).slice(0, 1));
+  });
+
+  it.each([
+    { locale: 'zh', sketch: '纯净草图控制图（ControlNet）：', mask: '纯净遮罩图（Inpaint / Regional Mask）：',
+      staleSketch: '纯净草图控制图已过时。', staleMask: '纯净遮罩图已过时。' },
+    { locale: 'en', sketch: 'Clean sketch control map (ControlNet): ', mask: 'Clean mask map (Inpaint / Regional Mask): ',
+      staleSketch: 'The clean sketch control map is out of date.', staleMask: 'The clean mask map is out of date.' },
+  ])('通过应用同步接收控制图，业务工具仅列出文件路径（$locale）', async ({ locale, sketch, mask, staleSketch, staleMask }) => {
+    const { document } = store.pushDraft({
+      elements: [{ label: 'Subject', bbox: [8, 8, 88, 88] }],
+      sketches: [{ points: [{ x: 10, y: 10 }, { x: 100, y: 100 }] }],
+    });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    const saved = await client.callTool({ name: 'app_sync_state', arguments: {
+      document: { ...document, locale, references }, annotatedPngBase64: png, referenceSheetPngBase64: referenceSheetPng,
+      sketchControlPngBase64: control, maskControlPngBase64: control,
+      sketchControlOptions: { includeFlow: true }, maskControlOptions: { scope: 'all', includeClosedContours: true },
+    } });
+    expect(saved.isError).toBeUndefined();
+    expect(saved.structuredContent).toMatchObject({
+      sketchControlPngStale: false, maskControlPngStale: false, sketchControlPngSaved: true, maskControlPngSaved: true,
+    });
+    const initial = await client.callTool({ name: 'get_board_state', arguments: { includeImage: false } });
+    expect(initial.content).toHaveLength(1);
+    expect(initial.content).toMatchObject([{ type: 'text', text: expect.stringContaining(`- ${sketch}${store.sketchControlPath}`) }]);
+    expect(initial.content).toMatchObject([{ type: 'text', text: expect.stringContaining(`- ${mask}${store.maskControlPath}`) }]);
+    expect(JSON.stringify(initial.content)).not.toContain(staleSketch);
+    expect(JSON.stringify(initial.content)).not.toContain(staleMask);
+
+    await client.callTool({ name: 'push_draft_to_board', arguments: {
+      sketches: [{ kind: 'contour', points: [{ x: 10, y: 10 }, { x: 120, y: 10 }, { x: 120, y: 140 }, { x: 10, y: 10 }] }],
+    } });
+    const poll = await client.callTool({ name: 'app_get_state', arguments: { knownRevision: store.state.revision } });
+    expect(poll.structuredContent).toMatchObject({
+      sketchControlPngStale: true, maskControlPngStale: true, sketchControlPngSaved: true, maskControlPngSaved: true,
+    });
+    const read = await client.callTool({ name: 'get_board_state', arguments: { includeImage: true } });
+    const content = read.content as Array<{ type: string; text?: string; data?: string }>;
+    for (const line of [`- ${sketch}${store.sketchControlPath}`, `- ${mask}${store.maskControlPath}`, staleSketch, staleMask]) {
+      expect(content[0].text).toContain(line);
+    }
+    expect(content.filter(block => block.type === 'image').map(block => block.data)).toEqual([png, referenceSheetPng]);
   });
 
   it('读取双图期间同步新版本时，重新读取对应的语义稿和双图', async () => {
@@ -599,8 +651,16 @@ describe('画板 MCP 下行协议', () => {
     [3 * mib, 2 * mib, 2, undefined],
     [3 * mib, 2 * mib + 1, 1, 'reference-sheet.png'],
     [3 * mib + 1, 2 * mib, 1, 'annotated.png'],
-  ])('合成标注图与参考拼版共用内联预算（%i、%i）', async (annotatedSize, referenceSheetSize, count, skipped) => {
-    seedReferenceSheet();
+  ])('标注图与参考拼版共用内联预算，控制图不占用预算（%i、%i）', async (annotatedSize, referenceSheetSize, count, skipped) => {
+    const { document } = store.pushDraft({
+      elements: [{ label: '主体', bbox: [8, 8, 88, 88] }],
+      sketches: [{ points: [{ x: 10, y: 10 }, { x: 100, y: 100 }] }],
+    });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    store.sync({
+      document: { ...document, references }, annotatedPngBase64: png, referenceSheetPngBase64: referenceSheetPng,
+      sketchControlPngBase64: control, maskControlPngBase64: control,
+    }, '测试');
     writeFileSync(store.pngPath, Buffer.alloc(annotatedSize));
     writeFileSync(store.referenceSheetPath, Buffer.alloc(referenceSheetSize));
     const result = await client.callTool({ name: 'get_board_state', arguments: {} });

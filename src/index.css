@@ -303,6 +303,16 @@
   .lint-location { text-align: left; text-decoration: underline; overflow-wrap: anywhere; }
   .comfy-export { display: grid; gap: .35rem; padding: .5rem; border: 1px solid var(--edge); border-radius: .4rem; }
   .comfy-export button { white-space: normal; overflow-wrap: anywhere; }
+  .control-map-export { display: grid; gap: .5rem; padding: .5rem; border: 1px solid var(--edge); border-radius: .4rem; }
+  .control-map-export > summary { display: flex; align-items: center; justify-content: space-between; gap: .4rem; cursor: pointer; font-weight: 600; }
+  .control-map-body { display: grid; gap: .6rem; padding-top: .35rem; }
+  .control-map-group { display: grid; gap: .35rem; padding-top: .45rem; border-top: 1px solid var(--edge); }
+  .control-map-group:first-child { padding-top: 0; border-top: 0; }
+  .control-map-header { display: flex; align-items: baseline; justify-content: space-between; gap: .4rem; flex-wrap: wrap; }
+  .control-map-export select { min-width: 0; width: 100%; }
+  .control-map-sync { display: grid; gap: .3rem; padding-top: .45rem; border-top: 1px solid var(--edge); }
+  .control-map-stale { margin: 0; color: #f6c478; font-size: .78rem; }
+  .control-map-note { margin: 0; font-size: .78rem; }
 
   .template-dialog { width: calc(100% - 1rem); max-width: 56rem; max-height: 94dvh; overflow: auto; }
   .template-dialog > * + * { margin-top: .65rem; }

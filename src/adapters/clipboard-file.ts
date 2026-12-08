@@ -389,12 +389,15 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   const summary = readRecord(value.summary);
   const critique = readRecord(value.critique);
   const promptProfile = value.promptProfile === undefined ? undefined : readRecord(value.promptProfile);
+  const regionalOptions = value.regionalOptions === undefined ? undefined : readRecord(value.regionalOptions);
   if (value.schemaVersion !== '0.1') throw new Error(t('unsupportedProject'));
   if (!finite(canvas.width) || !finite(canvas.height) || !isValidCanvasSize(canvas.width, canvas.height)) {
     throw new Error(canvasSizeError(locale));
   }
   if ((value.mode !== 'draft' && value.mode !== 'critique')
     || (value.outputIntent !== 'spatial-discussion' && value.outputIntent !== 'moss-layout-json' && value.outputIntent !== 'regional-area')
+    || (regionalOptions?.areaMode !== undefined && regionalOptions.areaMode !== 'pixel' && regionalOptions.areaMode !== 'percentage')
+    || (regionalOptions?.includeVectors !== undefined && typeof regionalOptions.includeVectors !== 'boolean')
     || !positiveInteger(canvas.gridMultiple)
     || !strings(summary, ['caption', 'visualFocus', 'feeling'])
     || !Array.isArray(summary.meta) || !summary.meta.every(tag => typeof tag === 'string')
@@ -482,6 +485,7 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   }));
   return {
     ...pickFields(value, ['schemaVersion', 'locale', 'mode', 'outputIntent']),
+    ...(regionalOptions && { regionalOptions: pickFields(regionalOptions, ['areaMode', 'includeVectors']) }),
     canvas: pickFields(canvas, ['width', 'height', 'gridMultiple']),
     summary: pickFields(summary, ['meta', 'caption', 'visualFocus', 'feeling']),
     ...(promptProfile && { promptProfile: pickFields(promptProfile, ['targetModel', 'customModel', 'promptLanguage']) }),
@@ -531,22 +535,30 @@ export class ClipboardFileAdapter implements HarnessPort {
   copySemanticMarkdown(markdown: string) { return this.copyText(markdown); }
   copyMossJson(json: string) { return this.copyText(json); }
 
-  async copySnapshot(blob: Promise<Blob>, hostDownload?: HostDownload) {
+  async copyPng(blob: Promise<Blob>, filename: string, copiedMessage: string, fallbackMessage: string, hostDownload?: HostDownload) {
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      return this.t('annotatedCopied');
+      return copiedMessage;
     } catch {
-      await this.downloadSnapshot(await blob, hostDownload);
-      return this.t('imageClipboardUnavailable');
+      await this.downloadPng(await blob, filename, hostDownload);
+      return fallbackMessage;
     }
   }
 
+  async downloadPng(blob: Blob, filename: string, hostDownload?: HostDownload) {
+    await (hostDownload ?? downloadFile)(blob, filename);
+  }
+
+  async copySnapshot(blob: Promise<Blob>, hostDownload?: HostDownload) {
+    return this.copyPng(blob, 'annotated.png', this.t('annotatedCopied'), this.t('imageClipboardUnavailable'), hostDownload);
+  }
+
   async downloadSnapshot(blob: Blob, hostDownload?: HostDownload) {
-    await (hostDownload ?? downloadFile)(blob, 'annotated.png');
+    await this.downloadPng(blob, 'annotated.png', hostDownload);
   }
 
   async downloadReferenceSheet(blob: Blob, hostDownload?: HostDownload) {
-    await (hostDownload ?? downloadFile)(blob, 'reference-sheet.png');
+    await this.downloadPng(blob, 'reference-sheet.png', hostDownload);
   }
 
   async syncToHarness(payload: HarnessPayload) {

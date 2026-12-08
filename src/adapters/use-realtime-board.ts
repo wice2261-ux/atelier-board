@@ -8,7 +8,15 @@ import {
 import { translator } from '../i18n';
 import { connectLiveBridge } from './live-bridge';
 import { connectMcpApp } from './mcp-app';
-import { SyncConflictError, SyncPayloadTooLargeError, UNCHANGED_IMAGE_REF, type KnownImageHashes, type RealtimeChannel, type RealtimeReceipt, type RealtimeState } from './port';
+import { SyncConflictError, SyncPayloadTooLargeError, UNCHANGED_IMAGE_REF, type KnownImageHashes, type RealtimeChannel, type RealtimeReceipt, type RealtimeState, type SyncOptions } from './port';
+
+export interface ControlMapSyncPayload {
+  // 空字符串清除文件，省略字段则保留文件。
+  sketchControlPngBase64?: string;
+  maskControlPngBase64?: string;
+  sketchControlOptions?: SyncOptions['sketchControlOptions'];
+  maskControlOptions?: SyncOptions['maskControlOptions'];
+}
 
 type Snapshot = () => Promise<{ dataUrl: string }>;
 type ImageCache = KnownImageHashes & Pick<AtelierBoardDocument['critique'], 'imageDataUrl' | 'targetImageDataUrl'> & {
@@ -101,6 +109,8 @@ export function useRealtimeBoard(
   const [submitting, setSubmitting] = useState(false);
   const [bridgeUrl, setBridgeUrl] = useState<string>();
   const [layoutRevision, setLayoutRevision] = useState<number>();
+  const [controlMapsStale, setControlMapsStale] = useState(false);
+  const [hasSavedControlMaps, setHasSavedControlMaps] = useState(false);
   const revision = useRef(-1);
   const layoutRevisionRef = useRef<number | undefined>(undefined);
   const remoteLocale = useRef<BoardLocale | undefined>(undefined);
@@ -135,11 +145,17 @@ export function useRealtimeBoard(
     setLayoutRevision(next);
   }, []);
 
+  const updateArtifactStatus = useCallback((receipt: RealtimeReceipt) => {
+    updateAnnotatedPngStale(receipt.annotatedPngStale);
+    referenceSheetStale.current = receipt.referenceSheetStale ?? false;
+    setControlMapsStale(Boolean(receipt.sketchControlPngStale || receipt.maskControlPngStale));
+    setHasSavedControlMaps(Boolean(receipt.sketchControlPngSaved || receipt.maskControlPngSaved));
+  }, [updateAnnotatedPngStale]);
+
   const markSynced = useCallback((receipt: RealtimeReceipt, document: AtelierBoardDocument) => {
     revision.current = receipt.revision;
     remoteLocale.current = document.locale;
-    updateAnnotatedPngStale(receipt.annotatedPngStale);
-    referenceSheetStale.current = receipt.referenceSheetStale ?? false;
+    updateArtifactStatus(receipt);
     accepted.current = document;
     updateLayoutRevision(receipt.layoutRevision);
     if (document.critique.imageDataUrl !== syncedImage.current) imageHashes.current.knownImageHash = undefined;
@@ -154,7 +170,7 @@ export function useRealtimeBoard(
     syncedReferences.current = nextReferences;
     if (!nextReferences.size) referenceSheet.current = undefined;
     setStatus(new Date());
-  }, [updateAnnotatedPngStale, updateLayoutRevision]);
+  }, [updateArtifactStatus, updateLayoutRevision]);
 
   const acceptRemote = useCallback((state: RealtimeState, afterConflict = false) => {
     if (!afterConflict && state.revision < revision.current) return;
@@ -166,14 +182,12 @@ export function useRealtimeBoard(
       updateLayoutRevision(state.layoutRevision);
       accepted.current = state.document;
       remoteLocale.current = state.document?.locale;
-      updateAnnotatedPngStale(state.annotatedPngStale);
-      referenceSheetStale.current = state.referenceSheetStale ?? false;
+      updateArtifactStatus(state);
       return;
     }
     if (!state.document || (!afterConflict && state.revision === revision.current)) {
       if (state.revision === revision.current && state.layoutRevision !== undefined) updateLayoutRevision(state.layoutRevision);
-      updateAnnotatedPngStale(state.annotatedPngStale);
-      referenceSheetStale.current = state.referenceSheetStale ?? false;
+      updateArtifactStatus(state);
       return;
     }
     const incoming = restoreRemoteImages(state.document, state, {
@@ -181,6 +195,18 @@ export function useRealtimeBoard(
       references: syncedReferences.current,
     });
     const previous = accepted.current;
+    const incomingImageHashes = {
+      knownImageHash: incoming.critique.imageDataUrl ? state.imageHash : undefined,
+      knownTargetImageHash: incoming.critique.targetImageDataUrl ? state.targetImageHash : undefined,
+      knownReferenceHashes: incoming.references?.length ? state.referenceHashes : undefined,
+    };
+    if (!firstConnection && previous !== undefined && canonical(previous) === canonical(incoming)) {
+      revision.current = state.revision;
+      updateLayoutRevision(state.layoutRevision);
+      updateArtifactStatus(state);
+      imageHashes.current = incomingImageHashes;
+      return;
+    }
     const baseLayoutRevision = layoutRevisionRef.current;
     const source = incoming.critique.sourceContext;
     const promptChanged = previous && (
@@ -206,16 +232,12 @@ export function useRealtimeBoard(
     current.current = document;
     markSynced(state, promptMerge ? incoming : document);
     remoteLocale.current = incoming.locale;
-    imageHashes.current = {
-      knownImageHash: incoming.critique.imageDataUrl ? state.imageHash : undefined,
-      knownTargetImageHash: incoming.critique.targetImageDataUrl ? state.targetImageHash : undefined,
-      knownReferenceHashes: incoming.references?.length ? state.referenceHashes : undefined,
-    };
+    imageHashes.current = incomingImageHashes;
     replace(document, promptMerge
       ? { overwroteLocalEdits: false, mergedPrompt: true, promptMerge,
         ...(promptChanged && source && !source.basedOnOlderLayout && { promptMatchedDocument: incoming }) }
       : { overwroteLocalEdits });
-  }, [markSynced, replace, updateAnnotatedPngStale, updateLayoutRevision]);
+  }, [markSynced, replace, updateArtifactStatus, updateLayoutRevision]);
 
   const toWireDocument = useCallback((document: AtelierBoardDocument): AtelierBoardDocument => {
     if (revision.current < 0) return document;
@@ -381,6 +403,33 @@ export function useRealtimeBoard(
     }
   }
 
+  async function syncControlMaps(renderMaps: (latestDoc: AtelierBoardDocument) => Promise<ControlMapSyncPayload>) {
+    if (!channel) return;
+    const generation = remoteGeneration.current;
+    return await enqueue(async () => {
+      const conflict = () => new SyncConflictError(resolveBoardLocale(current.current.locale));
+      if (generation !== remoteGeneration.current) throw conflict();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const latestDoc = current.current;
+        const maps = await renderMaps(latestDoc);
+        if (generation !== remoteGeneration.current) throw conflict();
+        if (current.current !== latestDoc) continue;
+        try {
+          const receipt = await channel.pushState(toWireDocument(latestDoc), {
+            baseRevision: revision.current < 0 ? undefined : revision.current,
+            ...maps,
+          });
+          markSynced(receipt, latestDoc);
+          return receipt;
+        } catch (error) {
+          if (error instanceof SyncConflictError) await channel.pullState().then(state => acceptRemote(state, true)).catch(() => {});
+          throw error;
+        }
+      }
+      throw conflict();
+    });
+  }
+
   const locale = resolveBoardLocale(doc.locale);
   const t = translator(locale);
   const statusText = status instanceof Date
@@ -389,5 +438,5 @@ export function useRealtimeBoard(
   // 本地几何尚未确认时，最新服务端版本号只代表已同步的画布。
   const currentLayoutRevision = layoutRevision !== undefined && accepted.current && !hasLayoutChanged(accepted.current, doc)
     ? layoutRevision : undefined;
-  return { channel, status: statusText, submitting, submit, bridgeUrl, layoutRevision, currentLayoutRevision };
+  return { channel, status: statusText, submitting, submit, syncControlMaps, controlMapsStale, hasSavedControlMaps, bridgeUrl, layoutRevision, currentLayoutRevision };
 }

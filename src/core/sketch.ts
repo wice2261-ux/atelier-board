@@ -142,11 +142,22 @@ function position([x, y]: Point, width: number, height: number, locale: BoardLoc
   return POSITIONS[locale][row * 3 + col];
 }
 
-function describeCurve(points: Point[], diagonal: number): keyof typeof SHAPES {
+function hasClosedPath(points: Point[], diagonal: number): boolean {
+  if (points.length < 3 || diagonal <= 0) return false;
   const endDistance = distance(points[0], points[points.length - 1]);
+  if (endDistance > diagonal * 0.2) return false;
   let pathLength = 0;
   for (let i = 1; i < points.length; i++) pathLength += distance(points[i - 1], points[i]);
-  if (endDistance <= diagonal * 0.2 && pathLength > 2 * endDistance) return 'loop';
+  return pathLength > 2 * endDistance;
+}
+
+export function isClosedSketchLoop(points: Point[]): boolean {
+  const [left, top, right, bottom] = sketchBounds(points);
+  return hasClosedPath(points, Math.hypot(right - left, bottom - top));
+}
+
+function describeCurve(points: Point[], diagonal: number): keyof typeof SHAPES {
+  if (hasClosedPath(points, diagonal)) return 'loop';
 
   // 先滤去相对笔画尺度很小的抖动，再比较各拐点的转向。
   const path = rdp(points, diagonal * 0.01);

@@ -89,7 +89,8 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
 - **目标生图模型与语言预设**：在画板直接声明目标模型（`自动 / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / 自定义`）与提示词语言偏好（`自动 / English / 简体中文`），自动注入语义稿引导 AI 匹配对应语法。
 - **纯画面空间讨论**：输出面向自然语言模型（FLUX / Qwen-Image / SD 3.5）与标签模型（SDXL / Pony / Illustrious / NovelAI）的高信噪比 Markdown 语义稿；
 - **MOSS JSON 版式**：双向编译 `abs_centralized yxyx` 单行 JSON，内置 16 像素对齐与越界校验，支持粘贴导入；
-- **通用区域 / ComfyUI Area（含原生节点工作流导出）**：编译为 `atelier-regional-area/v1` JSON（8 像素对齐 `area_px_8`、`area_pct`、区域权重 `strength` `0.1–2.0` 与 4 位小数 `bbox_xyxy_norm`），并可直接预览、复制或下载 **100% 原生 ComfyUI LiteGraph `.workflow.json`**（`CLIPTextEncode` → `ConditioningSetArea` / `ConditioningSetAreaPercentage` 像素与百分比双模式 → 级联 `ConditioningCombine` + `EmptyLatentImage`，零第三方自定义节点依赖并严格校验官方最小尺寸限制）。
+- **通用区域 / ComfyUI Area（含原生节点工作流与矢量语义注入）**：编译为 `atelier-regional-area/v1` JSON（8 像素对齐 `area_px_8`、`area_pct`、区域权重 `strength` `0.1–2.0`、4 位小数 `bbox_xyxy_norm` 与可选 `vector_cues` 矢量光影/方向提示），并可直接预览、复制或下载 **100% 原生 ComfyUI LiteGraph `.workflow.json`**（`CLIPTextEncode` → `ConditioningSetArea` / `ConditioningSetAreaPercentage` 像素与百分比双模式 → 级联 `ConditioningCombine` + `EmptyLatentImage`，零第三方自定义节点依赖，自动将锚定与全局矢量语义注入对应提示词并支持面板一键开关）。
+- **按需纯净控制图导出（`sketch-control.png` & `inpaint-mask.png`）**：在手动导出区提供剥离网格、底图、彩框与编号徽章的 1:1 纯净 PNG 导出与复制——**纯净草图**（黑底白线 Scribble / 白底黑线线稿，支持勾选仅自由轮廓排除引导动线）与**纯净遮罩**（Draft 默认排除锁定区，若全部可见图层均锁定则回退覆盖全部可见层并给出提示；Critique 默认排除 `KEEP` 并为 `MOVE` 自动合并原位与目标双框，支持仅当前选中框、反选、叠加全画布闭环轮廓与 0–32px 边缘羽化）；联网时支持一键按需落盘或清除服务端目录中的控制图，供 `get_board_state` 返回磁盘路径对接本地 ControlNet / Inpaint 管线，且绝不占用 VLM 的 3 MiB / 5 MiB 内联图片预算。
 
 ---
 

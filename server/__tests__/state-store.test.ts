@@ -1,7 +1,7 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { build } from 'esbuild';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNCHANGED_IMAGE_REF } from '../../src/adapters/port';
@@ -9,6 +9,9 @@ import { parseDocument } from '../../src/adapters/clipboard-file';
 import { acceptAllCritiqueSuggestions, buildLayoutSnapshotPreview, CRITIQUE_SOURCE_ORIGINS, createInitialDocument, hasLayoutChanged, type CritiqueItem, type ReferenceAsset } from '../../src/core/schema';
 import { createPromptHistoryEntry } from '../../src/core/prompt-history';
 import { buildSemanticContext } from '../../src/core/semantic-lens';
+import { compileRegionalLayout } from '../../src/core/regional-compiler';
+import { compileComfyUiRegionalWorkflow } from '../../src/core/comfyui-workflow';
+import { fixturePng } from './png-fixture';
 import { agentPromptInput, draftInput, resolveDefaultDataDir, RevisionConflict, StateStore, syncInput } from '../state-store';
 
 vi.mock('node:fs', async importOriginal => {
@@ -313,13 +316,17 @@ describe('画板状态存储', () => {
     for (const input of [
       { document: store.state.document, annotatedPngBase64: encoded },
       { document: store.state.document, referenceSheetPngBase64: encoded },
+      { document: store.state.document, sketchControlPngBase64: encoded },
+      { document: store.state.document, maskControlPngBase64: encoded },
       { document: { ...store.state.document, critique: { ...store.state.document.critique,
         targetImageDataUrl: 'data:image/png;base64,' + encoded } } },
     ]) {
       expect(() => store.sync(syncInput.parse(input), '测试')).toThrow('PNG');
     }
     expect(store.state.revision).toBe(0);
-    for (const path of [store.pngPath, store.referenceSheetPath, store.targetPath]) expect(existsSync(path)).toBe(false);
+    for (const path of [store.pngPath, store.referenceSheetPath, store.targetPath, store.sketchControlPath, store.maskControlPath]) {
+      expect(existsSync(path)).toBe(false);
+    }
   });
 
   it('回收过期锁，并在可选产物清理失败后仍返回已提交的版本', () => {
@@ -429,23 +436,40 @@ describe('画板状态存储', () => {
     expect(readFileSync(store.statePath)).toEqual(raw);
   });
 
-  it('主存档替换失败时保留旧版语义稿与标注图并清理暂存文件', () => {
+  it.each(['遮罩', '主存档'])('%s 替换失败时恢复先前的产物并保留旧主存档', async failureAt => {
     const store = new StateStore(dataDir);
-    const { document, revision } = store.sync({ document: { ...store.state.document }, annotatedPngBase64: pngBase64 }, '测试');
-    const paths = [store.statePath, store.contextPath, store.pngPath];
+    const { document } = store.pushDraft({ elements, sketches });
+    const { width, height } = document.canvas;
+    const control = fixturePng(width, height);
+    const { revision } = store.sync({
+      document: { ...document }, annotatedPngBase64: pngBase64, sketchControlPngBase64: control, maskControlPngBase64: control,
+    }, '测试');
+    const paths = [store.statePath, store.contextPath, store.pngPath, store.sketchControlPath, store.maskControlPath];
     const originals = paths.map(path => readFileSync(path));
-    const failure = Object.assign(new Error('模拟主存档替换失败'), { code: 'EPERM' });
-    vi.mocked(renameSync).mockImplementationOnce((_source, destination) => {
-      expect(destination).toBe(store.statePath);
-      throw failure;
+    const failure = Object.assign(new Error('模拟产物替换失败'), { code: 'EPERM' });
+    const failPath = failureAt === '遮罩' ? store.maskControlPath : store.statePath;
+    const { renameSync: renameFile } = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const replacement = fixturePng(width, height, 255);
+    vi.mocked(renameSync).withImplementation((source, destination) => {
+      if (destination === failPath && String(source).endsWith('.tmp')) {
+        expect(readFileSync(store.sketchControlPath)).toEqual(Buffer.from(replacement, 'base64'));
+        expect(readFileSync(store.referenceSheetPath)).toEqual(Buffer.from(pngBase64, 'base64'));
+        expect(readFileSync(store.statePath)).toEqual(originals[0]);
+        throw failure;
+      }
+      renameFile(source, destination);
+    }, () => {
+      expect(() => store.sync({
+        document: { ...document, references: [reference], summary: { ...document.summary, caption: '新版本' } },
+        annotatedPngBase64: fixturePng(1, 1), referenceSheetPngBase64: pngBase64,
+        sketchControlPngBase64: replacement, maskControlPngBase64: replacement,
+      }, '测试')).toThrow(failure);
     });
-    expect(() => store.sync({
-      document: { ...document, summary: { ...document.summary, caption: '新版本' } },
-      annotatedPngBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-    }, '测试')).toThrow(failure);
     expect(paths.map(path => readFileSync(path))).toEqual(originals);
+    expect(existsSync(store.referenceSheetPath)).toBe(false);
     expect(store.state.revision).toBe(revision);
-    expect(readdirSync(dataDir).some(name => name.endsWith('.tmp'))).toBe(false);
+    expect(new StateStore(dataDir).state.revision).toBe(revision);
+    expect(readdirSync(dataDir).filter(name => /\.(tmp|bak)$/.test(name))).toEqual([]);
   });
 
   it('按显式配置、环境变量和平台目录的顺序选择存档位置', () => {
@@ -527,6 +551,166 @@ describe('画板状态存储', () => {
     expect(cleared.referenceSheetPngPath).toBeUndefined();
     expect(cleared.referenceSheetStale).toBeUndefined();
     expect(existsSync(referenceSheetPngPath)).toBe(false);
+  });
+
+  it('按需落盘控制图，独立跟踪过期状态并清理失去几何的产物', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ elements, sketches });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    const sketchControlPngPath = join(dataDir, 'sketch-control.png');
+    const maskControlPngPath = join(dataDir, 'inpaint-mask.png');
+    for (const path of [sketchControlPngPath, maskControlPngPath]) expect(existsSync(path)).toBe(false);
+
+    const saved = store.sync(syncInput.parse({
+      document, sketchControlPngBase64: control, maskControlPngBase64: `data:image/png;base64,${control}`,
+    }), 'mcp-app');
+    expect(saved).toMatchObject({
+      sketchControlPngPath, sketchControlPngStale: false, maskControlPngPath, maskControlPngStale: false,
+    });
+    for (const path of [sketchControlPngPath, maskControlPngPath]) {
+      expect(readFileSync(path)).toEqual(Buffer.from(control, 'base64'));
+    }
+    expect(new StateStore(dataDir).state).toMatchObject({ sketchControlPngStale: false, maskControlPngStale: false });
+    const summary = store.pushDraft({ summary: { caption: '只修改全局提示词' } });
+    expect(summary).toMatchObject({ sketchControlPngStale: false, maskControlPngStale: false });
+    const moved = store.sync({
+      document: {
+        ...summary.document,
+        draftElements: [{ ...summary.document.draftElements[0], bbox: [12, 12, 32, 32] }, summary.document.draftElements[1]],
+      },
+    }, 'mcp-app');
+    expect(moved).toMatchObject({
+      sketchControlPngPath, sketchControlPngStale: false, maskControlPngPath, maskControlPngStale: true,
+    });
+
+    const extended = store.pushDraft({ sketches: [{ points: [{ x: 20, y: 20 }, { x: 200, y: 20 }] }] });
+    expect(extended).toMatchObject({ sketchControlPngStale: true, maskControlPngStale: true });
+    expect(new StateStore(dataDir).state).toMatchObject({ sketchControlPngStale: true, maskControlPngStale: true });
+    const refreshed = store.sync({ document: { ...extended.document }, sketchControlPngBase64: control }, 'mcp-app');
+    expect(refreshed).toMatchObject({ sketchControlPngStale: false, maskControlPngStale: true });
+
+    const clearedSketch = store.sync({ document: { ...refreshed.document, sketches: [] } }, 'mcp-app');
+    expect(clearedSketch.sketchControlPngPath).toBeUndefined();
+    expect(clearedSketch.sketchControlPngStale).toBeUndefined();
+    expect(existsSync(sketchControlPngPath)).toBe(false);
+    expect(clearedSketch.maskControlPngPath).toBe(maskControlPngPath);
+    const clearedMask = store.sync({ document: { ...clearedSketch.document, draftElements: [] } }, 'mcp-app');
+    expect(clearedMask.maskControlPngPath).toBeUndefined();
+    expect(clearedMask.maskControlPngStale).toBeUndefined();
+    expect(existsSync(maskControlPngPath)).toBe(false);
+  });
+
+  it('重载时保留闭环遮罩，忽略缺失文件或无有效几何的旧路径', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({
+      sketches: [{ kind: 'contour', points: [{ x: 20, y: 20 }, { x: 120, y: 20 }, { x: 120, y: 120 }, { x: 20, y: 20 }] }],
+    });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    store.sync({ document: { ...document }, sketchControlPngBase64: control, maskControlPngBase64: control }, 'mcp-app');
+    expect(new StateStore(dataDir).state).toMatchObject({ maskControlPngPath: store.maskControlPath, maskControlPngStale: false });
+    rmSync(store.sketchControlPath);
+    const missing = new StateStore(dataDir).state;
+    expect(missing.sketchControlPngPath).toBeUndefined();
+    expect(missing.sketchControlPngStale).toBeUndefined();
+
+    const stored = JSON.parse(readFileSync(store.statePath, 'utf8'));
+    writeFileSync(store.statePath, JSON.stringify({ ...stored, document: { ...document, sketches: [] } }));
+    const withoutGeometry = new StateStore(dataDir).state;
+    expect(withoutGeometry.maskControlPngPath).toBeUndefined();
+    expect(withoutGeometry.maskControlPngStale).toBeUndefined();
+  });
+
+  it('空字符串逐张清除控制图和选项，省略的控制图保留', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ elements, sketches });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    const sketchControlOptions = { includeFlow: true };
+    const maskControlOptions = { scope: 'all' as const, includeClosedContours: false };
+    store.sync({
+      document: { ...document }, sketchControlPngBase64: control, maskControlPngBase64: control,
+      sketchControlOptions, maskControlOptions,
+    }, '测试');
+
+    const clearedSketch = store.sync({ document: { ...document }, sketchControlPngBase64: '' }, '测试');
+    expect(clearedSketch.sketchControlOptions).toBeUndefined();
+    expect(clearedSketch.sketchControlPngPath).toBeUndefined();
+    expect(existsSync(store.sketchControlPath)).toBe(false);
+    expect(clearedSketch.maskControlOptions).toEqual(maskControlOptions);
+    expect(clearedSketch.maskControlPngStale).toBe(false);
+    expect(readFileSync(store.maskControlPath)).toEqual(Buffer.from(control, 'base64'));
+
+    const clearedMask = store.sync({ document: { ...document }, maskControlPngBase64: '' }, '测试');
+    expect(clearedMask.maskControlOptions).toBeUndefined();
+    expect(clearedMask.maskControlPngPath).toBeUndefined();
+    expect(existsSync(store.maskControlPath)).toBe(false);
+    expect(JSON.parse(readFileSync(store.statePath, 'utf8'))).not.toHaveProperty('maskControlOptions');
+  });
+
+  it('选中评审批注中的保留条目时可保存遮罩，重载仍保留选区', () => {
+    const store = new StateStore(dataDir);
+    const document = createInitialDocument();
+    document.canvas = { width: 16, height: 16, gridMultiple: 16 };
+    document.mode = 'critique';
+    document.critique.items = [{ id: 'keep', op: 'lock', status: 'open', label: '保留', comment: '', actualBbox: [0, 0, 16, 16] }];
+    const maskControlOptions = { scope: 'selected' as const, selectedId: 'keep', includeClosedContours: false };
+
+    const saved = store.sync(syncInput.parse({ document, maskControlPngBase64: fixturePng(16, 16), maskControlOptions }), '测试');
+    const expected = { maskControlPngPath: store.maskControlPath, maskControlPngStale: false, maskControlOptions };
+    expect(saved).toMatchObject(expected);
+    expect(new StateStore(dataDir).state).toMatchObject(expected);
+  });
+
+  it.each(['sketchControlPngBase64', 'maskControlPngBase64'] as const)('拒绝尺寸不匹配及数据块损坏的 %s', field => {
+    const store = new StateStore(dataDir);
+    const document = createInitialDocument();
+    document.canvas = { width: 16, height: 16, gridMultiple: 16 };
+    expect(() => store.sync({ document: { ...document }, [field]: pngBase64 }, '测试')).toThrow('16 × 16');
+    const corrupt = fixturePng(16, 16, 0, Buffer.from('不是有效的压缩数据'));
+    expect(() => store.sync({ document: { ...document }, [field]: corrupt }, '测试')).toThrow('完整的 PNG');
+    expect(store.state.revision).toBe(0);
+  });
+
+  it('重载和同步均忽略指向目录或符号链接的控制图路径', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ elements, sketches });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    store.sync({ document: { ...document }, sketchControlPngBase64: control, maskControlPngBase64: control }, '测试');
+    rmSync(store.sketchControlPath);
+    rmSync(store.maskControlPath);
+    mkdirSync(store.sketchControlPath);
+    symlinkSync(store.sketchControlPath, store.maskControlPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const reloaded = new StateStore(dataDir).state;
+    expect(reloaded.sketchControlPngPath).toBeUndefined();
+    expect(reloaded.maskControlPngPath).toBeUndefined();
+    expect(() => store.sync({ document: { ...document }, sketchControlPngBase64: control }, '测试')).toThrow('不是普通文件');
+    expect(() => store.sync({ document: { ...document }, maskControlPngBase64: control }, '测试')).toThrow('不是普通文件');
+  });
+
+  it('文字编辑和排除在导出范围外的笔画变化不会使控制图过期', () => {
+    const store = new StateStore(dataDir);
+    const { document } = store.pushDraft({ elements, sketches: [
+      { points: [{ x: 10, y: 10 }, { x: 30, y: 30 }] },
+      { kind: 'contour', points: [{ x: 20, y: 20 }, { x: 120, y: 20 }, { x: 120, y: 120 }, { x: 20, y: 20 }] },
+    ] });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    store.sync({
+      document: { ...document }, sketchControlPngBase64: control, maskControlPngBase64: control,
+      sketchControlOptions: { includeFlow: false }, maskControlOptions: { includeClosedContours: false },
+    }, '测试');
+
+    const renamed = structuredClone(document);
+    renamed.sketches![1].comment = '轮廓备注';
+    renamed.draftElements[0].label = '图层新名称';
+    const textEdited = store.sync({ document: { ...renamed } }, '测试');
+    expect(textEdited).toMatchObject({ sketchControlPngStale: false, maskControlPngStale: false });
+
+    renamed.sketches![0].points[1] = [50, 50];
+    const flowEdited = store.sync({ document: { ...renamed } }, '测试');
+    expect(flowEdited).toMatchObject({ sketchControlPngStale: false, maskControlPngStale: false });
+    renamed.sketches![1].points[1] = [130, 20];
+    const contourEdited = store.sync({ document: { ...renamed } }, '测试');
+    expect(contourEdited).toMatchObject({ sketchControlPngStale: true, maskControlPngStale: false });
   });
 
   it('参考拼版过期状态跟踪取用变化，移动画布贴片只使标注图过期', () => {
@@ -766,6 +950,54 @@ describe('画板状态存储', () => {
     expect(existsSync(workflowPath)).toBe(false);
     store.setMode('draft');
     expect(existsSync(regionalPath)).toBe(true);
+  });
+
+  it('重启时补齐或更新旧区域产物，并移除重新编译后失效的文件', () => {
+    const store = new StateStore(dataDir);
+    const saved = store.pushDraft({ outputIntent: 'regional-area', elements: [{ label: '主体', bbox: [0, 0, 64, 64] }] });
+    const stateBytes = readFileSync(store.statePath);
+    const paths = [store.regionalPath, store.comfyWorkflowPath, store.contextPath];
+    const expected = paths.map(path => readFileSync(path, 'utf8'));
+    writeFileSync(store.regionalPath, '旧区域 JSON');
+    writeFileSync(store.comfyWorkflowPath, '旧工作流');
+    rmSync(store.contextPath);
+    expect(new StateStore(dataDir).state.revision).toBe(saved.revision);
+    expect(paths.map(path => readFileSync(path, 'utf8'))).toEqual(expected);
+    expect(readFileSync(store.statePath)).toEqual(stateBytes);
+
+    const invalid = { ...saved.document, canvas: { width: 4, height: 4, gridMultiple: 16 },
+      draftElements: [{ ...saved.document.draftElements[0], bbox: [0, 0, 4, 4] }] };
+    writeFileSync(store.statePath, JSON.stringify({ ...saved, document: invalid }));
+    new StateStore(dataDir);
+    expect(existsSync(store.regionalPath)).toBe(false);
+    expect(existsSync(store.comfyWorkflowPath)).toBe(false);
+    expect(readFileSync(store.contextPath, 'utf8')).toContain('至少 8 × 8');
+  });
+
+  it('区域导出选项跨编译、语义稿和重载生效，切换选项不推进布局版本', () => {
+    const store = new StateStore(dataDir);
+    const initial = store.pushDraft({
+      outputIntent: 'regional-area', elements: [{ label: '主体', bbox: [0, 0, 32, 32] }],
+      vectors: [{ kind: 'light', from: [0, 0], to: [32, 32], label: '工作室光线' }],
+    });
+    const regionalOptions = { areaMode: 'percentage' as const, includeVectors: false };
+    const saved = store.sync({ document: { ...initial.document, regionalOptions } }, '测试');
+    expect(hasLayoutChanged(initial.document, saved.document)).toBe(false);
+    expect(saved.layoutRevision).toBe(initial.layoutRevision);
+    expect(new StateStore(dataDir).state.document.regionalOptions).toEqual(regionalOptions);
+    const regional = readFileSync(store.regionalPath, 'utf8');
+    const workflow = readFileSync(store.comfyWorkflowPath, 'utf8');
+    expect(regional).toBe(compileRegionalLayout(saved.document).formattedJson);
+    expect(workflow).toBe(compileComfyUiRegionalWorkflow(saved.document).formattedJson);
+    expect(regional).not.toContain('vector_cues');
+    expect(workflow).toContain('ConditioningSetAreaPercentage');
+    expect(workflow).not.toContain('工作室光线');
+    const markdown = buildSemanticContext(saved.document);
+    expect(markdown).toContain(regional);
+    expect(markdown).not.toContain('vector_cues');
+    expect(readFileSync(store.contextPath, 'utf8')).toBe(markdown);
+    expect(compileRegionalLayout(saved.document, { includeVectors: true }).formattedJson).toContain('vector_cues');
+    expect(compileComfyUiRegionalWorkflow(saved.document, { mode: 'pixel' }).valid).toBe(false);
   });
 
   it('区域重新校验失败时保留草案并清理过期的区域 JSON', () => {

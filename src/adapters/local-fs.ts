@@ -32,11 +32,13 @@ export class LocalDirectoryAdapter implements HarnessPort {
   get description() { return this.t('localDirectoryDescription'); }
   private get t() { return translator(this.getLocale()); }
   private directory?: FileSystemDirectoryHandle;
+  private writtenOptional = new Set<string>();
 
   async selectDirectory() {
     const picker = (window as Window & { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
     if (!picker) throw new Error(this.t('directoryUnavailable'));
     const directory = await picker.call(window, { mode: 'readwrite' });
+    if (directory !== this.directory) this.writtenOptional = new Set<string>();
     this.directory = directory;
     return directory.name;
   }
@@ -70,6 +72,7 @@ export class LocalDirectoryAdapter implements HarnessPort {
 
   async syncToHarness(payload: HarnessPayload) {
     const directory = await this.getDirectory();
+    const writtenOptional = this.writtenOptional;
     await this.ensureOfflineDirectory(directory);
     await this.write(directory, 'atelier-context.md', payload.markdown);
     await this.write(directory, 'annotated.png', payload.annotatedPng);
@@ -77,15 +80,20 @@ export class LocalDirectoryAdapter implements HarnessPort {
       'reference-sheet.png': payload.referenceSheetPng,
       'moss-layout.json': payload.mossJson,
       'regional-layout.json': payload.regionalJson,
+      'atelier-comfyui-regional.workflow.json': payload.comfyWorkflowJson,
+      'sketch-control.png': payload.sketchControlPng,
+      'inpaint-mask.png': payload.maskControlPng,
     };
     for (const [name, contents] of Object.entries(optional)) {
       if (contents !== undefined) {
         await this.write(directory, name, contents);
-      } else {
+        writtenOptional.add(name);
+      } else if (writtenOptional.has(name)) {
         try { await directory.removeEntry(name); }
         catch (error) {
           if ((error as DOMException | undefined)?.name !== 'NotFoundError') throw error;
         }
+        writtenOptional.delete(name);
       }
     }
     await this.write(directory, 'atelier-state.json', JSON.stringify(payload.document, null, 2));

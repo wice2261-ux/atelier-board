@@ -133,6 +133,12 @@ function readBoard(store: StateStore, includeImage: boolean): ToolOutput {
     { label: t('标注图', 'Annotated image'), path: state.annotatedPngPath },
     { label: t('复原目标图', 'Restoration target image'), path: state.targetImagePath },
     { label: t('多图参考拼版', 'Reference collage'), path: state.referenceSheetPngPath },
+    ...(state.sketchControlPngPath ? [{
+      label: t('纯净草图控制图（ControlNet）', 'Clean sketch control map (ControlNet)'), path: state.sketchControlPngPath,
+    }] : []),
+    ...(state.maskControlPngPath ? [{
+      label: t('纯净遮罩图（Inpaint / Regional Mask）', 'Clean mask map (Inpaint / Regional Mask)'), path: state.maskControlPngPath,
+    }] : []),
   ];
   const lines = [
     buildSemanticContext(state.document),
@@ -144,6 +150,8 @@ function readBoard(store: StateStore, includeImage: boolean): ToolOutput {
   ];
   if (state.annotatedPngStale) lines.push(t('- 标注图尚未反映最新画板变更，请以最新语义稿为准。', '- The annotated image is out of date. Use the latest semantic context.'));
   if (state.referenceSheetStale) lines.push(t('- 参考拼版尚未反映最新素材取用，请以最新参考取用清单为准。', '- The reference collage is out of date. Use the current reference checklist.'));
+  if (state.sketchControlPngStale) lines.push(t('- 纯净草图控制图已过时。', '- The clean sketch control map is out of date.'));
+  if (state.maskControlPngStale) lines.push(t('- 纯净遮罩图已过时。', '- The clean mask map is out of date.'));
   if (includeImage) lines.push(t('- 可直接用文件读取工具查看上述已落盘的 PNG。', '- Use a file-reading tool to view the PNGs saved at the paths above.'));
   if (state.agentPromptNote) lines.push(`${t('- AI 回写备注：', '- AI revision note: ')}${state.agentPromptNote}`);
   if (state.lastSubmittedAt) lines.push(`${t('- 最近提交：', '- Last submitted: ')}${state.lastSubmittedAt}`);

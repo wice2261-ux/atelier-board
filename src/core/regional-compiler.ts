@@ -1,6 +1,7 @@
 import type { ValidationIssue } from './moss-compiler';
 import { layoutBounds } from './layout-bounds';
 import { draftOrder, isValidRegionStrength, resolveBoardLocale, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type DraftElementKind } from './schema';
+import { compileVectorPromptCues } from './vector-prompts';
 
 const LATENT_ALIGNMENT = 8;
 
@@ -16,12 +17,14 @@ export interface RegionalLayoutPayload {
   canvas: { width: number; height: number };
   base_prompt: string;
   meta: string[];
+  vector_cues?: string[];
   regions: Array<{
     index: number;
     label: string;
     kind: DraftElementKind;
     prompt: string;
     text?: string;
+    vector_cues?: string[];
     locked: boolean;
     strength: number;
     area_px_8: Area;
@@ -32,8 +35,13 @@ export interface RegionalLayoutPayload {
 }
 
 type RegionalCompileResult =
-  | { valid: true; issues: ValidationIssue[]; payload: RegionalLayoutPayload; formattedJson: string }
+  | { valid: true; issues: ValidationIssue[]; payload: RegionalLayoutPayload; formattedJson: string; injectedVectorCueCount?: number }
   | { valid: false; issues: ValidationIssue[]; payload: null; formattedJson: '' };
+
+export interface RegionalCompileOptions {
+  locale?: BoardLocale;
+  includeVectors?: boolean;
+}
 
 export function validateForRegionalLayout(doc: AtelierBoardDocument, locale?: BoardLocale): ValidationIssue[] {
   const english = resolveBoardLocale(locale ?? doc.locale) === 'en';
@@ -97,10 +105,14 @@ function roundRatio(value: number) {
   return Math.round(value * 10_000) / 10_000;
 }
 
-export function compileRegionalLayout(doc: AtelierBoardDocument, locale?: BoardLocale): RegionalCompileResult {
+export function compileRegionalLayout(doc: AtelierBoardDocument, localeOrOptions?: BoardLocale | RegionalCompileOptions): RegionalCompileResult {
+  const options = typeof localeOrOptions === 'string' ? { locale: localeOrOptions } : localeOrOptions;
+  const locale = resolveBoardLocale(options?.locale ?? doc.locale);
   const issues = validateForRegionalLayout(doc, locale);
   if (issues.some(issue => issue.level === 'error')) return { valid: false, issues, payload: null, formattedJson: '' };
 
+  const includeVectors = options?.includeVectors ?? doc.regionalOptions?.includeVectors ?? true;
+  const vectors = includeVectors ? compileVectorPromptCues(doc, locale) : undefined;
   const { width, height } = doc.canvas;
   const regions = draftOrder(doc).flatMap((element, index): RegionalLayoutPayload['regions'] => {
     if (element.reference?.visible === false) return [];
@@ -109,12 +121,14 @@ export function compileRegionalLayout(doc: AtelierBoardDocument, locale?: BoardL
     const vertical = alignAxis(y1, y2, height);
     const bbox: BBoxXYXY = [roundRatio(x1 / width), roundRatio(y1 / height), roundRatio(x2 / width), roundRatio(y2 / height)];
     const [left, top, right, bottom] = bbox;
+    const cues = vectors?.byElementId[element.id];
     return [{
       index: index + 1,
       label: element.label.trim() || element.kind,
       kind: element.kind,
       prompt: element.caption.trim(),
       ...(element.text?.trim() ? { text: element.text } : {}),
+      ...(cues?.length ? { vector_cues: cues } : {}),
       ...(rotation ? { rotation_deg: Number(rotation.toFixed(1)) || 0 } : {}),
       locked: element.locked,
       strength: element.strength === undefined ? 1 : Math.round(element.strength * 100) / 100,
@@ -128,7 +142,11 @@ export function compileRegionalLayout(doc: AtelierBoardDocument, locale?: BoardL
     canvas: { width, height },
     base_prompt: doc.summary.caption.trim(),
     meta: doc.summary.meta.map(tag => tag.trim()).filter(Boolean),
+    ...(vectors?.global.length ? { vector_cues: vectors.global } : {}),
     regions,
   };
-  return { valid: true, issues, payload, formattedJson: JSON.stringify(payload, null, 2) };
+  return {
+    valid: true, issues, payload, formattedJson: JSON.stringify(payload, null, 2),
+    ...(vectors?.injectedCount ? { injectedVectorCueCount: vectors.injectedCount } : {}),
+  };
 }

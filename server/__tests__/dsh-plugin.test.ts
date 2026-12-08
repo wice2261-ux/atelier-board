@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createDshRuntime, toDshJsonSchema } from '../dsh-runtime';
 import { StateStore } from '../state-store';
+import { fixturePng } from './png-fixture';
 
 let fixture: string;
 const pluginRoot = resolve('plugins/dsh-atelier-board');
@@ -277,6 +278,36 @@ describe('DeepSeek Harness 原生画板插件', () => {
     expect(text).toContain('参考拼版尚未反映最新素材取用');
     expect(text).toContain('最近提交');
     runtime.close();
+  });
+
+  it.each([
+    { locale: 'zh', sketch: '纯净草图控制图（ControlNet）：', mask: '纯净遮罩图（Inpaint / Regional Mask）：',
+      staleSketch: '纯净草图控制图已过时。', staleMask: '纯净遮罩图已过时。' },
+    { locale: 'en', sketch: 'Clean sketch control map (ControlNet): ', mask: 'Clean mask map (Inpaint / Regional Mask): ',
+      staleSketch: 'The clean sketch control map is out of date.', staleMask: 'The clean mask map is out of date.' },
+  ] as const)('在 DSH 中以文本列出控制图路径和过期提示（$locale）', async ({ locale, sketch, mask, staleSketch, staleMask }) => {
+    const store = new StateStore(fixture);
+    const { document } = store.pushDraft({
+      elements: [{ label: 'Subject', bbox: [8, 8, 88, 88] }],
+      sketches: [{ points: [{ x: 10, y: 10 }, { x: 100, y: 100 }] }],
+    });
+    const control = fixturePng(document.canvas.width, document.canvas.height);
+    store.sync({ document: { ...document, locale }, sketchControlPngBase64: control, maskControlPngBase64: control }, '测试');
+    store.pushDraft({ sketches: [{ kind: 'contour', points: [{ x: 10, y: 10 }, { x: 120, y: 10 }, { x: 120, y: 140 }, { x: 10, y: 10 }] }] });
+    const runtime = createDshRuntime({ dataDir: fixture, htmlPath: 'index.html' });
+    try {
+      const [, read] = runtime.tools;
+      for (const includeImage of [true, false]) {
+        const args = { includeImage };
+        const output = await read.execute(args);
+        expect(read.output.render(args, output)).toEqual([{ type: 'text', text: output.text }]);
+        for (const line of [`- ${sketch}${store.sketchControlPath}`, `- ${mask}${store.maskControlPath}`, staleSketch, staleMask]) {
+          expect(output.text).toContain(line);
+        }
+      }
+    } finally {
+      runtime.close();
+    }
   });
 
   it.each(['zh', 'en'] as const)('启动时为旧区域项目补写工作流并通过 DSH 暴露路径（%s）', async locale => {

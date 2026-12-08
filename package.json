@@ -1,6 +1,6 @@
 {
   "name": "atelier-board",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "mcpName": "io.github.wice2261-ux/atelier-board",
   "license": "MIT",
   "description": "Real-time interactive composition & critique canvas for AI image prompting (bilingual EN/ZH, multi-reference collage, ComfyUI metadata recovery, MOSS / regional area compilers & multi-harness MCP sync).",

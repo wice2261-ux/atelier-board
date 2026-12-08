@@ -11,6 +11,15 @@ describe('工程档案的通用区域与生成参数', () => {
     expect(parseDocument(JSON.stringify(doc))).toEqual(doc);
   });
 
+  it('往返保留区域导出的百分比模式和关闭矢量选项', () => {
+    const document = { ...doc, regionalOptions: { areaMode: 'percentage', includeVectors: false } };
+    expect(parseDocument(JSON.stringify(document))).toEqual(document);
+  });
+
+  it.each([null, [], { areaMode: 'ratio' }, { includeVectors: 'false' }])('拒绝无效的区域导出选项 %j', regionalOptions => {
+    expect(() => parseDocument(JSON.stringify({ ...doc, regionalOptions }))).toThrow();
+  });
+
   it('拒绝非有限的 Guidance', () => {
     const raw = JSON.stringify(doc).replace('"guidance":3.5', '"guidance":1e309');
     expect(() => parseDocument(raw)).toThrow('原图基底上下文格式无效');

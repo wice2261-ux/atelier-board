@@ -80,8 +80,11 @@ describe('本地桥接', () => {
   it('在挂载前缀内提供首页、状态和实时事件，并保留重定向查询字符串', async () => {
     const { store, subscribe, unsubscribe } = fixture();
     const document = createInitialDocument();
-    const sync = vi.fn(() => ({ revision: 2, layoutRevision: 1, annotatedPngStale: false }));
-    Object.assign(store.state, { document, annotatedPngStale: true });
+    const sync = vi.fn(() => ({
+      revision: 2, layoutRevision: 1, annotatedPngStale: false, sketchControlPngStale: false, maskControlPngStale: true,
+      sketchControlPngPath: 'sketch-control.png', maskControlPngPath: 'inpaint-mask.png',
+    }));
+    Object.assign(store.state, { document, annotatedPngStale: true, sketchControlPngStale: true, sketchControlPngPath: 'sketch-control.png' });
     Object.assign(store, { sync });
     const bridge = createBridgeHandler(store, 'index.html', { prefix: '/atelier-board/', allowSameOriginFrame: true });
     const server = createServer(bridge.handler);
@@ -104,19 +107,27 @@ describe('本地桥接', () => {
       expect((await fetch(`${url}/api/health`, { headers: { Origin: 'http://example.test' } })).status).toBe(403);
       const health = await fetch(`${url}/api/health`, { headers: { Origin: origin.replace('http:', 'https:') } });
       expect(await health.json()).toEqual({ ok: true, mode: 'local-bridge', revision: 1 });
-      expect(await (await fetch(`${url}/api/state`)).json()).toEqual({ document, revision: 1, layoutRevision: 0, annotatedPngStale: true });
+      expect(await (await fetch(`${url}/api/state`)).json()).toEqual({
+        document, revision: 1, layoutRevision: 0, annotatedPngStale: true, sketchControlPngStale: true, sketchControlPngSaved: true,
+      });
 
       const events = await fetch(`${url}/api/events`);
       expect(events.headers.get('content-type')).toContain('text/event-stream');
       const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
       expect((await reader.read()).value).toContain('"revision":1');
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
       const saved = await fetch(`${url}/api/state`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
-        body: JSON.stringify({ document, baseRevision: 1, submitted: true }),
+        body: JSON.stringify({ document, baseRevision: 1, submitted: true, sketchControlPngBase64: png, maskControlPngBase64: png }),
       });
       expect(saved.status).toBe(200);
-      expect(await saved.json()).toEqual({ revision: 2, layoutRevision: 1, annotatedPngStale: false });
-      expect(sync).toHaveBeenCalledWith(expect.objectContaining({ baseRevision: 1, submitted: true }), 'local-bridge');
+      expect(await saved.json()).toEqual({
+        revision: 2, layoutRevision: 1, annotatedPngStale: false, sketchControlPngStale: false, maskControlPngStale: true,
+        sketchControlPngSaved: true, maskControlPngSaved: true,
+      });
+      expect(sync).toHaveBeenCalledWith(expect.objectContaining({
+        baseRevision: 1, submitted: true, sketchControlPngBase64: png, maskControlPngBase64: png,
+      }), 'local-bridge');
       subscribe.mock.calls[0][0]({ revision: 2, source: 'local-bridge' });
       expect((await reader.read()).value).toContain('"revision":2');
       bridge.close();

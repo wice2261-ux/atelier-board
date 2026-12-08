@@ -689,6 +689,11 @@ export function hasRestoreComparison(critique: CritiqueSession): boolean {
   return critique.targetImageName !== critique.imageName;
 }
 
+export interface RegionalExportOptions {
+  areaMode?: 'pixel' | 'percentage';
+  includeVectors?: boolean;
+}
+
 /** Atelier Board 统一中间表示（Single Source of Truth） */
 export interface AtelierBoardDocument {
   schemaVersion: '0.1';
@@ -696,6 +701,7 @@ export interface AtelierBoardDocument {
   promptProfile?: PromptProfile;
   mode: BoardMode;
   outputIntent: DraftOutputIntent;
+  regionalOptions?: RegionalExportOptions;
   canvas: CanvasSpec;
   summary: BoardSummary;
   draftElements: DraftElement[];

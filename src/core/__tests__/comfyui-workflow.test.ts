@@ -20,6 +20,32 @@ function createBoard() {
 }
 
 describe('ComfyUI 原生区域工作流', () => {
+  it.each(['zh', 'en'] as const)('将矢量提示注入全局与区域编码节点，并在 %s 注释中按矢量计数', locale => {
+    const doc = createBoard();
+    doc.vectors = [
+      { id: 'v1', kind: 'direction', label: 'rising mist', comment: '', from: [10, 70], to: [10, 30] },
+      {
+        id: 'v2', kind: 'light', label: 'morning sun', comment: '', from: [24, 24], to: [50, 50],
+        fromAnchor: { elementId: 'clouds', relX: 0.5, relY: 0.5 },
+        toAnchor: { elementId: 'title', relX: 0.5, relY: 0.5 },
+      },
+    ];
+
+    const enabled = compileComfyUiRegionalWorkflow(doc, { locale });
+    expect(enabled).toMatchObject({ valid: true, injectedVectorCueCount: 2 });
+    expect(enabled.workflow?.nodes.filter(node => node.type === 'CLIPTextEncode').map(node => node.widgets_values[0])).toEqual([
+      expect.stringMatching(/^Cloud sea, cinematic, .*rising mist$/),
+      expect.stringMatching(/^high clouds, .*morning sun$/),
+      expect.stringMatching(/^gold letters, Dawn, .*morning sun$/),
+    ]);
+    const plain = compileComfyUiRegionalWorkflow({ ...doc, vectors: undefined }, { locale });
+    const previousNote = plain.workflow!.nodes[0].widgets_values[0];
+    expect(enabled.workflow?.nodes[0].widgets_values[0]).toBe(`${previousNote}\n${locale === 'en'
+      ? 'Vector cues injected from 2 vector(s) into Base/Region CLIPTextEncode prompts.'
+      : '已将 2 根矢量的光影/方向提示自动注入全局/区域 CLIPTextEncode。'}`);
+    expect(compileComfyUiRegionalWorkflow(doc, { locale, includeVectors: false })).toEqual(plain);
+  });
+
   it.each([
     ['pixel', 'ConditioningSetArea', [64, 64, 0, 0, 1.35]],
     ['percentage', 'ConditioningSetAreaPercentage', [0.5, 0.5, 0, 0, 1.35]],

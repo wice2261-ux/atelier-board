@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, openSync, constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { inflateSync } from 'node:zlib';
 import { z } from 'zod';
 import { parseDocument } from '../src/adapters/clipboard-file';
-import { UNCHANGED_IMAGE_REF } from '../src/adapters/port';
+import { UNCHANGED_IMAGE_REF, type SyncOptions } from '../src/adapters/port';
 import { pngChunkCrc } from '../src/core/png';
 import { parseSourceMossDraft } from '../src/core/comfy-metadata';
 import { compileMossLayout, parseMossJsonToDraft } from '../src/core/moss-compiler';
@@ -13,6 +14,7 @@ import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry }
 import { referenceSheetInputs } from '../src/core/reference-sheet';
 import { compileRegionalLayout } from '../src/core/regional-compiler';
 import { compileComfyUiRegionalWorkflow } from '../src/core/comfyui-workflow';
+import { hasCleanMaskContent, hasCleanSketchContent, maskControlRenderSignature, sketchControlRenderSignature } from '../src/core/control-maps';
 import { scaleSketchStroke, simplifySketchPoints } from '../src/core/sketch';
 import { computeVectorAnchor, reconcileVectorsForCanvas, resolveAnchoredPoint } from '../src/core/vector-anchors';
 import { CANVAS_SIZE_ERROR, canvasSizeError, isValidCanvasSize, isValidRegionStrength, MAX_CANVAS_EDGE, MAX_REGION_STRENGTH,
@@ -36,6 +38,12 @@ export interface BoardState {
   annotatedPngStale?: boolean;
   referenceSheetPngPath?: string;
   referenceSheetStale?: boolean;
+  sketchControlPngPath?: string;
+  sketchControlPngStale?: boolean;
+  sketchControlOptions?: SyncOptions['sketchControlOptions'];
+  maskControlPngPath?: string;
+  maskControlPngStale?: boolean;
+  maskControlOptions?: SyncOptions['maskControlOptions'];
   targetImagePath?: string;
   agentPromptNote?: string;
 }
@@ -49,11 +57,24 @@ export interface StateEvent {
   source: string;
 }
 
+const sketchControlOptions = z.object({ includeFlow: z.boolean().optional() }).optional();
+const maskControlOptions = z.object({
+  scope: z.enum(['all', 'selected']).optional(),
+  selectedId: z.string().optional(),
+  includeClosedContours: z.boolean().optional(),
+}).optional();
+const legacyMaskOptions = { includeClosedContours: true };
+
 export const syncInput = z.object({
   // 工程字段由 parseDocument 统一校验，保留完整的原图基底上下文。
-  document: z.record(z.string(), z.unknown()).describe('Serialized Atelier Board document JSON object from the UI client.'),
+  document: z.looseObject({}).meta({ additionalProperties: true })
+    .describe('Serialized Atelier Board document JSON object from the UI client.'),
   annotatedPngBase64: z.string().optional().describe('Optional base64-encoded PNG data (or data URL) of the annotated main canvas.'),
   referenceSheetPngBase64: z.string().optional().describe('Optional base64-encoded PNG data (or data URL) of the compiled reference collage sheet.'),
+  sketchControlPngBase64: z.string().optional().describe('Base64 PNG or data URL for the clean sketch control map. An empty string clears the map.'),
+  sketchControlOptions,
+  maskControlPngBase64: z.string().optional().describe('Base64 PNG or data URL for the clean mask. An empty string clears the map.'),
+  maskControlOptions,
   submitted: z.boolean().optional().describe('Set true when the user explicitly submits the board to the agent.'),
   baseRevision: z.number().int().nonnegative().optional().describe('Expected board revision for optimistic concurrency control.'),
   source: z.string().max(128).optional().describe('Originating client identifier (e.g., mcp-app or browser tab).'),
@@ -64,6 +85,7 @@ export const openBoardDescription = 'Open or focus the interactive Atelier Board
   + 'Use this first when starting a visual session or switching modes. Do NOT use this to read full semantic briefs, saved disk paths, or PNG images (call get_board_state instead), and do NOT use it to place layout elements or update prompts (use push_draft_to_board or sync_prompt_to_board).';
 
 export const getBoardStateDescription = 'Read the complete board semantic brief, saved disk file paths (state JSON, semantic context, MOSS/regional JSON, native ComfyUI workflow, and PNGs), and optional inline PNG images (annotated main canvas, multi-reference collage, and restoration target). '
+  + 'Clean sketch and inpaint mask PNGs are listed by disk path when synced. '
   + 'Strictly read-only. Call this after user canvas edits or when inspecting rendered PNGs; pass includeImage: false for fast text-only checks. '
   + 'Distinct from open_atelier_board (which launches the UI and truncates summaries) and app_get_state (internal frontend polling only).';
 
@@ -243,12 +265,31 @@ const persistedFields = z.object({
   annotatedPngStale: z.boolean().optional(),
   referenceSheetPngPath: z.string().optional(),
   referenceSheetStale: z.boolean().optional(),
+  sketchControlPngPath: z.string().optional(),
+  sketchControlPngStale: z.boolean().optional(),
+  sketchControlOptions,
+  maskControlPngPath: z.string().optional(),
+  maskControlPngStale: z.boolean().optional(),
+  maskControlOptions,
   targetImagePath: z.string().optional(),
   agentPromptNote: z.string().optional(),
   document: z.unknown(),
 });
 
+function isRegularFile(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
+}
+
+function writableTargetExists(path: string): boolean {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) {
+    throw new Error(`画板产物路径不是普通文件 / Board artifact path is not a regular file: ${path}`);
+  }
+  return stat !== undefined;
+}
+
 function writeAtomically(path: string, content: string | Buffer) {
+  writableTargetExists(path);
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, content);
@@ -273,7 +314,7 @@ export function validatePngBuffer(buffer: Buffer): boolean {
   const width = buffer.readUInt32BE(16);
   const height = buffer.readUInt32BE(20);
   if (!width || !height || width > 16384 || height > 16384) return false;
-  let hasImageData = false;
+  const idats: Buffer[] = [];
   for (let offset = 8; offset + 12 <= buffer.length;) {
     const size = buffer.readUInt32BE(offset);
     const type = buffer.toString('latin1', offset + 4, offset + 8);
@@ -281,21 +322,39 @@ export function validatePngBuffer(buffer: Buffer): boolean {
     if (size > 0x7fffffff || next > buffer.length || !/^[A-Za-z]{4}$/.test(type)) return false;
     if (pngChunkCrc(buffer.subarray(offset + 4, next - 4)) !== buffer.readUInt32BE(next - 4)) return false;
     if (type === 'IHDR' && offset !== 8) return false;
-    if (type === 'IDAT' && size > 0) hasImageData = true;
-    if (type === 'IEND') return hasImageData && size === 0 && next === buffer.length;
+    if (type === 'IDAT' && size > 0) idats.push(buffer.subarray(offset + 8, next - 4));
+    if (type === 'IEND') {
+      if (size !== 0 || next !== buffer.length || !idats.length) return false;
+      try {
+        return inflateSync(Buffer.concat(idats), { maxOutputLength: 64 * 1024 * 1024 }).length > 0;
+      } catch {
+        return false;
+      }
+    }
     offset = next;
   }
   return false;
 }
 
-function decodePng(value: string, label = '标注图', locale: BoardLocale = 'zh'): Buffer {
+function decodePng(
+  value: string, label = '标注图', locale: BoardLocale = 'zh', expectedSize?: { width: number; height: number },
+): Buffer {
   const encoded = value.replace(/^data:image\/png;base64,/, '').replace(/[ \t\r\n\f]/g, '');
   const png = Buffer.from(encoded, 'base64');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 === 1
     || (encoded.endsWith('=') && encoded.length % 4 !== 0) || !validatePngBuffer(png)) {
     throw new Error(locale === 'en' ? `${label} must be a complete PNG with each side at most 16384 pixels` : label + '必须为完整的 PNG，且宽高不超过 16384 像素');
   }
+  if (expectedSize && (png.readUInt32BE(16) !== expectedSize.width || png.readUInt32BE(20) !== expectedSize.height)) {
+    const size = `${expectedSize.width} × ${expectedSize.height}`;
+    throw new Error(locale === 'en' ? `${label} PNG dimensions must match the board (${size})` : `${label} PNG 尺寸必须与画板一致（${size}）`);
+  }
   return png;
+}
+
+function decodeControlPng(value: string | undefined, label: string, locale: BoardLocale, canvas: AtelierBoardDocument['canvas']) {
+  if (value === undefined) return undefined;
+  return value === '' ? null : decodePng(value, label, locale, canvas);
 }
 
 const LOCK_TIMEOUT_MS = 10_000;
@@ -337,6 +396,8 @@ export class StateStore {
   readonly comfyWorkflowPath: string;
   readonly pngPath: string;
   readonly referenceSheetPath: string;
+  readonly sketchControlPath: string;
+  readonly maskControlPath: string;
   readonly targetPath: string;
   #state: BoardState;
   #lastAgentReadLayoutRevision?: number;
@@ -353,6 +414,8 @@ export class StateStore {
     this.comfyWorkflowPath = join(this.dataDir, 'atelier-comfyui-regional.workflow.json');
     this.pngPath = join(this.dataDir, 'annotated.png');
     this.referenceSheetPath = join(this.dataDir, 'reference-sheet.png');
+    this.sketchControlPath = join(this.dataDir, 'sketch-control.png');
+    this.maskControlPath = join(this.dataDir, 'inpaint-mask.png');
     this.targetPath = join(this.dataDir, 'target-reference.png');
     mkdirSync(this.dataDir, { recursive: true });
 
@@ -388,17 +451,29 @@ export class StateStore {
       return;
     }
     const { document } = this.#state;
-    if (existsSync(this.mossPath) && (!isMossLayout(document) || !compileMossLayout(document).valid)) {
+    if (isRegularFile(this.mossPath) && (!isMossLayout(document) || !compileMossLayout(document).valid)) {
       removeFile(this.mossPath);
     }
-    if (isRegionalLayout(document) && !existsSync(this.comfyWorkflowPath)) {
+    if (isRegionalLayout(document)) {
+      const regional = compileRegionalLayout(document);
       const workflow = compileComfyUiRegionalWorkflow(document);
-      if (workflow.valid) writeAtomically(this.comfyWorkflowPath, workflow.formattedJson);
+      for (const [path, content] of [
+        [this.contextPath, buildSemanticContext(document)],
+        [this.regionalPath, regional.valid ? regional.formattedJson : undefined],
+        [this.comfyWorkflowPath, workflow.valid ? workflow.formattedJson : undefined],
+      ] as const) {
+        if (content === undefined) {
+          removeFile(path);
+        } else if (!isRegularFile(path) || readFileSync(path, 'utf8') !== content) {
+          writeAtomically(path, content);
+        }
+      }
     }
     const target = document.critique.targetImageDataUrl;
-    if (target && !existsSync(this.targetPath)) {
+    if (target && !this.#state.targetImagePath) {
       try {
         writeAtomically(this.targetPath, decodePng(target, '复原目标图'));
+        this.#state.targetImagePath = this.targetPath;
       } catch (error) {
         console.error('无法恢复复原目标图文件，已继续加载画板。', error);
         this.#state.targetImagePath = undefined;
@@ -469,16 +544,26 @@ export class StateStore {
     const stored = persistedFields.parse(JSON.parse(raw));
     const document = parseDocument(JSON.stringify(stored.document));
     const hasReferences = Boolean(document.references?.length);
-    const referenceSheetPngPath = hasReferences && stored.referenceSheetPngPath && existsSync(this.referenceSheetPath)
+    const referenceSheetPngPath = hasReferences && stored.referenceSheetPngPath && isRegularFile(this.referenceSheetPath)
       ? this.referenceSheetPath : undefined;
+    const sketchControlPngPath = stored.sketchControlPngPath && isRegularFile(this.sketchControlPath)
+      && hasCleanSketchContent(document, stored.sketchControlOptions) ? this.sketchControlPath : undefined;
+    const maskControlPngPath = stored.maskControlPngPath && isRegularFile(this.maskControlPath)
+      && hasCleanMaskContent(document, stored.maskControlOptions ?? legacyMaskOptions) ? this.maskControlPath : undefined;
     return {
       ...stored,
       document,
       layoutRevision: currentLayoutRevision(stored),
-      targetImagePath: document.critique.targetImageDataUrl ? this.targetPath : undefined,
-      annotatedPngPath: stored.annotatedPngPath && existsSync(this.pngPath) ? this.pngPath : undefined,
+      targetImagePath: document.critique.targetImageDataUrl && isRegularFile(this.targetPath) ? this.targetPath : undefined,
+      annotatedPngPath: stored.annotatedPngPath && isRegularFile(this.pngPath) ? this.pngPath : undefined,
       referenceSheetPngPath,
       referenceSheetStale: hasReferences ? !referenceSheetPngPath || stored.referenceSheetStale === true : undefined,
+      sketchControlPngPath,
+      sketchControlOptions: sketchControlPngPath ? stored.sketchControlOptions : undefined,
+      sketchControlPngStale: sketchControlPngPath ? stored.sketchControlPngStale === true : undefined,
+      maskControlPngPath,
+      maskControlOptions: maskControlPngPath ? stored.maskControlOptions : undefined,
+      maskControlPngStale: maskControlPngPath ? stored.maskControlPngStale === true : undefined,
     };
   }
 
@@ -554,11 +639,16 @@ export class StateStore {
       });
       document = { ...document, references };
     }
-    return this.update(previous, parseDocument(JSON.stringify(document), locale), input.source ?? source, {
+    const parsed = parseDocument(JSON.stringify(document), locale);
+    return this.update(previous, parsed, input.source ?? source, {
       submitted: input.submitted,
       png: input.annotatedPngBase64 === undefined ? undefined : decodePng(input.annotatedPngBase64, locale === 'en' ? 'Annotated image' : '标注图', locale),
       referenceSheetPng: input.referenceSheetPngBase64 === undefined ? undefined
         : decodePng(input.referenceSheetPngBase64, locale === 'en' ? 'Reference collage' : '参考拼版', locale),
+      sketchControlPng: decodeControlPng(input.sketchControlPngBase64, locale === 'en' ? 'Clean sketch control map' : '纯净草图控制图', locale, parsed.canvas),
+      maskControlPng: decodeControlPng(input.maskControlPngBase64, locale === 'en' ? 'Clean mask map' : '纯净遮罩图', locale, parsed.canvas),
+      sketchControlOptions: input.sketchControlOptions,
+      maskControlOptions: input.maskControlOptions,
     });
   }
 
@@ -789,6 +879,8 @@ export class StateStore {
 
   private update(base: BoardState, document: AtelierBoardDocument, source: string, options: {
     submitted?: boolean; png?: Buffer; referenceSheetPng?: Buffer; agentPromptNote?: string;
+    sketchControlPng?: Buffer | null; maskControlPng?: Buffer | null;
+    sketchControlOptions?: BoardState['sketchControlOptions']; maskControlOptions?: BoardState['maskControlOptions'];
   } = {}) {
     const locale = resolveBoardLocale(document.locale);
     if (!isValidCanvasSize(document.canvas.width, document.canvas.height)) throw new Error(canvasSizeError(locale));
@@ -798,38 +890,64 @@ export class StateStore {
     const changedComparisonImage = document.mode === 'critique' && document.critique.targetImageDataUrl && changedImage;
     const changedReferences = !isDeepStrictEqual(document.references ?? [], previous.references ?? []);
     const changedLocale = locale !== resolveBoardLocale(previous.locale);
-    const changedVisual = changedLocale || document.mode !== previous.mode || changedImage || changedReferences
+    const changedMode = document.mode !== previous.mode;
+    const changedSketch = !isDeepStrictEqual(document.canvas, previous.canvas)
+      || !isDeepStrictEqual(document.sketches ?? [], previous.sketches ?? []);
+    const changedGeometryOrAnnotations = changedMode || changedSketch
+      || !isDeepStrictEqual(document.draftElements, previous.draftElements)
+      || !isDeepStrictEqual(document.critique.items, previous.critique.items);
+    const changedVisual = changedLocale || changedGeometryOrAnnotations || changedImage || changedReferences
       || document.critique.targetImageDataUrl !== previous.critique.targetImageDataUrl
       || (document.mode === 'draft' && document.outputIntent !== previous.outputIntent)
-      || !isDeepStrictEqual(document.canvas, previous.canvas)
-      || !isDeepStrictEqual(document.draftElements, previous.draftElements)
       || !isDeepStrictEqual(document.camera, previous.camera)
-      || !isDeepStrictEqual(document.sketches ?? [], previous.sketches ?? [])
       || !isDeepStrictEqual(document.vectors ?? [], previous.vectors ?? [])
-      || !isDeepStrictEqual(document.critique.items, previous.critique.items)
       || !isDeepStrictEqual(document.palette, previous.palette);
     const hasReferences = Boolean(document.references?.length);
     const referenceSheetPng = hasReferences ? options.referenceSheetPng : undefined;
-    const referenceSheetPngPath = hasReferences && (referenceSheetPng || base.referenceSheetPngPath && existsSync(this.referenceSheetPath))
+    const referenceSheetPngPath = hasReferences && (referenceSheetPng || base.referenceSheetPngPath && isRegularFile(this.referenceSheetPath))
       ? this.referenceSheetPath : undefined;
+    const sketchOpts = options.sketchControlPng === undefined ? base.sketchControlOptions : options.sketchControlOptions;
+    const storedMaskOpts = options.maskControlPng === undefined ? base.maskControlOptions : options.maskControlOptions;
+    const maskOpts = storedMaskOpts ?? legacyMaskOptions;
+    const hasSketchControl = options.sketchControlPng !== null && hasCleanSketchContent(document, sketchOpts);
+    const hasMaskControl = options.maskControlPng !== null && hasCleanMaskContent(document, maskOpts);
+    const sketchControlPng = hasSketchControl ? options.sketchControlPng ?? undefined : undefined;
+    const maskControlPng = hasMaskControl ? options.maskControlPng ?? undefined : undefined;
+    const sketchControlPngPath = hasSketchControl && (sketchControlPng || base.sketchControlPngPath && isRegularFile(this.sketchControlPath))
+      ? this.sketchControlPath : undefined;
+    const maskControlPngPath = hasMaskControl && (maskControlPng || base.maskControlPngPath && isRegularFile(this.maskControlPath))
+      ? this.maskControlPath : undefined;
     const next: BoardState = {
       document,
       revision: base.revision + 1,
       layoutRevision: currentLayoutRevision(base) + (hasLayoutChanged(previous, document) ? 1 : 0),
       lastUpdatedAt: timestamp,
       lastSubmittedAt: options.submitted ? timestamp : base.lastSubmittedAt,
-      annotatedPngPath: options.png ? this.pngPath : changedComparisonImage ? undefined : base.annotatedPngPath,
+      annotatedPngPath: options.png || (!changedComparisonImage && base.annotatedPngPath && isRegularFile(this.pngPath))
+        ? this.pngPath : undefined,
       annotatedPngStale: options.png ? false : changedVisual || base.annotatedPngStale,
       referenceSheetPngPath,
       referenceSheetStale: hasReferences ? !referenceSheetPng && (
         !referenceSheetPngPath || base.referenceSheetStale === true || changedLocale || changedReferences
         || !isDeepStrictEqual(referenceSheetInputs(document), referenceSheetInputs(previous))
       ) : undefined,
+      sketchControlPngPath,
+      sketchControlOptions: sketchControlPngPath ? sketchOpts : undefined,
+      sketchControlPngStale: sketchControlPngPath ? !sketchControlPng && (
+        base.sketchControlPngStale === true
+        || !isDeepStrictEqual(sketchControlRenderSignature(previous, sketchOpts), sketchControlRenderSignature(document, sketchOpts))
+      ) : undefined,
+      maskControlPngPath,
+      maskControlOptions: maskControlPngPath ? storedMaskOpts : undefined,
+      maskControlPngStale: maskControlPngPath ? !maskControlPng && (
+        base.maskControlPngStale === true
+        || !isDeepStrictEqual(maskControlRenderSignature(previous, maskOpts), maskControlRenderSignature(document, maskOpts))
+      ) : undefined,
     };
     const target = document.critique.targetImageDataUrl;
     next.targetImagePath = target ? this.targetPath : undefined;
     next.agentPromptNote = Object.hasOwn(options, 'agentPromptNote') ? options.agentPromptNote : base.agentPromptNote;
-    const targetPng = target && (target !== previous.critique.targetImageDataUrl || !existsSync(this.targetPath))
+    const targetPng = target && (target !== previous.critique.targetImageDataUrl || !isRegularFile(this.targetPath))
       ? decodePng(target, locale === 'en' ? 'Restoration target image' : '复原目标图', locale) : undefined;
     this.withWriteLock(() => {
       // 锁内直接读取磁盘版本，避免依赖毫秒时间戳判断并发写入。
@@ -841,7 +959,7 @@ export class StateStore {
         if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
         // 损坏的磁盘版本沿用当前已校验状态，仍在互斥区内恢复写入。
       }
-      this.#stateStat = this.persist(next, options.png, targetPng, referenceSheetPng);
+      this.#stateStat = this.persist(next, { png: options.png, targetPng, referenceSheetPng, sketchControlPng, maskControlPng });
       this.#state = next;
       this.#rememberLayout(next);
     });
@@ -856,7 +974,9 @@ export class StateStore {
     }
   }
 
-  private persist(state: BoardState, png?: Buffer, targetPng?: Buffer, referenceSheetPng?: Buffer) {
+  private persist(state: BoardState, {
+    png, targetPng, referenceSheetPng, sketchControlPng, maskControlPng,
+  }: { png?: Buffer; targetPng?: Buffer; referenceSheetPng?: Buffer; sketchControlPng?: Buffer; maskControlPng?: Buffer } = {}) {
     const { document } = state;
     const context = buildSemanticContext(document);
     const moss = isMossLayout(document) ? compileMossLayout(document) : undefined;
@@ -870,30 +990,55 @@ export class StateStore {
       [this.pngPath, png],
       [this.targetPath, targetPng],
       [this.referenceSheetPath, referenceSheetPng],
+      [this.sketchControlPath, sketchControlPng],
+      [this.maskControlPath, maskControlPng],
     ];
     const staged: [string, string][] = [];
+    const backups = new Map<string, string>();
+    const promoted: string[] = [];
     let stat: Stats;
     try {
       for (const [path, content] of artifacts) {
         if (content === undefined) continue;
-        if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) {
-          throw new Error(`画板产物路径是目录 / Board artifact path is a directory: ${path}`);
-        }
+        writableTargetExists(path);
         const temporary = `${path}.${randomUUID()}.tmp`;
         staged.push([temporary, path]);
         writeFileSync(temporary, content);
       }
+      for (const [temporary, path] of staged) {
+        if (writableTargetExists(path)) {
+          const backup = `${path}.${randomUUID()}.bak`;
+          renameSync(path, backup);
+          backups.set(path, backup);
+        }
+        renameSync(temporary, path);
+        promoted.push(path);
+      }
       stat = writeAtomically(this.statePath, JSON.stringify(state, null, 2));
-      for (const [temporary, path] of staged) renameSync(temporary, path);
+    } catch (error) {
+      // 先恢复最新改动的产物，保留无法还原的备份以供恢复。
+      for (const [, path] of [...staged].reverse()) {
+        const backup = backups.get(path);
+        if (backup) {
+          try { renameSync(backup, path); }
+          catch (rollbackError) { console.warn('无法还原画板产物', path, rollbackError); }
+        } else if (promoted.includes(path)) {
+          removeFile(path);
+        }
+      }
+      throw error;
     } finally {
       for (const [temporary] of staged) removeFile(temporary);
     }
+    for (const backup of backups.values()) removeFile(backup);
     if (!moss?.valid) removeFile(this.mossPath);
     if (!regional?.valid) removeFile(this.regionalPath);
     if (!comfyWorkflow?.valid) removeFile(this.comfyWorkflowPath);
     if (!state.targetImagePath) removeFile(this.targetPath);
     if (!state.annotatedPngPath) removeFile(this.pngPath);
     if (!document.references?.length) removeFile(this.referenceSheetPath);
+    if (!state.sketchControlPngPath) removeFile(this.sketchControlPath);
+    if (!state.maskControlPngPath) removeFile(this.maskControlPath);
     return stat;
   }
 }

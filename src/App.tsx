@@ -13,6 +13,10 @@ import { Stage, type BoardSelection, type BoxPart, type StageHandle } from './ca
 import { applyReferenceSelection, removeReferenceAsset, type ReferenceEditTarget, type ReferenceSelection } from './canvas/reference-placement';
 import { loadCompressedReferenceFile } from './canvas/reference-image';
 import { renderAnnotatedSnapshot, renderReferenceSheet } from './canvas/snapshot';
+import { renderCleanMaskMap, renderCleanSketchMap } from './canvas/control-maps';
+import { hasCleanMaskContent, hasCleanSketchContent } from './core/control-maps';
+import { compileVectorPromptCues } from './core/vector-prompts';
+import { ControlMapExportPanel, DEFAULT_CONTROL_MAP_SETTINGS, type ControlMapSettings } from './ui/ControlMapExportPanel';
 import { MAX_SCAN_BYTES, parseSourceMossDraft } from './core/comfy-metadata';
 import { parseImageMetadata } from './core/image-metadata';
 import { appendPromptHistory, createPromptHistoryEntry, fitsPromptHistoryEntry } from './core/prompt-history';
@@ -241,7 +245,19 @@ function Board() {
   const [underlayOpacity, setUnderlayOpacity] = useState(0.35);
   const [viewKey, setViewKey] = useState(0);
   const [previewMode, setPreviewMode] = useState<'markdown' | 'json' | 'comfyui'>('json');
-  const [comfyAreaMode, setComfyAreaMode] = useState<ComfyAreaMode>('pixel');
+  const [controlMapSettings, setControlMapSettings] = useState<ControlMapSettings>(DEFAULT_CONTROL_MAP_SETTINGS);
+  const [syncingControlMaps, setSyncingControlMaps] = useState(false);
+  const comfyAreaMode: ComfyAreaMode = doc.regionalOptions?.areaMode ?? 'pixel';
+  const includeVectorsInRegional = doc.regionalOptions?.includeVectors ?? true;
+  function updateRegionalOptions(patch: Partial<NonNullable<AtelierBoardDocument['regionalOptions']>>) {
+    update(current => {
+      const areaMode = patch.areaMode ?? current.regionalOptions?.areaMode ?? 'pixel';
+      const includeVectors = patch.includeVectors ?? current.regionalOptions?.includeVectors ?? true;
+      const regionalOptions = areaMode === 'pixel' && includeVectors ? undefined
+        : { ...(areaMode !== 'pixel' && { areaMode }), ...(!includeVectors && { includeVectors }) };
+      return { ...current, regionalOptions };
+    }, 'regional-options');
+  }
   const [templateOpen, setTemplateOpen] = useState(false);
   const [dismissedLints, setDismissedLints] = useState<string[]>([]);
   const [linterOpen, setLinterOpen] = useState(false);
@@ -390,9 +406,12 @@ function Board() {
 
   const sourceDraft = useMemo(() => sourceContext && parseSourceMossDraft(sourceContext, doc.canvas), [sourceContext, doc.canvas]);
   const compiled = mossMode ? compileMossLayout(doc) : null;
-  const regional = regionalMode ? compileRegionalLayout(doc) : null;
+  const regional = regionalMode ? compileRegionalLayout(doc, { locale, includeVectors: includeVectorsInRegional }) : null;
   const comfyWorkflow = useMemo(() => regionalMode
-    ? compileComfyUiRegionalWorkflow(doc, { mode: comfyAreaMode, locale }) : null, [doc, comfyAreaMode, locale, regionalMode]);
+    ? compileComfyUiRegionalWorkflow(doc, { mode: comfyAreaMode, locale, includeVectors: includeVectorsInRegional })
+    : null, [doc, comfyAreaMode, locale, regionalMode, includeVectorsInRegional]);
+  const regionalVectorCount = useMemo(() => regionalMode
+    ? compileVectorPromptCues(doc, locale).injectedCount : 0, [doc, locale, regionalMode]);
   const lints = useMemo(() => lintBoard(doc, locale), [doc, locale]);
   const visibleDiagnostics = visibleLints(lints, dismissedLints);
   const hasLintWarning = visibleDiagnostics.some(issue => issue.level === 'warning');
@@ -982,11 +1001,34 @@ function Board() {
           ? compileMossLayout(latestDoc) : null;
         const latestRegional = latestDoc.mode === 'draft' && latestDoc.outputIntent === 'regional-area'
           ? compileRegionalLayout(latestDoc) : null;
-        const [annotated, sheet] = await Promise.all([renderSnapshot(latestDoc), renderReferenceSheet(latestDoc)]);
+        const latestComfyWorkflow = latestDoc.mode === 'draft' && latestDoc.outputIntent === 'regional-area'
+          ? compileComfyUiRegionalWorkflow(latestDoc) : null;
+        const activeSelectedId = latestDoc.mode === 'draft'
+          ? (selection?.kind === 'layer' && latestDoc.draftElements.some(entry => entry.id === selection.id) ? selection.id : undefined)
+          : (selection?.kind === 'item' && latestDoc.critique.items.some(entry => entry.id === selection.id) ? selection.id : undefined);
+        const maskScope = controlMapSettings.maskScope === 'selected' && activeSelectedId ? 'selected' : 'all';
+        const [annotated, sheet, sketchMap, maskMap] = await Promise.all([
+          renderSnapshot(latestDoc),
+          renderReferenceSheet(latestDoc),
+          renderCleanSketchMap(latestDoc, {
+            background: controlMapSettings.sketchBackground,
+            includeFlow: !controlMapSettings.contoursOnly,
+          }),
+          renderCleanMaskMap(latestDoc, {
+            scope: maskScope,
+            selectedId: activeSelectedId,
+            invert: controlMapSettings.maskInvert,
+            includeClosedContours: controlMapSettings.includeClosedContours,
+            featherPx: controlMapSettings.maskFeatherPx,
+          }),
+        ]);
         const result = await directory.syncToHarness({
           document: latestDoc, markdown: latestMarkdown, annotatedPng: annotated.blob, referenceSheetPng: sheet?.blob,
           mossJson: latestCompiled?.valid ? latestCompiled.finalSingleLineJson : undefined,
           regionalJson: latestRegional?.valid ? latestRegional.formattedJson : undefined,
+          comfyWorkflowJson: latestComfyWorkflow?.valid ? latestComfyWorkflow.formattedJson : undefined,
+          sketchControlPng: sketchMap?.blob,
+          maskControlPng: maskMap?.blob,
         });
         if (latestRegional && !latestRegional.valid) return t('regionalSkipped', result);
         return latestCompiled && !latestCompiled.valid ? t('mossSkipped', result) : result;
@@ -1162,11 +1204,16 @@ function Board() {
           })}>{t('copyRegional')}</button>}
           {comfyWorkflow && <section className="comfy-export" aria-label={t('comfyUi')}>
             <label className="field"><span>{t('comfyUi')}</span>
-              <select value={comfyAreaMode} onChange={event => setComfyAreaMode(event.currentTarget.value as ComfyAreaMode)}>
+              <select value={comfyAreaMode} onChange={event => updateRegionalOptions({ areaMode: event.currentTarget.value as ComfyAreaMode })}>
                 <option value="pixel">{t('comfyPixel')}</option>
                 <option value="percentage">{t('comfyPercentage')}</option>
               </select>
             </label>
+            {regionalVectorCount > 0 && <label className="check">
+              <input type="checkbox" checked={includeVectorsInRegional}
+                onChange={event => updateRegionalOptions({ includeVectors: event.currentTarget.checked })} />
+              {t('injectVectorCues', regionalVectorCount)}
+            </label>}
             <button className="action-btn" disabled={!comfyWorkflow.valid} onClick={() => void run(async () => {
               await clipboard.copyText(comfyWorkflow.formattedJson);
               return t('comfyCopied');
@@ -1181,6 +1228,105 @@ function Board() {
             <button className="action-btn" onClick={() => void run(async () => { await clipboard.downloadSnapshot((await snapshot()).blob, realtime.channel?.downloadFile); return t('annotatedDownloaded'); })}>{t('exportAnnotated')}</button>
             <button className="action-btn" onClick={() => void run(() => clipboard.copySnapshot(snapshot().then(result => result.blob), realtime.channel?.downloadFile))}>{t('copyAnnotated')}</button>
           </div>
+          <ControlMapExportPanel
+            doc={doc}
+            selectedBoxId={draft ? layer?.id : item?.id}
+            settings={controlMapSettings}
+            offline={offline}
+            syncingMaps={syncingControlMaps}
+            stale={realtime.controlMapsStale}
+            hasSavedMaps={realtime.hasSavedControlMaps}
+            onChange={patch => setControlMapSettings(previous => ({ ...previous, ...patch }))}
+            onExportSketch={() => void run(async () => {
+              const rendered = await renderCleanSketchMap(doc, {
+                background: controlMapSettings.sketchBackground,
+                includeFlow: !controlMapSettings.contoursOnly,
+              });
+              if (!rendered) return t('controlMapsSketchEmpty');
+              await clipboard.downloadPng(rendered.blob, 'sketch-control.png', realtime.channel?.downloadFile);
+              return t('sketchDownloaded');
+            })}
+            onCopySketch={() => void run(() => {
+              const sketchOptions = {
+                background: controlMapSettings.sketchBackground,
+                includeFlow: !controlMapSettings.contoursOnly,
+              };
+              if (!hasCleanSketchContent(doc, sketchOptions)) return Promise.resolve(t('controlMapsSketchEmpty'));
+              const blobPromise = renderCleanSketchMap(doc, sketchOptions).then(rendered => {
+                if (!rendered) throw new Error(t('controlMapsSketchEmpty'));
+                return rendered.blob;
+              });
+              return clipboard.copyPng(blobPromise, 'sketch-control.png',
+                t('sketchCopied'), t('sketchClipboardUnavailable'), realtime.channel?.downloadFile);
+            })}
+            onExportMask={() => void run(async () => {
+              const activeBoxId = draft ? layer?.id : item?.id;
+              const rendered = await renderCleanMaskMap(doc, {
+                scope: controlMapSettings.maskScope === 'selected' && activeBoxId ? 'selected' : 'all',
+                selectedId: activeBoxId,
+                invert: controlMapSettings.maskInvert,
+                includeClosedContours: controlMapSettings.includeClosedContours,
+                featherPx: controlMapSettings.maskFeatherPx,
+              });
+              if (!rendered) return t('controlMapsMaskEmpty');
+              await clipboard.downloadPng(rendered.blob, 'inpaint-mask.png', realtime.channel?.downloadFile);
+              return t('maskDownloaded');
+            })}
+            onCopyMask={() => void run(() => {
+              const activeBoxId = draft ? layer?.id : item?.id;
+              const maskOptions = {
+                scope: (controlMapSettings.maskScope === 'selected' && activeBoxId ? 'selected' : 'all') as ControlMapSettings['maskScope'],
+                selectedId: activeBoxId,
+                invert: controlMapSettings.maskInvert,
+                includeClosedContours: controlMapSettings.includeClosedContours,
+                featherPx: controlMapSettings.maskFeatherPx,
+              };
+              if (!hasCleanMaskContent(doc, maskOptions)) return Promise.resolve(t('controlMapsMaskEmpty'));
+              const blobPromise = renderCleanMaskMap(doc, maskOptions).then(rendered => {
+                if (!rendered) throw new Error(t('controlMapsMaskEmpty'));
+                return rendered.blob;
+              });
+              return clipboard.copyPng(blobPromise, 'inpaint-mask.png',
+                t('maskCopied'), t('maskClipboardUnavailable'), realtime.channel?.downloadFile);
+            })}
+            onSyncControlMaps={() => {
+              if (syncingControlMaps || offline) return;
+              setSyncingControlMaps(true);
+              const hadSavedMaps = realtime.hasSavedControlMaps;
+              void run(async () => {
+                try {
+                  const receipt = await realtime.syncControlMaps(async latestDoc => {
+                    const activeBoxId = latestDoc.mode === 'draft'
+                      ? (selection?.kind === 'layer' && latestDoc.draftElements.some(entry => entry.id === selection.id) ? selection.id : undefined)
+                      : (selection?.kind === 'item' && latestDoc.critique.items.some(entry => entry.id === selection.id) ? selection.id : undefined);
+                    const sketchControlOptions = { includeFlow: !controlMapSettings.contoursOnly };
+                    const maskControlOptions = {
+                      scope: controlMapSettings.maskScope === 'selected' && activeBoxId ? 'selected' as const : 'all' as const,
+                      selectedId: activeBoxId,
+                      includeClosedContours: controlMapSettings.includeClosedContours,
+                    };
+                    const [sketchMap, maskMap] = await Promise.all([
+                      renderCleanSketchMap(latestDoc, { ...sketchControlOptions, background: controlMapSettings.sketchBackground }),
+                      renderCleanMaskMap(latestDoc, {
+                        ...maskControlOptions, invert: controlMapSettings.maskInvert, featherPx: controlMapSettings.maskFeatherPx,
+                      }),
+                    ]);
+                    return {
+                      sketchControlPngBase64: sketchMap?.dataUrl.split(',', 2)[1] ?? '',
+                      maskControlPngBase64: maskMap?.dataUrl.split(',', 2)[1] ?? '',
+                      sketchControlOptions,
+                      maskControlOptions,
+                    };
+                  });
+                  const syncedNames = [receipt?.sketchControlPngSaved && 'sketch-control.png',
+                    receipt?.maskControlPngSaved && 'inpaint-mask.png'].filter(Boolean).join(' + ');
+                  return syncedNames ? t('controlMapsSynced', syncedNames)
+                    : hadSavedMaps ? t('controlMapsCleared') : t('controlMapsNothingToSync');
+                } finally {
+                  setSyncingControlMaps(false);
+                }
+              });
+            }} />
           {!!doc.references?.length && <button className="action-btn" onClick={() => void run(async () => {
             const sheet = await renderReferenceSheet(doc);
             if (sheet) {

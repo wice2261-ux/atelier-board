@@ -1,3 +1,4 @@
+import type { MaskScope } from '../core/control-maps';
 import type { AtelierBoardDocument, BoardLocale } from '../core/schema';
 import { translator } from '../i18n';
 
@@ -10,6 +11,9 @@ export interface HarnessPayload {
   referenceSheetPng?: Blob;
   mossJson?: string;
   regionalJson?: string;
+  comfyWorkflowJson?: string;
+  sketchControlPng?: Blob;
+  maskControlPng?: Blob;
 }
 
 /** 单文件画板的手动工程交换接口。 */
@@ -29,6 +33,10 @@ export interface RealtimeReceipt {
   lastSubmittedAt?: string;
   annotatedPngStale?: boolean;
   referenceSheetStale?: boolean;
+  sketchControlPngStale?: boolean;
+  maskControlPngStale?: boolean;
+  sketchControlPngSaved?: boolean;
+  maskControlPngSaved?: boolean;
 }
 
 export interface RealtimeState extends RealtimeReceipt {
@@ -51,6 +59,10 @@ export interface SyncOptions {
   baseRevision?: number;
   annotatedPngBase64?: string;
   referenceSheetPngBase64?: string;
+  sketchControlPngBase64?: string;
+  maskControlPngBase64?: string;
+  sketchControlOptions?: { includeFlow?: boolean };
+  maskControlOptions?: { scope?: MaskScope; selectedId?: string; includeClosedContours?: boolean };
   submitted?: boolean;
 }
 

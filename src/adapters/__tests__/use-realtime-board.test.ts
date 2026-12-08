@@ -168,6 +168,84 @@ describe('实时画板连接和快照同步', () => {
   });
 
 
+  it.each([false, true])('仅同步控制图的远端版本保留本地编辑，冲突拉取=%s', async afterConflict => {
+    const document = createInitialDocument(undefined, 'en');
+    document.critique.imageDataUrl = 'data:image/png;base64,AA==';
+    const board = fixture({ revision: 1, document, imageHash: 'initial' });
+    board.render();
+    await vi.advanceTimersByTimeAsync(0);
+    board.render();
+    board.replace.mockClear();
+    const summary = { ...document.summary, caption: '本地未同步的修改' };
+    board.edit({ summary });
+    const realtime = board.render();
+
+    const incoming = structuredClone(document);
+    if (!afterConflict) incoming.critique.imageDataUrl = UNCHANGED_IMAGE_REF;
+    board.pullState.mockResolvedValueOnce({
+      revision: 2, document: incoming, imageHash: afterConflict ? 'updated' : 'initial',
+      layoutRevision: 1, maskControlPngSaved: true, maskControlPngStale: true,
+    });
+    if (afterConflict) {
+      board.pushState.mockRejectedValueOnce(new SyncConflictError('en'));
+      await expect(realtime.syncControlMaps(async () => ({ maskControlPngBase64: '' }))).rejects.toBeInstanceOf(SyncConflictError);
+    } else {
+      board.notify(2);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    expect(board.replace).not.toHaveBeenCalled();
+    const refreshed = board.render();
+    expect(refreshed).toMatchObject({ layoutRevision: 1, hasSavedControlMaps: true, controlMapsStale: true });
+    board.pushState.mockResolvedValueOnce({ revision: 3 });
+    await refreshed.syncControlMaps(async () => ({ maskControlPngBase64: '' }));
+    expect(board.pushState).toHaveBeenLastCalledWith(expect.objectContaining({ summary }), {
+      baseRevision: 2, maskControlPngBase64: '',
+    });
+    expect(board.render().hasSavedControlMaps).toBe(false);
+  });
+
+  it('控制图在队列内读取最新文档，并在渲染期间编辑后重新生成', async () => {
+    const document = createInitialDocument();
+    const board = fixture({ revision: 1, document });
+    board.render();
+    await vi.advanceTimersByTimeAsync(0);
+    const realtime = board.render();
+    let finishFirst!: (value: { sketchControlPngBase64: string }) => void;
+    const firstRender = vi.fn(async (latest: AtelierBoardDocument) => ({ sketchControlPngBase64: latest.summary.caption }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    const first = realtime.syncControlMaps(firstRender);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstRender).toHaveBeenCalledExactlyOnceWith(document);
+
+    let finishSecond!: (value: { maskControlPngBase64: string }) => void;
+    const render = vi.fn(async (latest: AtelierBoardDocument) => ({
+      maskControlPngBase64: latest.summary.caption,
+      maskControlOptions: { includeClosedContours: false },
+    })).mockImplementationOnce(() => new Promise(resolve => {
+      finishSecond = result => resolve({ ...result, maskControlOptions: { includeClosedContours: false } });
+    }));
+    const second = realtime.syncControlMaps(render);
+    expect(render).not.toHaveBeenCalled();
+    const queuedDoc = board.edit({ summary: { ...document.summary, caption: '排队时的编辑' } });
+    board.render();
+    finishFirst({ sketchControlPngBase64: '旧草图' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render).toHaveBeenCalledExactlyOnceWith(queuedDoc);
+
+    const latestDoc = board.edit({ summary: { ...document.summary, caption: '渲染时的编辑' } });
+    board.render();
+    finishSecond({ maskControlPngBase64: '旧遮罩' });
+    await vi.advanceTimersByTimeAsync(0);
+    // 第一个请求和第二个请求都必须丢弃基于旧文档的像素。
+    expect(firstRender).toHaveBeenCalledTimes(2);
+    expect(render).toHaveBeenLastCalledWith(latestDoc);
+    await Promise.all([first, second]);
+    expect(board.pushState).toHaveBeenLastCalledWith(expect.objectContaining({ summary: latestDoc.summary }), {
+      baseRevision: 2, maskControlPngBase64: latestDoc.summary.caption, maskControlOptions: { includeClosedContours: false },
+    });
+  });
+
   it.each([false, true])('提示词回写保留本地未同步位置，冲突拉取=%s', async afterConflict => {
     const layer: DraftElement = {
       id: 'box', label: '主体', caption: '', kind: 'subject', bbox: [32, 32, 128, 128], locked: false, zIndex: 1,

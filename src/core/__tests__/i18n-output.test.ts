@@ -66,18 +66,22 @@ it.each([
   expect(buildCompactBoardSummary(doc)).not.toMatch(/\p{Script=Han}/u);
 });
 
-it('localizes MOSS and Regional Area diagnostics without changing the payloads', () => {
+it('本地化 MOSS 和通用区域诊断与矢量提示，并保留原有布局数据', () => {
   const doc = englishBoard();
   doc.canvas.width = 1537;
   const moss = compileMossLayout(doc);
   const regional = compileRegionalLayout(doc);
+  const regionalZh = compileRegionalLayout(doc, 'zh');
   expect(moss.issues[0].message).toContain('must be a positive multiple of 16');
   expect(regional.issues[0].message).toContain('align to 8 pixels');
   expect([...moss.issues, ...regional.issues].map(issue => issue.message).join(' ')).not.toMatch(/\p{Script=Han}/u);
   expect(compileMossLayout(doc, 'zh').finalPayload).toEqual(moss.finalPayload);
-  expect(compileRegionalLayout(doc, 'zh').payload).toEqual(regional.payload);
+  expect(compileRegionalLayout(doc, { locale: 'zh', includeVectors: false }).payload)
+    .toEqual(compileRegionalLayout(doc, { locale: 'en', includeVectors: false }).payload);
+  expect(regional.payload?.vector_cues).toEqual([expect.stringContaining('key light')]);
+  expect(regionalZh.payload?.vector_cues).toEqual([expect.stringContaining('主光')]);
   expect(compileMossLayout(doc, 'zh').issues[0].message).toMatch(/\p{Script=Han}/u);
-  expect(compileRegionalLayout(doc, 'zh').issues[0].message).toMatch(/\p{Script=Han}/u);
+  expect(regionalZh.issues[0].message).toMatch(/\p{Script=Han}/u);
 });
 
 it.each(['spatial-discussion', 'moss-layout-json', 'regional-area', 'critique'] as const)(

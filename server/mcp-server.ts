@@ -44,8 +44,15 @@ function option(key: string): string | undefined {
   return value;
 }
 
-function statusOf({ revision, layoutRevision = 0, lastSubmittedAt, annotatedPngStale, referenceSheetStale }: BoardState) {
-  return { revision, layoutRevision, lastSubmittedAt, annotatedPngStale, referenceSheetStale };
+function statusOf({ revision, layoutRevision = 0, lastSubmittedAt, annotatedPngStale, referenceSheetStale,
+  sketchControlPngStale, maskControlPngStale, sketchControlPngPath, maskControlPngPath }: BoardState) {
+  return {
+    revision, layoutRevision, lastSubmittedAt, annotatedPngStale, referenceSheetStale,
+    ...(sketchControlPngStale !== undefined && { sketchControlPngStale }),
+    ...(maskControlPngStale !== undefined && { maskControlPngStale }),
+    ...(sketchControlPngPath && { sketchControlPngSaved: true }),
+    ...(maskControlPngPath && { maskControlPngSaved: true }),
+  };
 }
 
 function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
@@ -178,7 +185,8 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
 
   async function readBoardState(state: BoardState, includeImage: boolean): Promise<CallToolResult> {
     const { document, revision, layoutRevision = 0, annotatedPngPath, annotatedPngStale, targetImagePath, lastSubmittedAt,
-      agentPromptNote, referenceSheetPngPath, referenceSheetStale } = state;
+      agentPromptNote, referenceSheetPngPath, referenceSheetStale,
+      sketchControlPngPath, sketchControlPngStale, maskControlPngPath, maskControlPngStale } = state;
     const locale = resolveBoardLocale(document.locale);
     const english = locale === 'en';
     const t = (zh: string, en: string) => english ? en : zh;
@@ -203,6 +211,10 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
       ...(restoreTargetPath ? [fileLine('复原目标图', 'Restoration target image', restoreTargetPath)] : []),
       ...(referenceSheetPath ? [fileLine('多图参考拼版', 'Reference collage', referenceSheetPath)] : []),
       ...(referenceSheetPath && referenceSheetStale ? [t('- 注意：最近导出的参考拼版尚未反映最新素材取用，请以参考取用清单为准。', '- The reference collage is out of date. Use the current reference checklist.')] : []),
+      ...(sketchControlPngPath ? [fileLine('纯净草图控制图（ControlNet）', 'Clean sketch control map (ControlNet)', sketchControlPngPath)] : []),
+      ...(sketchControlPngStale ? [t('- 纯净草图控制图已过时。', '- The clean sketch control map is out of date.')] : []),
+      ...(maskControlPngPath ? [fileLine('纯净遮罩图（Inpaint / Regional Mask）', 'Clean mask map (Inpaint / Regional Mask)', maskControlPngPath)] : []),
+      ...(maskControlPngStale ? [t('- 纯净遮罩图已过时。', '- The clean mask map is out of date.')] : []),
       ...(agentPromptNote ? [fileLine('AI 回写备注', 'AI revision note', agentPromptNote)] : []),
       ...(lastSubmittedAt ? [fileLine('最近提交', 'Last submitted', lastSubmittedAt)] : []),
     ];
@@ -271,7 +283,10 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
       knownRevision: z.number().int().nonnegative().optional().describe('Last known board revision for lightweight delta checks.'),
       knownImageHash: z.string().optional().describe('Hash of the cached primary Critique image held by the UI.'),
       knownTargetImageHash: z.string().optional().describe('Hash of the cached restoration target image held by the UI.'),
-      knownReferenceHashes: z.record(z.string(), z.string()).optional().describe('Map of reference asset IDs to cached image hashes held by the UI.'),
+      knownReferenceHashes: z.looseObject({})
+        .refine(hashes => Object.values(hashes).every(hash => typeof hash === 'string'))
+        .meta({ additionalProperties: true }).optional()
+        .describe('Map of reference asset IDs to cached image hashes held by the UI.'),
     }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     _meta: appOnly,

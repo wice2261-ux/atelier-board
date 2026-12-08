@@ -38,17 +38,19 @@ export interface ComfyLiteGraphWorkflow {
 }
 
 export type ComfyWorkflowCompileResult =
-  | { valid: true; issues: ValidationIssue[]; mode: ComfyAreaMode; workflow: ComfyLiteGraphWorkflow; formattedJson: string }
+  | { valid: true; issues: ValidationIssue[]; mode: ComfyAreaMode; workflow: ComfyLiteGraphWorkflow; formattedJson: string; injectedVectorCueCount?: number }
   | { valid: false; issues: ValidationIssue[]; mode: ComfyAreaMode; workflow: null; formattedJson: '' };
 
 export function compileComfyUiRegionalWorkflow(
   doc: AtelierBoardDocument,
-  { mode = 'pixel', locale = resolveBoardLocale(doc.locale) }: { mode?: ComfyAreaMode; locale?: BoardLocale } = {},
+  { mode = doc.regionalOptions?.areaMode ?? 'pixel', locale = resolveBoardLocale(doc.locale),
+    includeVectors = doc.regionalOptions?.includeVectors ?? true }:
+    { mode?: ComfyAreaMode; locale?: BoardLocale; includeVectors?: boolean } = {},
 ): ComfyWorkflowCompileResult {
-  const compiled = compileRegionalLayout(doc, locale);
+  const compiled = compileRegionalLayout(doc, { locale, includeVectors });
   if (!compiled.valid) return { valid: false, issues: compiled.issues, mode, workflow: null, formattedJson: '' };
 
-  const { payload, issues } = compiled;
+  const { payload, issues, injectedVectorCueCount } = compiled;
   const { width, height } = payload.canvas;
   const alignedWidth = Math.floor(width / 8) * 8;
   const alignedHeight = Math.floor(height / 8) * 8;
@@ -107,8 +109,11 @@ export function compileComfyUiRegionalWorkflow(
   const note = english
     ? `Canvas ${sizeLabel} · Latent ${latentLabel} · ${areaLabel} mode\nConnect the CLIP output of your local Checkpoint/CLIPLoader to every CLIPTextEncode. Connect the final CONDITIONING to KSampler's positive input and LATENT to its latent_image input.`
     : `画布 ${sizeLabel} · 潜空间 ${latentLabel} · ${areaLabel}模式\n请将本地 Checkpoint/CLIPLoader 的 CLIP 输出连接至所有 CLIPTextEncode，并将最终 CONDITIONING 接入 KSampler 的 positive 输入，将 LATENT 接入 latent_image 输入。`;
+  const vectorNote = injectedVectorCueCount ? english
+    ? `\nVector cues injected from ${injectedVectorCueCount} vector(s) into Base/Region CLIPTextEncode prompts.`
+    : `\n已将 ${injectedVectorCueCount} 根矢量的光影/方向提示自动注入全局/区域 CLIPTextEncode。` : '';
   const finalTitle = english ? 'Final Regional Conditioning' : '最终区域条件输出';
-  addNode({ type: 'Note', pos: [40, 40], size: [360, 200], widgets: [note] });
+  addNode({ type: 'Note', pos: [40, 40], size: [360, 200], widgets: [note + vectorNote] });
   addNode({
     type: 'EmptyLatentImage', pos: [450, 40], size: [280, 130], output: 'LATENT',
     widgets: [alignedWidth, alignedHeight, 1],
@@ -123,12 +128,12 @@ export function compileComfyUiRegionalWorkflow(
 
   let accumulated = encode(
     payload.regions.length ? (english ? 'Base Prompt' : '全局提示词') : finalTitle,
-    300, [payload.base_prompt, ...payload.meta].filter(Boolean).join(', '),
+    300, [payload.base_prompt, ...payload.meta, ...(payload.vector_cues ?? [])].filter(Boolean).join(', '),
   );
   for (const [index, region] of payload.regions.entries()) {
     const y = 520 + index * 220;
     const encoder = encode(
-      `#${region.index} ${region.label}`, y, [region.prompt, region.text?.trim()].filter(Boolean).join(', '),
+      `#${region.index} ${region.label}`, y, [region.prompt, region.text?.trim(), ...(region.vector_cues ?? [])].filter(Boolean).join(', '),
     );
     let area = mode === 'pixel' ? region.area_px_8 : region.area_pct;
     if (mode === 'percentage' && (area.width === 0 || area.height === 0)) {
@@ -156,5 +161,8 @@ export function compileComfyUiRegionalWorkflow(
     last_node_id: nodes.length, last_link_id: links.length, nodes, links,
     groups: [], config: {}, extra: {}, version: 0.4,
   };
-  return { valid: true, issues, mode, workflow, formattedJson: JSON.stringify(workflow, null, 2) };
+  return {
+    valid: true, issues, mode, workflow, formattedJson: JSON.stringify(workflow, null, 2),
+    ...(injectedVectorCueCount ? { injectedVectorCueCount } : {}),
+  };
 }
