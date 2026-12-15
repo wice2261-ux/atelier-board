@@ -1,3 +1,4 @@
+import { hasLocalePack, unregisterLocalePack } from '../../src/i18n/registry';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { build } from 'esbuild';
@@ -215,6 +216,41 @@ describe('画板状态存储', () => {
     expect(store.state.document.critique.history?.map(entry => entry.positivePrompt)).toEqual(prompts.slice(-30));
   });
 
+  it('载入语言目录时跳过损坏文件和符号链接', () => {
+    const dir = mkdtempSync(join(testRoot, 'packs-'));
+    const pack = { schemaVersion: '1', locale: 'ja', htmlLang: 'ja', nativeName: '日本語', englishName: 'Japanese', ui: {} };
+    writeFileSync(join(dir, 'bad.json'), '{');
+    writeFileSync(join(dir, 'ja.json'), JSON.stringify(pack));
+    writeFileSync(join(dir, 'target.txt'), JSON.stringify({ ...pack, locale: 'fr' }));
+    try {
+      symlinkSync(join(dir, 'target.txt'), join(dir, 'fr.json'), 'file');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubEnv('ATELIER_BOARD_LOCALE_DIR', dir);
+    try {
+      new StateStore(dataDir);
+      expect(hasLocalePack('ja')).toBe(true);
+      expect(hasLocalePack('fr')).toBe(false);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllEnvs();
+      unregisterLocalePack('ja');
+      unregisterLocalePack('fr');
+    }
+  });
+
+  it('提示词默认英文，保留自定义语言并在切换后移除', () => {
+    const store = new StateStore(dataDir);
+    const targetModel = 'flux';
+    expect(store.pushDraft({ promptProfile: { targetModel } }).document.promptProfile?.promptLanguage).toBe('en');
+    store.pushDraft({ promptProfile: { targetModel, promptLanguage: 'custom', customPromptLanguage: ' 한국어 ' } });
+    expect(store.pushDraft({ promptProfile: { targetModel } }).document.promptProfile?.customPromptLanguage).toBe('한국어');
+    expect(store.pushDraft({ promptProfile: { targetModel, promptLanguage: 'zh' } }).document.promptProfile).not.toHaveProperty('customPromptLanguage');
+  });
+
   it('规范化模型预设和区域强度，并拒绝越界强度', () => {
     const store = new StateStore(dataDir);
     const element = { label: '灯塔', bbox: [0, 0, 64, 128] };
@@ -248,7 +284,7 @@ describe('画板状态存储', () => {
         ...document.critique, items: [remove], history, sourceContext: { source, positivePrompt: '海岸' },
       } } }, 'test');
       expect(new StateStore(dataDir).state.document).toMatchObject({
-        promptProfile: { targetModel: 'qwen-image', promptLanguage: 'auto' },
+        promptProfile: { targetModel: 'qwen-image', promptLanguage: 'en' },
         draftElements: [{ strength: 1.25 }],
         critique: { items: [remove], history: persistedHistory, sourceContext: { source, positivePrompt: '海岸' } },
       });

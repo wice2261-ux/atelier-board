@@ -6,7 +6,7 @@ import { deflateRawSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const version = pkg.version || '0.5.0';
+const version = pkg.version || '0.5.1';
 const releaseDir = join(root, 'release');
 
 const requiredArtifacts = [
@@ -180,6 +180,8 @@ const releaseDocs = [
   'docs/model-adaptation.zh-CN.md',
   'docs/harness-setup.md',
   'docs/harness-setup.zh-CN.md',
+  'docs/i18n-guide.md',
+  'docs/i18n-guide.zh-CN.md',
   'docs/assets',
 ].filter(path => existsSync(join(root, path)));
 
@@ -219,9 +221,21 @@ const claudeZip = packMcpPlugin('claude-code', ['.claude-plugin/plugin.json', '.
 );
 const standaloneHtml = join(releaseDir, `atelier-board-standalone-v${version}.html`);
 copyPath(htmlPath, standaloneHtml);
+const localePacksZip = pack('atelier-board-locale-packs', [
+  ['src/i18n/locales/en.json', 'locales/en.json'],
+  ['src/i18n/locales/zh.json', 'locales/zh.json'],
+  ['src/i18n/locales/ko.json', 'locales/ko.json'],
+  ['scripts/check-locale-pack.mjs', 'check-locale-pack.mjs'],
+  ['docs/i18n-guide.md', 'i18n-guide.md'],
+  ['docs/i18n-guide.zh-CN.md', 'i18n-guide.zh-CN.md'],
+  'LICENSE',
+], bilingualGuide(
+  'Copy `locales/en.json` to `<your-lang>.json`, update `"locale"`, `"htmlLang"`, `"nativeName"`, and `"englishName"`, translate the strings, validate with `node check-locale-pack.mjs <your-lang>.json`, and import it directly in Atelier Board via the top-bar language selector (`+ Language Packs…`)—no rebuild required. See [i18n-guide.md](./i18n-guide.md).',
+  '复制 `locales/en.json` 为 `<你的语种>.json`，修改 `"locale"`、`"htmlLang"`、`"nativeName"` 与 `"englishName"` 并完成翻译，可运行 `node check-locale-pack.mjs <你的语种>.json` 校验，随后直接在 Atelier Board 顶栏语言菜单（`+ 语言包管理…`）中导入生效，无需重新构建。详见 [i18n-guide.zh-CN.md](./i18n-guide.zh-CN.md)。',
+));
 
 console.log(`Atelier Board v${version} 发布产物已生成于 ${releaseDir}`);
-const artifacts = [universalZip, dshZip, antigravityZip, codexZip, claudeZip, standaloneHtml];
+const artifacts = [universalZip, dshZip, antigravityZip, codexZip, claudeZip, standaloneHtml, localePacksZip];
 const checksums = artifacts.map(file => createHash('sha256').update(readFileSync(file)).digest('hex') + '  ' + relative(releaseDir, file));
 writeFileSync(join(releaseDir, 'SHA256SUMS.txt'), checksums.join('\n') + '\n');
 for (const file of artifacts) {

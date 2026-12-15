@@ -135,3 +135,12 @@ describe('经典构图模板', () => {
     expect(use('unknown')).toBe(base);
   });
 });
+
+it('全部构图模板均产生韩文标题、摘要和图层', () => {
+  for (const template of COMPOSITION_TEMPLATES) {
+    const doc = applyCompositionTemplate(template.id, createInitialDocument(undefined, 'ko'));
+    expect(template.title.ko).toMatch(/[가-힣]/);
+    expect(doc.summary.caption).toMatch(/[가-힣]/);
+    for (const el of doc.draftElements) expect(el.caption).toMatch(/[가-힣]/);
+  }
+});

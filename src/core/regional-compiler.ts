@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import type { ValidationIssue } from './moss-compiler';
 import { layoutBounds } from './layout-bounds';
 import { draftOrder, isValidRegionStrength, resolveBoardLocale, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type DraftElementKind } from './schema';
@@ -44,19 +45,17 @@ export interface RegionalCompileOptions {
 }
 
 export function validateForRegionalLayout(doc: AtelierBoardDocument, locale?: BoardLocale): ValidationIssue[] {
-  const english = resolveBoardLocale(locale ?? doc.locale) === 'en';
+  locale = resolveBoardLocale(locale ?? doc.locale);
   const issues: ValidationIssue[] = [];
   const { width, height } = doc.canvas;
-  const dimensions = [[english ? 'width' : '宽度', width], [english ? 'height' : '高度', height]] as const;
+  const dimensions = [[translateCore(locale, 'regional.width'), width], [translateCore(locale, 'regional.height'), height]] as const;
   for (const [axis, size] of dimensions) {
     if (!Number.isSafeInteger(size) || size <= 0) {
-      issues.push({ level: 'error', message: english ? `Canvas ${axis} (${size}) must be a positive integer.`
-        : `画布${axis}（${size}）必须为正整数。` });
+      issues.push({ level: 'error', message: translateCore(locale, 'regional.dimension', axis, size) });
     } else if (size % LATENT_ALIGNMENT !== 0) {
       issues.push({
         level: 'warning',
-        message: english ? `ComfyUI latent areas align to 8 pixels. Canvas ${axis} (${size}) leaves unused edge pixels.`
-          : `ComfyUI latent 区域通常按 8 像素对齐，当前画布${axis}（${size}）会剩余边缘像素。`,
+        message: translateCore(locale, 'regional.alignment', axis, size),
       });
     }
   }
@@ -65,29 +64,23 @@ export function validateForRegionalLayout(doc: AtelierBoardDocument, locale?: Bo
     const elementId = element.id;
     const label = element.label.trim() || elementId;
     if (element.strength !== undefined && !isValidRegionStrength(element.strength)) {
-      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" strength must be between 0.1 and 2.0.`
-        : `区域「${label}」的权重须在 0.1 ~ 2.0 范围内。` });
+      issues.push({ level: 'error', elementId, message: translateCore(locale, 'regional.strength', label) });
     }
     if (element.reference?.visible === false) continue;
     const { bounds: [x1, y1, x2, y2], rotation } = layoutBounds(element, doc.canvas);
     if (!element.bbox.every(Number.isFinite) || element.bbox[2] <= element.bbox[0] || element.bbox[3] <= element.bbox[1]) {
-      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" needs finite coordinates and a positive width and height.`
-        : `区域「${label}」为退化框，须使用有限坐标且宽高大于 0。` });
+      issues.push({ level: 'error', elementId, message: translateCore(locale, 'regional.coords', label) });
     }
     if (rotation ? !(x2 > x1 && y2 > y1) : Math.min(x1, x2) < 0 || Math.min(y1, y2) < 0 || Math.max(x1, x2) > width || Math.max(y1, y2) > height) {
-      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" extends outside the canvas [0..${width}, 0..${height}].`
-        : `区域「${label}」超出画布边界 [0..${width}, 0..${height}]。` });
+      issues.push({ level: 'error', elementId, message: translateCore(locale, 'regional.bounds', label, width, height) });
     } else if (rotation) {
-      issues.push({ level: 'warning', elementId, message: english ? `Region "${label}" is rotated ${rotation}°. Regional coordinates use its axis-aligned bounding box. The angle is retained in the semantic description.`
-        : `区域「${label}」旋转了 ${rotation}°，区域坐标已转为外接矩形，倾斜角度已保留在语义说明中。` });
+      issues.push({ level: 'warning', elementId, message: translateCore(locale, 'regional.rotation', label, rotation) });
     }
     if (Math.min(width, height) > 0 && Math.min(width, height) < LATENT_ALIGNMENT) {
-      issues.push({ level: 'error', elementId, message: english ? `Region "${label}" requires a canvas of at least 8 × 8 pixels for alignment.`
-        : `区域「${label}」需要至少 8 × 8 像素的画布以生成对齐坐标。` });
+      issues.push({ level: 'error', elementId, message: translateCore(locale, 'regional.size', label) });
     }
     if (!element.caption.trim() && !element.text?.trim()) {
-      issues.push({ level: 'warning', elementId, message: english ? `Region "${label}" has neither a visual description nor text to render.`
-        : `区域「${label}」缺少外观描述与画面文字。` });
+      issues.push({ level: 'warning', elementId, message: translateCore(locale, 'regional.empty', label) });
     }
   }
   return issues;

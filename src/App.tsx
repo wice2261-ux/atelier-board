@@ -1,4 +1,5 @@
 import { LocaleProvider, useLocale } from './i18n/react';
+import { exportLocalePackTemplate, listLocalePacks, resolveRegisteredLocale } from './i18n';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react';
 import { Aperture, FolderOpen, Grid2X2, Redo2, Save, TriangleAlert, Undo2 } from 'lucide-react';
 import { ClipboardFileAdapter, downloadFile } from './adapters/clipboard-file';
@@ -36,6 +37,7 @@ import { Inspector, StudioActions, type UpdateDocument } from './ui/Inspector';
 import { ReferenceModal } from './ui/ReferenceModal';
 import { Sidebar } from './ui/Sidebar';
 import { TemplateModal } from './ui/TemplateModal';
+import { LocalePackModal } from './ui/LocalePackModal';
 import { LinterDrawer, visibleLints } from './ui/LinterDrawer';
 import { lintBoard } from './core/board-linter';
 import { compileComfyUiRegionalWorkflow, type ComfyAreaMode } from './core/comfyui-workflow';
@@ -207,14 +209,15 @@ export default function App() {
 }
 
 function Board() {
-  const { locale, setLocale, t } = useLocale();
+  const { locale, setLocale, t, availableLocales = listLocalePacks() } = useLocale();
   const translate = useRef(t);
   translate.current = t;
   useEffect(() => {
     function onMessage(event: MessageEvent) {
       if (event.origin !== window.location.origin || event.source !== window.parent || window.parent === window) return;
       const { type, lang } = event.data ?? {};
-      if (type === 'atelier-board:locale' && (lang === 'zh' || lang === 'en')) setLocale(lang);
+      const resolved = type === 'atelier-board:locale' ? resolveRegisteredLocale(lang) : undefined;
+      if (resolved) setLocale(resolved);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -259,6 +262,7 @@ function Board() {
     }, 'regional-options');
   }
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [localeModalOpen, setLocaleModalOpen] = useState(false);
   const [dismissedLints, setDismissedLints] = useState<string[]>([]);
   const [linterOpen, setLinterOpen] = useState(false);
   const [documentVersion, setDocumentVersion] = useState(0);
@@ -409,10 +413,10 @@ function Board() {
   const regional = regionalMode ? compileRegionalLayout(doc, { locale, includeVectors: includeVectorsInRegional }) : null;
   const comfyWorkflow = useMemo(() => regionalMode
     ? compileComfyUiRegionalWorkflow(doc, { mode: comfyAreaMode, locale, includeVectors: includeVectorsInRegional })
-    : null, [doc, comfyAreaMode, locale, regionalMode, includeVectorsInRegional]);
+    : null, [doc, comfyAreaMode, locale, regionalMode, includeVectorsInRegional, availableLocales]);
   const regionalVectorCount = useMemo(() => regionalMode
-    ? compileVectorPromptCues(doc, locale).injectedCount : 0, [doc, locale, regionalMode]);
-  const lints = useMemo(() => lintBoard(doc, locale), [doc, locale]);
+    ? compileVectorPromptCues(doc, locale).injectedCount : 0, [doc, locale, regionalMode, availableLocales]);
+  const lints = useMemo(() => lintBoard(doc, locale), [doc, locale, availableLocales]);
   const visibleDiagnostics = visibleLints(lints, dismissedLints);
   const hasLintWarning = visibleDiagnostics.some(issue => issue.level === 'warning');
   const showComfy = regionalMode && previewMode === 'comfyui';
@@ -435,7 +439,7 @@ function Board() {
 
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (dialog.current?.open || referenceEditor || historyOpen || templateOpen || event.isComposing) return;
+      if (dialog.current?.open || referenceEditor || historyOpen || templateOpen || localeModalOpen || event.isComposing) return;
       const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]')
         || document.activeElement?.closest('input,textarea,select,[contenteditable]');
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -459,7 +463,7 @@ function Board() {
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [draft, referenceEditor, historyOpen, templateOpen, navigateHistory, tool]);
+  }, [draft, referenceEditor, historyOpen, templateOpen, localeModalOpen, navigateHistory, tool]);
 
   const showGhostDraft = useCallback(() => {
     setGhostSettings(previous => ({ ghost: true, opacity: previous.opacity || 0.35 }));
@@ -719,13 +723,13 @@ function Board() {
       t('referencesAdded', loaded.length),
       images.length > available ? t('referenceLimitShort', MAX_REFERENCE_ASSETS) : '',
       results.length > loaded.length || files.length > images.length ? t('referencesSkipped') : '',
-    ].filter(Boolean).join(locale === 'en' ? '. ' : '，');
+    ].filter(Boolean).join(t('noticeSeparator'));
     notify(note);
-  }, [locale, notify, t, update]);
+  }, [notify, t, update]);
 
   useEffect(() => {
     function paste(event: ClipboardEvent) {
-      if (dialog.current?.open || referenceEditor || historyOpen || templateOpen) return;
+      if (dialog.current?.open || referenceEditor || historyOpen || templateOpen || localeModalOpen) return;
       const files = Array.from(event.clipboardData?.items ?? []).flatMap(item => {
         const file = item.type.startsWith('image/') ? item.getAsFile() : null;
         return file ? [file] : [];
@@ -739,7 +743,7 @@ function Board() {
     }
     window.addEventListener('paste', paste);
     return () => window.removeEventListener('paste', paste);
-  }, [addReferenceFiles, loadImage, referenceEditor, historyOpen, templateOpen]);
+  }, [addReferenceFiles, loadImage, referenceEditor, historyOpen, templateOpen, localeModalOpen]);
 
   function removeReference(id: string) {
     update(current => sanitizeBoardBoxReferences(removeReferenceAsset(current, id)));
@@ -1102,12 +1106,15 @@ function Board() {
             saveUiMode(mode);
           }}>{t(mode === 'simple' ? 'simpleView' : 'proView')}</button>)}
         </div>
-        <button className="top-btn" aria-label={t('switchLanguage')} title={t('switchLanguage')}
-          onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}>
-          <span lang="zh-CN" aria-current={locale === 'zh' ? 'true' : undefined}>{locale === 'zh' ? <strong>中</strong> : '中'}</span>
-          <span aria-hidden="true"> / </span>
-          <span lang="en" aria-current={locale === 'en' ? 'true' : undefined}>{locale === 'en' ? <strong>EN</strong> : 'EN'}</span>
-        </button>
+        <select className="lang-select" aria-label={t('switchLanguage')} title={t('switchLanguage')}
+          value={locale} onChange={event => {
+            const next = event.currentTarget.value;
+            if (next === '__manage__') setLocaleModalOpen(true);
+            else setLocale(next);
+          }}>
+          {availableLocales.map(pack => <option key={pack.locale} value={pack.locale}>{pack.nativeName}</option>)}
+          <option value="__manage__">+ {t('manageLocalePacks')}</option>
+        </select>
       </div>
     </header>
 
@@ -1358,6 +1365,13 @@ function Board() {
     </dialog>
     {templateOpen && <TemplateModal occupied={templateWouldReplaceContent(doc)}
       onClose={() => setTemplateOpen(false)} onApply={applyTemplate} />}
+    {localeModalOpen && <LocalePackModal onClose={() => setLocaleModalOpen(false)} notify={notify}
+      onDownloadTemplate={() => void run(async () => {
+        const template = exportLocalePackTemplate('en');
+        const blob = new Blob([JSON.stringify(template, null, 2)], { type: 'application/json' });
+        await (realtime.channel?.downloadFile ?? downloadFile)(blob, 'atelier-board-locale-template.json');
+        return t('localeTemplateDownloaded');
+      })} />}
     {historyOpen && <PromptHistoryModal critique={doc.critique} copyPrompt={copyPrompt}
       onClose={() => setHistoryOpen(false)} onRestore={entry => {
         update(current => restorePromptBaseline(current, entry));

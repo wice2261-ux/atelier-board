@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import { MAX_SKETCH_POINTS, clampPoint, describeSpatialPosition } from './schema';
 import type { BBoxXYXY, BoardLocale, BoardSketchStroke, CanvasSpec } from './schema';
 
@@ -131,15 +132,12 @@ export function sketchBounds(points: Point[]): BBoxXYXY {
   return [left, top, right, bottom];
 }
 
-const POSITIONS = {
-  zh: ['左上', '上方', '右上', '左侧', '中央', '右侧', '左下', '下方', '右下'],
-  en: ['top-left', 'top-center', 'top-right', 'center-left', 'center', 'center-right', 'bottom-left', 'bottom-center', 'bottom-right'],
-};
+const POSITIONS = ['sketch.position.0', 'sketch.position.1', 'sketch.position.2', 'sketch.position.3', 'sketch.position.4', 'sketch.position.5', 'sketch.position.6', 'sketch.position.7', 'sketch.position.8'] as const;
 
 function position([x, y]: Point, width: number, height: number, locale: BoardLocale): string {
   const col = Math.max(0, Math.min(2, Math.floor(3 * x / Math.max(1, width))));
   const row = Math.max(0, Math.min(2, Math.floor(3 * y / Math.max(1, height))));
-  return POSITIONS[locale][row * 3 + col];
+  return translateCore(locale, POSITIONS[row * 3 + col]);
 }
 
 function hasClosedPath(points: Point[], diagonal: number): boolean {
@@ -175,21 +173,20 @@ function describeCurve(points: Point[], diagonal: number): keyof typeof SHAPES {
 }
 
 const SHAPES = {
-  loop: { zh: '闭环圈选', en: 'closed loop' },
-  s: { zh: 'S 型双弯曲线', en: 'S-curve' },
-  arc: { zh: 'C 型弧线', en: 'curved arc' },
-  straight: { zh: '近似直线', en: 'near-straight path' },
-};
+  loop: 'sketch.loop',
+  s: 'sketch.s',
+  arc: 'sketch.arc',
+  straight: 'sketch.straight',
+} as const;
 
 export function describeSketchGeometry(stroke: BoardSketchStroke, width: number, height: number, locale: BoardLocale): string {
   const { points } = stroke;
-  if (points.length === 0) return locale === 'zh' ? '无笔画坐标' : 'No stroke coordinates';
+  if (points.length === 0) return translateCore(locale, 'sketch.empty');
   const bounds = sketchBounds(points);
   const diagonal = distance([bounds[0], bounds[1]], [bounds[2], bounds[3]]);
-  const shape = SHAPES[describeCurve(points, diagonal)][locale];
+  const shape = translateCore(locale, SHAPES[describeCurve(points, diagonal)]);
   const start = position(points[0], width, height, locale);
   const end = position(points[points.length - 1], width, height, locale);
   const coverage = describeSpatialPosition(bounds, width, height, locale);
-  return locale === 'zh' ? `${shape}，${start} → ${end}，覆盖${coverage}`
-    : `${shape}, ${start} → ${end}, spanning ${coverage}`;
+  return translateCore(locale, 'sketch.geometry', shape, start, end, coverage);
 }

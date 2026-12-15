@@ -74,7 +74,7 @@ it('全局徽标统计启用的相机和视平线、活跃色板、模型、语�
   expect(countGlobalAdvancedSettings({ ...doc, camera: { shotSize: 'auto', horizon: { enabled: false, y: 0.5 } }, palette: { swatches: [], key: 'auto' } })).toBe(0);
   expect(countGlobalAdvancedSettings({
     ...doc, camera: { shotSize: 'wide', horizon: { enabled: true, y: 0.4 } }, palette: { swatches: [], key: 'low-key' },
-    promptProfile: { targetModel: 'custom', customModel: 'Example', promptLanguage: 'en' }, outputIntent: 'regional-area',
+    promptProfile: { targetModel: 'custom', customModel: 'Example', promptLanguage: 'zh' }, outputIntent: 'regional-area',
   })).toBe(6);
 });
 

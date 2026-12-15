@@ -12,7 +12,7 @@ import { normalizeCamera, setHorizonEnabled } from './camera';
 import { FacingDial } from './FacingDial';
 import { sourceParameterLabels } from '../core/semantic-lens';
 import { useLocale } from '../i18n/react';
-import { TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, targetModelLabel, promptLanguageLabel, critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds, buildLayoutSnapshotPreview, type LayoutSnapshotPreview,
+import { DEFAULT_PROMPT_LANGUAGE, TARGET_MODEL_KEYS, PROMPT_LANGUAGE_KEYS, targetModelLabel, promptLanguageLabel, critiqueStrategyLabel, draftKindLabel, critiqueOpLabel, vectorKindLabel, vectorDepthLabel, referenceRoleLabel, REFERENCE_ROLE_LABELS, VECTOR_DEPTH_LABELS, VECTOR_KIND_LABELS, effectiveCritiqueStrategy, normalizeRotation, rotatedBBoxBounds, buildLayoutSnapshotPreview, type LayoutSnapshotPreview,
   type PromptProfile, type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CritiqueItem, type CritiqueSuggestion, suggestionSeverityLabel, type CritiqueSourceContext, type CritiqueStrategy,
   type DraftElement, type ReferenceAsset, type ReferenceClipBinding, type ReferenceRole, type VectorDepthHint, type VectorKind,
   CAMERA_ANGLE_KEYS, DOF_MODE_KEYS, LENS_FEEL_KEYS, LIGHT_QUALITY_KEYS, LIGHT_TEMP_COLORS, LIGHT_TEMP_KEYS,
@@ -314,13 +314,20 @@ export function Inspector({ doc, layer, item, suggestion, onAcceptSuggestion, on
   const supplied = source && (source.positivePrompt.trim() || source.negativePrompt?.trim() || parameters.length);
   const sourceStatus = supplied ? source.source : 'missing';
 
-  const promptProfile = doc.promptProfile ?? { targetModel: 'auto', promptLanguage: 'auto' };
+  const promptProfile = doc.promptProfile ?? { targetModel: 'auto', promptLanguage: DEFAULT_PROMPT_LANGUAGE };
 
   function changeProfile(patch: Partial<PromptProfile>, coalesceKey?: string) {
     update(current => {
-      const next: PromptProfile = { targetModel: 'auto', promptLanguage: 'auto', ...current.promptProfile, ...patch };
+      const next: PromptProfile = {
+        targetModel: 'auto',
+        promptLanguage: DEFAULT_PROMPT_LANGUAGE,
+        ...current.promptProfile,
+        ...patch,
+      };
       if (next.targetModel !== 'custom') next.customModel = undefined;
-      return { ...current, promptProfile: next.targetModel === 'auto' && next.promptLanguage === 'auto' ? undefined : next };
+      if (next.promptLanguage !== 'custom') next.customPromptLanguage = undefined;
+      const isAuto = next.targetModel === 'auto' && next.promptLanguage === 'auto';
+      return { ...current, promptProfile: isAuto ? undefined : next };
     }, coalesceKey);
   }
 
@@ -607,6 +614,11 @@ export function Inspector({ doc, layer, item, suggestion, onAcceptSuggestion, on
           onChange={event => changeProfile({ promptLanguage: event.target.value as PromptProfile['promptLanguage'] })}>
           {PROMPT_LANGUAGE_KEYS.map(value => <option key={value} value={value}>{promptLanguageLabel(value, locale)}</option>)}
         </select></Field>
+        {promptProfile.promptLanguage === 'custom' && <Field label={t('customPromptLanguage')}>
+          <input maxLength={80} placeholder={t('customPromptLanguagePlaceholder')}
+            value={promptProfile.customPromptLanguage ?? ''}
+            onChange={event => changeProfile({ customPromptLanguage: event.target.value }, 'promptProfile:customPromptLanguage')} />
+        </Field>}
         {draft ? <>
           <Field label={t('outputIntent')}><select value={doc.outputIntent} onChange={event => {
             const outputIntent = event.target.value as AtelierBoardDocument['outputIntent'];

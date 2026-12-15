@@ -19,14 +19,14 @@ function unzip(bytes: Buffer) {
   return entries;
 }
 
-it.each([false, true])('打包六项产物并核对双语安装说明与校验清单（含中文 README：%s）', (hasChineseReadme) => {
+it.each([false, true])('打包七项产物并核对双语安装说明、语言包与校验清单（含中文 README：%s）', (hasChineseReadme) => {
   const workTemp = resolve('work_temp');
   mkdirSync(workTemp, { recursive: true });
   const fixture = mkdtempSync(join(workTemp, 'pack-release-tests-'));
   const release = join(fixture, 'release');
   const dsh = 'plugins/dsh-atelier-board/';
   try {
-    for (const path of ['scripts/pack-release.mjs', 'package.json', 'LICENSE', 'README.md', 'docs', 'examples', dsh + 'package.json',
+    for (const path of ['scripts/pack-release.mjs', 'scripts/check-locale-pack.mjs', 'src/i18n/locales', 'package.json', 'LICENSE', 'README.md', 'docs', 'examples', dsh + 'package.json',
       dsh + 'cordis.patch.yml', dsh + 'assets', dsh + 'lib/client.js']) {
       const target = join(fixture, path);
       mkdirSync(dirname(target), { recursive: true });
@@ -50,7 +50,7 @@ it.each([false, true])('打包六项产物并核对双语安装说明与校验�
     execFileSync(process.execPath, [join(fixture, 'scripts/pack-release.mjs')], { cwd: fixture });
     expect(existsSync(join(release, 'atelier-board-harness-plugins'))).toBe(false);
     const zipNames = ['atelier-board', 'dsh-atelier-board', 'atelier-board-antigravity-plugin',
-      'atelier-board-claude-code-plugin', 'atelier-board-codex-plugin'].map(name => name + '-v' + version);
+      'atelier-board-claude-code-plugin', 'atelier-board-codex-plugin', 'atelier-board-locale-packs'].map(name => name + '-v' + version);
     const html = 'atelier-board-standalone-v' + version + '.html';
     const artifacts = [...zipNames.map(name => name + '.zip'), html].sort();
     expect(readdirSync(release).sort()).toEqual([...artifacts, ...zipNames, 'SHA256SUMS.txt'].sort());
@@ -71,12 +71,21 @@ it.each([false, true])('打包六项产物并核对双语安装说明与校验�
         for (const asset of ['demo-draft.gif', 'demo-critique.gif']) {
           expect(entries.get('docs/assets/' + asset)).toEqual(readFileSync(join(fixture, 'docs/assets', asset)));
         }
-        for (const path of ['docs/harness-setup.md', 'docs/harness-setup.zh-CN.md', 'docs/model-adaptation.md', 'docs/SKILL_TEMPLATE.md',
+        for (const path of ['docs/harness-setup.md', 'docs/harness-setup.zh-CN.md', 'docs/i18n-guide.md', 'docs/i18n-guide.zh-CN.md', 'docs/model-adaptation.md', 'docs/SKILL_TEMPLATE.md',
           'examples/claude-desktop/claude_desktop_config.json', 'examples/claude-code/.mcp.json',
           'examples/claude-code-plugin/.mcp.json', 'examples/codex/config.toml']) {
           expect(entries.has(path), path).toBe(true);
           if (path.startsWith('examples/')) expect(entries.get(path)?.toString()).toContain('--no-app-tools');
         }
+      } else if (name === zipNames[5]) {
+        expect(readme).toMatch(/## English Guide\n[\s\S]+\n## 简体中文指南\n/);
+        for (const file of ['locales/en.json', 'locales/zh.json', 'locales/ko.json', 'check-locale-pack.mjs', 'i18n-guide.md', 'i18n-guide.zh-CN.md', 'LICENSE']) {
+          expect(entries.has(file), file).toBe(true);
+        }
+        for (const [, link] of readme.matchAll(/\]\(\.\/([^\s)]+)\)/g)) {
+          expect(entries.has(link), link).toBe(true);
+        }
+        execFileSync(process.execPath, [join(release, name, 'check-locale-pack.mjs')], { cwd: join(release, name) });
       } else {
         expect(readme).toMatch(/## English Guide\n[\s\S]+\n## 简体中文指南\n/);
         expect(readme).not.toMatch(/npm (?:install|run build)/);

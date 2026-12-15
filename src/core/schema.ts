@@ -1,3 +1,6 @@
+import { translateCore, resolveRegisteredLocale, type CoreMessageKey } from '../i18n/registry';
+import { normalizeLocaleTag, type BoardLocale } from '../i18n/schema';
+
 /**
  * Atelier Board 结构层核心 Schema（零 DOM、零框架依赖）
  * 统一描述「前期构图草案 (Draft)」与「出图差异评审 (Critique)」两种画板状态。
@@ -12,7 +15,7 @@ export type BBoxYXYX = [number, number, number, number];
 /** 画板当前工作阶段 */
 export type BoardMode = 'draft' | 'critique';
 
-export type BoardLocale = 'zh' | 'en';
+export type { BoardLocale } from '../i18n/schema';
 
 export const PALETTE_KEY_KEYS = ['auto', 'high-key', 'mid-key', 'low-key', 'chiaroscuro'] as const;
 export const PALETTE_SATURATION_KEYS = ['auto', 'muted', 'natural', 'vibrant'] as const;
@@ -36,24 +39,15 @@ export interface BoardPalette {
 }
 
 export function paletteKeyLabel(key: PaletteKey, locale: BoardLocale): string {
-  return {
-    zh: { auto: '自动', 'high-key': '高调', 'mid-key': '中间调', 'low-key': '低调', chiaroscuro: '明暗对照' },
-    en: { auto: 'Auto', 'high-key': 'High key', 'mid-key': 'Mid key', 'low-key': 'Low key', chiaroscuro: 'Chiaroscuro' },
-  }[locale][key];
+  return translateCore(locale, `paletteKey.${key}`);
 }
 
 export function paletteSaturationLabel(sat: PaletteSaturation, locale: BoardLocale): string {
-  return {
-    zh: { auto: '自动', muted: '低饱和', natural: '自然饱和', vibrant: '高饱和' },
-    en: { auto: 'Auto', muted: 'Muted', natural: 'Natural', vibrant: 'Vibrant' },
-  }[locale][sat];
+  return translateCore(locale, `paletteSaturation.${sat}`);
 }
 
 export function paletteRoleLabel(role: PaletteRole, locale: BoardLocale): string {
-  return {
-    zh: { dominant: '主色', secondary: '辅色', accent: '点缀色' },
-    en: { dominant: 'Dominant', secondary: 'Secondary', accent: 'Accent' },
-  }[locale][role];
+  return translateCore(locale, `paletteRole.${role}`);
 }
 
 export function isValidSwatchWeight(value: unknown): value is number {
@@ -95,51 +89,20 @@ export interface CameraSpec {
   horizon?: HorizonSpec;
 }
 
-const SHOT_SIZE_LABELS = {
-  auto: { zh: '自动', en: 'Auto' },
-  ecu: { zh: '大特写', en: 'Extreme Close-up' },
-  closeup: { zh: '特写', en: 'Close-up' },
-  medium: { zh: '中景', en: 'Medium Shot' },
-  full: { zh: '全身景', en: 'Full Shot' },
-  wide: { zh: '远景', en: 'Wide Shot' },
-};
-
-const CAMERA_ANGLE_LABELS = {
-  auto: { zh: '自动', en: 'Auto' },
-  'worms-eye': { zh: '贴地仰视', en: "Worm’s-eye View" },
-  'low-angle': { zh: '低机位仰拍', en: 'Low Angle' },
-  'eye-level': { zh: '平视', en: 'Eye Level' },
-  'high-angle': { zh: '高机位俯拍', en: 'High Angle' },
-  'birds-eye': { zh: '鸟瞰', en: "Bird’s-eye View" },
-};
-
-const LENS_FEEL_LABELS = {
-  auto: { zh: '自动', en: 'Auto' },
-  wide: { zh: '广角', en: 'Wide Angle' },
-  standard: { zh: '标准', en: 'Standard' },
-  telephoto: { zh: '长焦', en: 'Telephoto' },
-};
-
-const DOF_MODE_LABELS = {
-  auto: { zh: '自动', en: 'Auto' },
-  deep: { zh: '深景深', en: 'Deep Depth of Field' },
-  shallow: { zh: '浅景深', en: 'Shallow Depth of Field' },
-};
-
 export function shotSizeLabel(size: ShotSize, locale: BoardLocale): string {
-  return SHOT_SIZE_LABELS[size][locale];
+  return translateCore(locale, `shotSize.${size}`);
 }
 
 export function cameraAngleLabel(angle: CameraAngle, locale: BoardLocale): string {
-  return CAMERA_ANGLE_LABELS[angle][locale];
+  return translateCore(locale, `cameraAngle.${angle}`);
 }
 
 export function lensFeelLabel(lens: LensFeel, locale: BoardLocale): string {
-  return LENS_FEEL_LABELS[lens][locale];
+  return translateCore(locale, `lensFeel.${lens}`);
 }
 
 export function dofModeLabel(dof: DepthOfFieldMode, locale: BoardLocale): string {
-  return DOF_MODE_LABELS[dof][locale];
+  return translateCore(locale, `dofMode.${dof}`);
 }
 
 export function isValidUnitRatio(value: unknown): value is number {
@@ -164,30 +127,22 @@ export function normalizeFacingYaw(value: number | undefined): number | undefine
 
 export function describeFacingYaw(yaw: number, locale: BoardLocale): string {
   const angle = Math.abs(yaw);
-  const side = yaw < 0 ? 'left' : 'right';
-  const sideZh = yaw < 0 ? '左' : '右';
-  const approx = `(~${angle}°)`;
-  const approxZh = `（约 ${angle}°）`;
-  if (angle < 12) return locale === 'en' ? 'front view, facing camera directly (0°)' : '正对镜头';
-  if (angle < 33) return locale === 'en'
-    ? `slightly angled ${side} ${approx}, mostly front-facing` : `微微侧身朝${sideZh}${approxZh}`;
-  if (angle < 66) return locale === 'en'
-    ? `three-quarter view facing ${side} ${approx}` : `经典 3/4 侧面朝${sideZh}${approxZh}`;
-  if (angle < 113) return locale === 'en'
-    ? `side profile facing ${side} ${approx}` : `正侧面朝${sideZh}${approxZh}`;
-  if (angle < 156) return locale === 'en'
-    ? `three-quarter back view angled ${side} ${approx}` : `斜背影朝${sideZh}${approxZh}`;
-  return locale === 'en' ? 'full back view, facing away from camera (180°)' : '纯背影（180°）';
+  const side = translateCore(locale, yaw < 0 ? 'layout.left' : 'layout.right');
+  if (angle < 12) return translateCore(locale, 'layout.front');
+  if (angle < 33) return translateCore(locale, 'layout.slight', side, angle);
+  if (angle < 66) return translateCore(locale, 'layout.threeQuarter', side, angle);
+  if (angle < 113) return translateCore(locale, 'layout.side', side, angle);
+  if (angle < 156) return translateCore(locale, 'layout.turned', side, angle);
+  return translateCore(locale, 'layout.back');
 }
 
 export function facingYawShortLabel(yaw: number, locale: BoardLocale): string {
   const angle = Math.abs(yaw);
-  if (angle < 12) return locale === 'en' ? 'Front' : '正面';
-  if (angle >= 156) return locale === 'en' ? 'Back' : '背影';
-  if (locale === 'en') return `${angle}° ${yaw < 0 ? 'L' : 'R'}`;
-  const side = yaw < 0 ? '左' : '右';
-  const view = angle >= 113 ? '背' : angle >= 66 ? '侧' : '';
-  return `${side}${view}${angle}°`;
+  if (angle < 12) return translateCore(locale, 'layout.frontShort');
+  if (angle >= 156) return translateCore(locale, 'layout.backShort');
+  const side = yaw < 0 ? 'left' : 'right';
+  const view = angle >= 113 ? 'back' : angle >= 66 ? 'profile' : 'turn';
+  return translateCore(locale, `yaw.${view}.${side}`, angle);
 }
 
 export const SKETCH_KIND_KEYS = ['flow', 'contour'] as const;
@@ -205,8 +160,8 @@ export interface BoardSketchStroke {
 }
 
 export function sketchKindLabel(kind: SketchKind, locale: BoardLocale): string {
-  if (kind === 'flow') return locale === 'en' ? 'Flow Curve' : '引导动线';
-  return locale === 'en' ? 'Freehand Contour' : '自由轮廓';
+  if (kind === 'flow') return translateCore(locale, 'layout.flow');
+  return translateCore(locale, 'layout.contour');
 }
 
 export function isValidHexColor(value: unknown): value is string {
@@ -214,7 +169,10 @@ export function isValidHexColor(value: unknown): value is string {
 }
 
 export function resolveBoardLocale(locale?: unknown): BoardLocale {
-  return locale === 'en' ? 'en' : 'zh';
+  const registered = resolveRegisteredLocale(locale);
+  if (registered) return registered;
+  // 合法但当前环境未安装的外部语言标签回退至英文基准包，缺失或非法值保持历史默认中文。
+  return normalizeLocaleTag(locale) ? 'en' : 'zh';
 }
 
 /** 前期草案的输出意图：空间讨论、MOSS 精确版式或通用区域布局。 */
@@ -233,52 +191,29 @@ export function critiqueOpBadge(op: CritiqueOp): string {
 }
 
 export const TARGET_MODEL_KEYS = ['auto', 'flux', 'qwen-image', 'sdxl-illustrious', 'novelai', 'midjourney', 'custom'] as const;
-export const PROMPT_LANGUAGE_KEYS = ['auto', 'en', 'zh'] as const;
+export const PROMPT_LANGUAGE_KEYS = ['en', 'zh', 'auto', 'custom'] as const;
 export type TargetModelPreset = typeof TARGET_MODEL_KEYS[number];
+export const DEFAULT_PROMPT_LANGUAGE: PromptLanguagePreference = 'en';
 export type PromptLanguagePreference = typeof PROMPT_LANGUAGE_KEYS[number];
 
 export interface PromptProfile {
   targetModel: TargetModelPreset;
   customModel?: string;
   promptLanguage: PromptLanguagePreference;
+  customPromptLanguage?: string;
 }
 
-const TARGET_MODEL_LABELS: Record<TargetModelPreset, Record<BoardLocale, string>> = {
-  auto: { zh: '自动', en: 'Auto' },
-  flux: { zh: 'FLUX', en: 'FLUX' },
-  'qwen-image': { zh: 'Qwen-Image', en: 'Qwen-Image' },
-  'sdxl-illustrious': { zh: 'SDXL / Illustrious', en: 'SDXL / Illustrious' },
-  novelai: { zh: 'NovelAI', en: 'NovelAI' },
-  midjourney: { zh: 'Midjourney', en: 'Midjourney' },
-  custom: { zh: '自定义', en: 'Custom' },
-};
-
-const TARGET_MODEL_HINTS: Record<TargetModelPreset, Record<BoardLocale, string>> = {
-  auto: { zh: '沿用基底提示词的格式，或按任务选择。', en: 'Follow the base prompt format or choose one for the task.' },
-  flux: { zh: '使用自然语言描述主体、空间关系、光线和材质。', en: 'Use natural language to describe subjects, spatial relationships, lighting, and materials.' },
-  'qwen-image': { zh: '使用清晰的自然语言，可用中文或英文，需渲染的文字保留原文。', en: 'Use clear natural language in Chinese or English and preserve literal text to render.' },
-  'sdxl-illustrious': { zh: '按检查点选择自然语言或逗号分隔标签，Illustrious 可优先使用 Danbooru 标签。', en: 'Match the checkpoint with prose or comma-separated tags. Prefer Danbooru tags for Illustrious.' },
-  novelai: { zh: '优先使用逗号分隔标签，按模型版本设置强调与不需要的内容。', en: 'Prefer comma-separated tags and use emphasis and Undesired Content syntax supported by the model version.' },
-  midjourney: { zh: '使用简洁的画面描述，将适用的参数放在末尾。', en: 'Use a concise visual description and place applicable parameters at the end.' },
-  custom: { zh: '遵循自定义模型支持的提示词格式。', en: 'Follow the custom model’s supported prompt format.' },
-};
-
-const PROMPT_LANGUAGE_LABELS: Record<PromptLanguagePreference, Record<BoardLocale, string>> = {
-  auto: { zh: '自动', en: 'Auto' },
-  en: { zh: '英文', en: 'English' },
-  zh: { zh: '中文', en: 'Chinese' },
-};
-
 export function targetModelLabel(preset: TargetModelPreset, locale: BoardLocale, customModel?: string): string {
-  return (preset === 'custom' && customModel?.trim()) || TARGET_MODEL_LABELS[preset][locale];
+  return (preset === 'custom' && customModel?.trim()) || translateCore(locale, `targetModel.${preset}`);
 }
 
 export function targetModelSyntaxHint(preset: TargetModelPreset, locale: BoardLocale): string {
-  return TARGET_MODEL_HINTS[preset][locale];
+  return translateCore(locale, `targetModelHints.${preset}`);
 }
 
-export function promptLanguageLabel(language: PromptLanguagePreference, locale: BoardLocale): string {
-  return PROMPT_LANGUAGE_LABELS[language][locale];
+export function promptLanguageLabel(language: PromptLanguagePreference, locale: BoardLocale, customPromptLanguage?: string): string {
+  if (language === 'custom' && customPromptLanguage?.trim()) return customPromptLanguage.trim();
+  return translateCore(locale, `promptLanguage.${language}`);
 }
 
 export type CompositionGuide = 'none' | 'thirds' | 'diagonal' | 'golden';
@@ -305,27 +240,12 @@ export const LIGHT_TEMP_COLORS: Record<Exclude<LightTemp, 'auto'>, string> = {
   neon: '#F075E4',
 };
 
-const LIGHT_TEMP_LABELS = {
-  auto: { zh: '自动', en: 'Auto' },
-  warm: { zh: '暖金', en: 'Warm Gold' },
-  neutral: { zh: '中性白', en: 'Neutral White' },
-  cool: { zh: '冷青', en: 'Cool Cyan' },
-  neon: { zh: '霓虹紫粉', en: 'Neon Magenta' },
-};
-
-const LIGHT_QUALITY_LABELS = {
-  auto: { zh: '自动', en: 'Auto' },
-  soft: { zh: '柔光', en: 'Soft Light' },
-  hard: { zh: '硬光', en: 'Hard Light' },
-  rim: { zh: '轮廓光', en: 'Rim Light' },
-};
-
 export function lightTempLabel(temp: LightTemp, locale: BoardLocale): string {
-  return LIGHT_TEMP_LABELS[temp][locale];
+  return translateCore(locale, `lightTemp.${temp}`);
 }
 
 export function lightQualityLabel(quality: LightQuality, locale: BoardLocale): string {
-  return LIGHT_QUALITY_LABELS[quality][locale];
+  return translateCore(locale, `lightQuality.${quality}`);
 }
 
 export const VECTOR_KIND_LABELS: Record<VectorKind, string> = {
@@ -361,23 +281,23 @@ export interface BoardVector {
 export type ReferenceRole = 'none' | 'background' | 'character' | 'outfit' | 'lighting' | 'style' | 'pose';
 
 export const REFERENCE_ROLE_LABELS: Record<ReferenceRole, string> = {
-  none: '无（自定义）',
-  background: '背景 / 场景',
-  character: '角色 / 主体',
-  outfit: '服装 / 道具',
-  lighting: '打光 / 光影',
-  style: '风格 / 色调',
-  pose: '构图 / 姿势',
+  none: translateCore('zh', 'referenceRole.none'),
+  background: translateCore('zh', 'referenceRole.background'),
+  character: translateCore('zh', 'referenceRole.character'),
+  outfit: translateCore('zh', 'referenceRole.outfit'),
+  lighting: translateCore('zh', 'referenceRole.lighting'),
+  style: translateCore('zh', 'referenceRole.style'),
+  pose: translateCore('zh', 'referenceRole.pose'),
 };
 
 export const REFERENCE_ROLE_SHORT_LABELS: Record<ReferenceRole, string> = {
-  none: '无',
-  background: '背景',
-  character: '角色',
-  outfit: '服装',
-  lighting: '打光',
-  style: '风格',
-  pose: '姿势',
+  none: translateCore('zh', 'referenceRoleShort.none'),
+  background: translateCore('zh', 'referenceRoleShort.background'),
+  character: translateCore('zh', 'referenceRoleShort.character'),
+  outfit: translateCore('zh', 'referenceRoleShort.outfit'),
+  lighting: translateCore('zh', 'referenceRoleShort.lighting'),
+  style: translateCore('zh', 'referenceRoleShort.style'),
+  pose: translateCore('zh', 'referenceRoleShort.pose'),
 };
 
 export const MAX_REFERENCE_ASSETS = 6;
@@ -428,9 +348,9 @@ export function nextReferenceCode(existing: ReferenceAsset[]): string {
 export type CritiqueStatus = 'open' | 'resolved';
 
 export const CRITIQUE_STRATEGY_LABELS = {
-  incremental: '增量改稿',
-  'reference-remix': '参考改创',
-  'iterative-restore': '迭代复原',
+  incremental: translateCore('zh', 'critiqueStrategy.incremental'),
+  'reference-remix': translateCore('zh', 'critiqueStrategy.reference-remix'),
+  'iterative-restore': translateCore('zh', 'critiqueStrategy.iterative-restore'),
 } as const;
 
 export type CritiqueStrategy = keyof typeof CRITIQUE_STRATEGY_LABELS;
@@ -525,10 +445,7 @@ export interface CritiqueSuggestion {
 }
 
 export function suggestionSeverityLabel(severity: SuggestionSeverity, locale: BoardLocale): string {
-  return {
-    zh: { high: '高', medium: '中', low: '低' },
-    en: { high: 'High', medium: 'Medium', low: 'Low' },
-  }[locale][severity];
+  return translateCore(locale, `suggestionSeverity.${severity}`);
 }
 
 export interface CritiqueSourceLora {
@@ -737,15 +654,14 @@ export function buildLayoutSnapshotPreview(doc: AtelierBoardDocument, layoutRevi
 }
 
 export function summarizeLayoutDiff(older: LayoutSnapshotPreview, current: LayoutSnapshotPreview, locale: BoardLocale): string {
-  const english = locale === 'en';
   const parts: string[] = [];
   if (older.mode !== current.mode) {
-    const modes = english ? { draft: 'Draft', critique: 'Critique' } : { draft: '草案', critique: '评审' };
-    parts.push(`${english ? 'Mode' : '模式'} ${modes[older.mode]} → ${modes[current.mode]}`);
+    const modes = { draft: translateCore(locale, 'layout.draft'), critique: translateCore(locale, 'layout.critique') };
+    parts.push(`${translateCore(locale, 'layout.mode')} ${modes[older.mode]} → ${modes[current.mode]}`);
   }
   const size = ({ width, height }: LayoutSnapshotPreview['canvas']) => `${width}×${height}`;
   if (size(older.canvas) !== size(current.canvas)) {
-    parts.push(`${english ? 'Canvas' : '画布'} ${size(older.canvas)} → ${size(current.canvas)}`);
+    parts.push(`${translateCore(locale, 'layout.canvas')} ${size(older.canvas)} → ${size(current.canvas)}`);
   }
   const previous = new Map(older.boxes.map(box => [box.id, box]));
   let added = 0;
@@ -767,29 +683,29 @@ export function summarizeLayoutDiff(older: LayoutSnapshotPreview, current: Layou
       || !equalLayoutValues(box.targetBbox, before.targetBbox)) adjusted++;
   }
   if (moved) {
-    const label = moved.label.replace(/\s+/g, ' ').trim().slice(0, 48) || (english ? 'Box' : '框体');
+    const label = moved.label.replace(/\s+/g, ' ').trim().slice(0, 48) || (translateCore(locale, 'layout.box'));
     const direction = (delta: number, positive: string, negative: string) => {
       const pixels = Number(delta.toFixed(2)) || delta;
       const signed = `${pixels > 0 ? '+' : ''}${pixels}px`;
       const side = delta > 0 ? positive : negative;
-      return english ? `${signed} ${side}` : `向${side}移动 ${signed}`;
+      return translateCore(locale, 'layout.move', signed, side);
     };
     const movement = [
-      moved.dx && direction(moved.dx, english ? 'right' : '右', english ? 'left' : '左'),
-      moved.dy && direction(moved.dy, english ? 'down' : '下', english ? 'up' : '上'),
-    ].filter(Boolean).join(english ? ', ' : '、');
-    parts.push(english ? `Moved "${label}" ${movement}` : `“${label}” ${movement}`);
+      moved.dx && direction(moved.dx, translateCore(locale, 'layout.right'), translateCore(locale, 'layout.left')),
+      moved.dy && direction(moved.dy, translateCore(locale, 'layout.down'), translateCore(locale, 'layout.up')),
+    ].filter(Boolean).join(translateCore(locale, 'layout.separator'));
+    parts.push(translateCore(locale, 'layout.moved', label, movement));
   }
   const counts = [
-    [added, 'Added', '新增'], [previous.size, 'Removed', '移除'],
-    [resized, 'Resized', '缩放'], [adjusted, 'Adjusted', '调整'],
+    [added, 'Added'], [previous.size, 'Removed'],
+    [resized, 'Resized'], [adjusted, 'Adjusted'],
   ] as const;
-  for (const [count, en, zh] of counts) {
-    if (count) parts.push(english ? `${en} ${count} ${count === 1 ? 'box' : 'boxes'}` : `${zh} ${count} 个框`);
+  for (const [count, action] of counts) {
+    if (count) parts.push(translateCore(locale, `layout.${action}${count === 1 ? 'One' : ''}`, count));
   }
-  if (!equalLayoutValues(older.vectors ?? [], current.vectors ?? [])) parts.push(english ? 'Arrows changed' : '箭头有变动');
-  if (older.horizonY !== current.horizonY) parts.push(english ? 'Horizon changed' : '视平线有变动');
-  return parts.join(english ? ' · ' : '；') || (english ? 'Layout unchanged' : '构图无变化');
+  if (!equalLayoutValues(older.vectors ?? [], current.vectors ?? [])) parts.push(translateCore(locale, 'layout.arrows'));
+  if (older.horizonY !== current.horizonY) parts.push(translateCore(locale, 'layout.horizon'));
+  return parts.join(translateCore(locale, 'layout.join')) || (translateCore(locale, 'layout.unchanged'));
 }
 
 export function extractLayoutSnapshot(doc: AtelierBoardDocument) {
@@ -877,77 +793,49 @@ export interface CanvasPreset {
 }
 
 export const CANVAS_PRESETS: CanvasPreset[] = [
-  { id: 'portrait-2-3', name: '竖幅 2:3', ratio: '2:3', width: 1024, height: 1536, hint: '站立全身/半身/人物特写' },
-  { id: 'landscape-3-2', name: '横幅 3:2', ratio: '3:2', width: 1536, height: 1024, hint: '双人/环境/海报横版' },
-  { id: 'square-1-1', name: '方幅 1:1', ratio: '1:1', width: 1024, height: 1024, hint: '均衡构图/封面' },
-  { id: 'slim-9-16', name: '竖幅 9:16', ratio: '9:16', width: 864, height: 1536, hint: '纵向主体/上下留白海报' },
-  { id: 'wide-21-9', name: '超宽 21:9', ratio: '21:9', width: 1536, height: 656, hint: '电影感宽银幕/环境展开' },
+  { id: 'portrait-2-3', name: translateCore('zh', 'canvasPreset.portrait-2-3.name'), ratio: '2:3', width: 1024, height: 1536, hint: translateCore('zh', 'canvasPreset.portrait-2-3.hint') },
+  { id: 'landscape-3-2', name: translateCore('zh', 'canvasPreset.landscape-3-2.name'), ratio: '3:2', width: 1536, height: 1024, hint: translateCore('zh', 'canvasPreset.landscape-3-2.hint') },
+  { id: 'square-1-1', name: translateCore('zh', 'canvasPreset.square-1-1.name'), ratio: '1:1', width: 1024, height: 1024, hint: translateCore('zh', 'canvasPreset.square-1-1.hint') },
+  { id: 'slim-9-16', name: translateCore('zh', 'canvasPreset.slim-9-16.name'), ratio: '9:16', width: 864, height: 1536, hint: translateCore('zh', 'canvasPreset.slim-9-16.hint') },
+  { id: 'wide-21-9', name: translateCore('zh', 'canvasPreset.wide-21-9.name'), ratio: '21:9', width: 1536, height: 656, hint: translateCore('zh', 'canvasPreset.wide-21-9.hint') },
 ];
 
-const VECTOR_KIND_EN: Record<VectorKind, string> = { light: 'Key Light', gaze: 'Gaze', direction: 'Direction' };
-const VECTOR_KIND_ZH: Record<VectorKind, string> = { light: '主光', gaze: '视线', direction: '物体指向' };
-const VECTOR_DEPTH_EN: Record<VectorDepthHint, string> = {
-  neutral: 'Flat / Planar', 'toward-camera': 'Toward Camera', 'away-from-camera': 'Away from Camera',
-};
-const VECTOR_DEPTH_ZH: Record<VectorDepthHint, string> = {
-  neutral: '平面', 'toward-camera': '冲向镜头', 'away-from-camera': '远离镜头',
-};
-const REFERENCE_ROLE_EN: Record<ReferenceRole, string> = {
-  none: 'None (Custom)', background: 'Background / Scene', character: 'Character / Subject',
-  outfit: 'Outfit / Props', lighting: 'Lighting / Shadows', style: 'Style / Palette', pose: 'Pose / Framing',
-};
-const REFERENCE_ROLE_SHORT_EN: Record<ReferenceRole, string> = {
-  none: 'None', background: 'Background', character: 'Character', outfit: 'Outfit', lighting: 'Lighting', style: 'Style', pose: 'Pose',
-};
-const CRITIQUE_STRATEGY_EN: Record<CritiqueStrategy, string> = {
-  incremental: 'Incremental Edit', 'reference-remix': 'Reference Remix', 'iterative-restore': 'Iterative Restore',
-};
-const DRAFT_KIND_EN: Record<DraftElementKind, string> = { subject: 'Subject', region: 'Region', text: 'Text', foreground: 'Accent' };
-const DRAFT_KIND_ZH: Record<DraftElementKind, string> = { subject: '主体', region: '区域', text: '文字', foreground: '装饰' };
-const CRITIQUE_OP_EN: Record<CritiqueOp, string> = { fix: 'Fix', add: 'Add', move: 'Move', lock: 'Keep', remove: 'Remove' };
-const CRITIQUE_OP_ZH: Record<CritiqueOp, string> = { fix: '修正', add: '新增', move: '移动', lock: '保留', remove: '移除' };
-const CANVAS_PRESET_EN: Record<string, [name: string, hint: string]> = {
-  'portrait-2-3': ['Portrait 2:3', 'Full-body portraits, half-body shots, and close-ups'],
-  'landscape-3-2': ['Landscape 3:2', 'Pairs, environments, and landscape posters'],
-  'square-1-1': ['Square 1:1', 'Balanced compositions and covers'],
-  'slim-9-16': ['Portrait 9:16', 'Tall subjects and posters with space above and below'],
-  'wide-21-9': ['Ultrawide 21:9', 'Cinematic framing and wide environments'],
-};
-
 export function vectorKindLabel(kind: VectorKind, locale: BoardLocale): string {
-  return (locale === 'en' ? VECTOR_KIND_EN : VECTOR_KIND_ZH)[kind];
+  return translateCore(locale, `vectorKind.${kind}`);
 }
 
 export function vectorDepthLabel(depth: VectorDepthHint, locale: BoardLocale): string {
-  return (locale === 'en' ? VECTOR_DEPTH_EN : VECTOR_DEPTH_ZH)[depth];
+  return translateCore(locale, `vectorDepth.${depth}`);
 }
 
 export function referenceRoleLabel(role: ReferenceRole, locale: BoardLocale): string {
-  return (locale === 'en' ? REFERENCE_ROLE_EN : REFERENCE_ROLE_LABELS)[role];
+  return translateCore(locale, `referenceRole.${role}`);
 }
 
 export function referenceRoleShortLabel(role: ReferenceRole, locale: BoardLocale): string {
-  return (locale === 'en' ? REFERENCE_ROLE_SHORT_EN : REFERENCE_ROLE_SHORT_LABELS)[role];
+  return translateCore(locale, `referenceRoleShort.${role}`);
 }
 
 export function critiqueStrategyLabel(strategy: CritiqueStrategy, locale: BoardLocale): string {
-  return (locale === 'en' ? CRITIQUE_STRATEGY_EN : CRITIQUE_STRATEGY_LABELS)[strategy];
+  return translateCore(locale, `critiqueStrategy.${strategy}`);
 }
 
 export function draftKindLabel(kind: DraftElementKind, locale: BoardLocale): string {
-  return (locale === 'en' ? DRAFT_KIND_EN : DRAFT_KIND_ZH)[kind];
+  return translateCore(locale, `draftKind.${kind}`);
 }
 
 export function critiqueOpLabel(op: CritiqueOp, locale: BoardLocale): string {
-  return (locale === 'en' ? CRITIQUE_OP_EN : CRITIQUE_OP_ZH)[op];
+  return translateCore(locale, `critiqueOp.${op}`);
 }
 
 export function canvasPresetName(preset: CanvasPreset, locale: BoardLocale): string {
-  return locale === 'en' ? CANVAS_PRESET_EN[preset.id]?.[0] ?? preset.name : preset.name;
+  return CANVAS_PRESETS.some(item => item.id === preset.id)
+    ? translateCore(locale, `canvasPreset.${preset.id}.name` as CoreMessageKey) : preset.name;
 }
 
 export function canvasPresetHint(preset: CanvasPreset, locale: BoardLocale): string {
-  return locale === 'en' ? CANVAS_PRESET_EN[preset.id]?.[1] ?? preset.hint : preset.hint;
+  return CANVAS_PRESETS.some(item => item.id === preset.id)
+    ? translateCore(locale, `canvasPreset.${preset.id}.hint` as CoreMessageKey) : preset.hint;
 }
 
 /** 创建空白初始文档 */
@@ -1155,16 +1043,9 @@ export function getAreaRatio(bbox: BBoxXYXY, width: number, height: number): num
 function describePointPosition(point: BoardVector['from'], width: number, height: number, locale: BoardLocale): string {
   const x = point[0] / Math.max(1, width);
   const y = point[1] / Math.max(1, height);
-  if (locale === 'en') {
-    const horizontal = x < 0.36 ? 'left' : x > 0.64 ? 'right' : '';
-    const vertical = y < 0.36 ? 'top' : y > 0.64 ? 'bottom' : '';
-    return [vertical, horizontal].filter(Boolean).join('-') || 'center';
-  }
-  const horizontal = x < 0.36 ? '左' : x > 0.64 ? '右' : '';
-  const vertical = y < 0.36 ? '上' : y > 0.64 ? '下' : '';
-  if (!horizontal && !vertical) return '中央';
-  if (!horizontal) return `偏${vertical}居中`;
-  return `偏${horizontal}${vertical || '中部'}`;
+  const axis = (n: number) => n < 0.36 ? 0 : n > 0.64 ? 2 : 1;
+  const positions = ['point.0', 'point.1', 'point.2', 'point.3', 'point.4', 'point.5', 'point.6', 'point.7', 'point.8'] as const;
+  return translateCore(locale, positions[axis(y) * 3 + axis(x)]);
 }
 
 /** 将绝对坐标框转为直观的中文方位描述，供纯画面讨论语义透镜使用 */
@@ -1176,12 +1057,10 @@ export function describeSpatialPosition(bbox: BBoxXYXY, width: number, height: n
   const wPct = Math.round(((x2 - x1) / Math.max(1, width)) * 100);
   const hPct = Math.round(((y2 - y1) / Math.max(1, height)) * 100);
 
-  return locale === 'en' ? `${pos} (~${wPct}% width × ~${hPct}% height, ~${areaPct}% area)`
-    : `画面${pos}（宽约 ${wPct}% × 高约 ${hPct}%，面积占 ${areaPct}%）`;
+  return translateCore(locale, 'layout.spatial', pos, wPct, hPct, areaPct);
 }
 
-const VECTOR_DIRECTIONS = ['向右', '斜向右下', '向下', '斜向左下', '向左', '斜向左上', '向上', '斜向右上'];
-const VECTOR_DIRECTIONS_EN = ['right', 'down-right', 'down', 'down-left', 'left', 'up-left', 'up', 'up-right'];
+const VECTOR_DIRECTIONS = ['heading.0', 'heading.1', 'heading.2', 'heading.3', 'heading.4', 'heading.5', 'heading.6', 'heading.7'] as const;
 
 /** 描述箭头两端在画面中的位置、平面方向、跨度与纵深。 */
 export function describeVectorDirection(
@@ -1194,15 +1073,10 @@ export function describeVectorDirection(
   const dy = to[1] - from[1];
   const length = Math.hypot(dx, dy);
   const octant = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
-  const direction = length ? VECTOR_DIRECTIONS[(octant + 8) % 8] : '起止点重合';
+  const direction = translateCore(locale, length ? VECTOR_DIRECTIONS[(octant + 8) % 8] : 'heading.zero');
   const span = Math.round(length / Math.max(1, Math.hypot(width, height)) * 100);
-  if (locale === 'en') {
-    const direction = length ? VECTOR_DIRECTIONS_EN[(octant + 8) % 8] : 'coincident endpoints';
-    const depth = depthHint && depthHint !== 'neutral' ? ` · ${vectorDepthLabel(depthHint, locale).toLowerCase()}` : '';
-    return `from ${start} to ${end} (${direction}, ~${span}% span)${depth}`;
-  }
-  const depth = depthHint && depthHint !== 'neutral' ? `，纵深倾向：${VECTOR_DEPTH_LABELS[depthHint]}` : '';
-  return `从画面${start}指向${end}（${direction}，跨度约 ${span}%）${depth}`;
+  const depth = depthHint && depthHint !== 'neutral' ? translateCore(locale, `heading.${depthHint}`) : '';
+  return translateCore(locale, 'heading.path', start, end, direction, span, depth);
 }
 
 export const MAX_CANVAS_EDGE = 8192;
@@ -1214,10 +1088,8 @@ export function isValidCanvasSize(width: number, height: number): boolean {
     && width * height <= MAX_CANVAS_PIXELS;
 }
 
-export const CANVAS_SIZE_ERROR = '画幅宽高必须为正整数，边长不得超过 8192 像素，总像素不得超过 64 Mi 像素';
+export const CANVAS_SIZE_ERROR = canvasSizeError('zh');
 
 export function canvasSizeError(locale: BoardLocale): string {
-  return locale === 'en'
-    ? 'Canvas width and height must be positive integers, each at most 8192 pixels, with at most 64 Mi pixels total.'
-    : CANVAS_SIZE_ERROR;
+  return translateCore(locale, 'layout.sizeError');
 }

@@ -1,5 +1,7 @@
+import { MAX_CUSTOM_LOCALE_PACKS, MAX_LOCALE_PACK_BYTES, normalizeLocaleTag } from '../src/i18n/schema';
+import { registerLocalePack, translateCore } from '../src/i18n/registry';
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
+import { readdirSync, closeSync, fstatSync, openSync, readSync, constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -106,7 +108,8 @@ export const draftInput = z.object({
   promptProfile: z.object({
     targetModel: z.enum(TARGET_MODEL_KEYS).describe('Target image generation model syntax preset.'),
     customModel: z.string().max(120).optional().describe('Custom target model name when targetModel is set to custom.'),
-    promptLanguage: z.enum(PROMPT_LANGUAGE_KEYS).optional().describe('Preferred output language for generated image prompts.'),
+    promptLanguage: z.enum(PROMPT_LANGUAGE_KEYS).optional().describe('Preferred output language for generated image prompts (defaults to "en"; use "custom" with customPromptLanguage for any other language).'),
+    customPromptLanguage: z.string().max(80).optional().describe('Custom prompt output language when promptLanguage is set to custom (e.g., "Korean", "Japanese", "French").'),
   }).optional().describe('Optional target image model preset and prompt language preference.'),
   canvas: z.object({
     width: z.number().int().positive().max(MAX_CANVAS_EDGE, CANVAS_SIZE_ERROR).describe('Canvas width in pixels (must be a valid preset or multiple of 16).'),
@@ -217,9 +220,7 @@ function carryDraftAnnotations(current: AtelierBoardDocument, canvas: AtelierBoa
 
 function indexedDraftElement(elements: DraftElement[], index: number, field: string, locale: BoardLocale): DraftElement {
   const element = elements[index - 1];
-  if (!element) throw new Error(locale === 'en'
-    ? `${field} index ${index} is outside the draft element range (count: ${elements.length})`
-    : `${field} 索引 ${index} 超出草案元素范围（共 ${elements.length} 个元素）`);
+  if (!element) throw new Error(translateCore(locale, 'bridge.badIndex', field, index, elements.length));
   return element;
 }
 
@@ -252,7 +253,7 @@ export const agentPromptInput = z.object({
 
 export class RevisionConflict extends Error {
   constructor(readonly revision: number, locale: BoardLocale = 'zh') {
-    super(locale === 'en' ? `The board is now at revision ${revision}. Fetch the latest state and retry.` : `画板已更新到版本 ${revision}，请拉取最新状态后重试`);
+    super(translateCore(locale, 'bridge.revisionConflict', revision));
   }
 }
 
@@ -343,11 +344,11 @@ function decodePng(
   const png = Buffer.from(encoded, 'base64');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 === 1
     || (encoded.endsWith('=') && encoded.length % 4 !== 0) || !validatePngBuffer(png)) {
-    throw new Error(locale === 'en' ? `${label} must be a complete PNG with each side at most 16384 pixels` : label + '必须为完整的 PNG，且宽高不超过 16384 像素');
+    throw new Error(translateCore(locale, 'bridge.invalidPng', label));
   }
   if (expectedSize && (png.readUInt32BE(16) !== expectedSize.width || png.readUInt32BE(20) !== expectedSize.height)) {
     const size = `${expectedSize.width} × ${expectedSize.height}`;
-    throw new Error(locale === 'en' ? `${label} PNG dimensions must match the board (${size})` : `${label} PNG 尺寸必须与画板一致（${size}）`);
+    throw new Error(translateCore(locale, 'bridge.pngDimensions', label, size));
   }
   return png;
 }
@@ -387,6 +388,43 @@ export function isRegionalLayout(doc: AtelierBoardDocument) {
   return doc.mode === 'draft' && doc.outputIntent === 'regional-area';
 }
 
+export function loadExternalLocalePacks(dir = process.env.ATELIER_BOARD_LOCALE_DIR) {
+  if (!dir) return;
+  try {
+    if (!lstatSync(dir).isDirectory()) throw new Error('Expected a locale directory');
+    let count = 0;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      if (++count > MAX_CUSTOM_LOCALE_PACKS) break;
+      const path = join(dir, entry.name);
+      try {
+        const info = lstatSync(path);
+        if (!info.isFile() || info.size > MAX_LOCALE_PACK_BYTES) throw new Error('Invalid locale file or size');
+        const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        try {
+          const stat = fstatSync(fd);
+          if (!stat.isFile() || stat.size > MAX_LOCALE_PACK_BYTES) throw new Error('Locale file invalid or too large');
+          const buffer = Buffer.allocUnsafe(MAX_LOCALE_PACK_BYTES + 1);
+          let total = 0;
+          while (total < buffer.length) {
+            const bytesRead = readSync(fd, buffer, total, buffer.length - total, null);
+            if (!bytesRead) break;
+            total += bytesRead;
+          }
+          if (total > MAX_LOCALE_PACK_BYTES) throw new Error('Locale file too large');
+          registerLocalePack(JSON.parse(buffer.subarray(0, total).toString('utf8')));
+        } finally {
+          closeSync(fd);
+        }
+      } catch (error) {
+        console.warn('Cannot load locale pack', path, error);
+      }
+    }
+  } catch (error) {
+    console.warn('Cannot read locale directory', dir, error);
+  }
+}
+
 export class StateStore {
   readonly dataDir: string;
   readonly statePath: string;
@@ -406,6 +444,7 @@ export class StateStore {
   #listeners = new Set<(event: StateEvent) => void>();
 
   constructor(dataDir = resolveDefaultDataDir()) {
+    loadExternalLocalePacks();
     this.dataDir = resolve(dataDir);
     this.statePath = join(this.dataDir, 'atelier-state.json');
     this.contextPath = join(this.dataDir, 'atelier-context.md');
@@ -642,11 +681,11 @@ export class StateStore {
     const parsed = parseDocument(JSON.stringify(document), locale);
     return this.update(previous, parsed, input.source ?? source, {
       submitted: input.submitted,
-      png: input.annotatedPngBase64 === undefined ? undefined : decodePng(input.annotatedPngBase64, locale === 'en' ? 'Annotated image' : '标注图', locale),
+      png: input.annotatedPngBase64 === undefined ? undefined : decodePng(input.annotatedPngBase64, translateCore(locale, 'bridge.annotated'), locale),
       referenceSheetPng: input.referenceSheetPngBase64 === undefined ? undefined
-        : decodePng(input.referenceSheetPngBase64, locale === 'en' ? 'Reference collage' : '参考拼版', locale),
-      sketchControlPng: decodeControlPng(input.sketchControlPngBase64, locale === 'en' ? 'Clean sketch control map' : '纯净草图控制图', locale, parsed.canvas),
-      maskControlPng: decodeControlPng(input.maskControlPngBase64, locale === 'en' ? 'Clean mask map' : '纯净遮罩图', locale, parsed.canvas),
+        : decodePng(input.referenceSheetPngBase64, translateCore(locale, 'bridge.referenceSheet'), locale),
+      sketchControlPng: decodeControlPng(input.sketchControlPngBase64, translateCore(locale, 'bridge.sketch'), locale, parsed.canvas),
+      maskControlPng: decodeControlPng(input.maskControlPngBase64, translateCore(locale, 'bridge.mask'), locale, parsed.canvas),
       sketchControlOptions: input.sketchControlOptions,
       maskControlOptions: input.maskControlOptions,
     });
@@ -663,12 +702,9 @@ export class StateStore {
     if (!Object.values(draft).some(value => value !== undefined)) return previous;
     const currentLayoutRev = currentLayoutRevision(previous);
     const locale = resolveBoardLocale(current.locale);
-    const english = locale === 'en';
     input.elements?.forEach(({ bbox: [x1, y1, x2, y2], strength }, index) => {
-      if (x1 >= x2 || y1 >= y2) throw new Error(english ? `Element ${index + 1} must have x1 < x2 and y1 < y2` : `第 ${index + 1} 个元素的 bbox 必须满足 x1 < x2 且 y1 < y2`);
-      if (strength !== undefined && !isValidRegionStrength(strength)) throw new Error(english
-        ? `Element ${index + 1} strength must be between ${MIN_REGION_STRENGTH} and ${MAX_REGION_STRENGTH}`
-        : `第 ${index + 1} 个元素的区域强度须在 ${MIN_REGION_STRENGTH} 到 ${MAX_REGION_STRENGTH} 之间`);
+      if (x1 >= x2 || y1 >= y2) throw new Error(translateCore(locale, 'bridge.invalidBox', index + 1));
+      if (strength !== undefined && !isValidRegionStrength(strength)) throw new Error(translateCore(locale, 'bridge.invalidStrength', index + 1, MIN_REGION_STRENGTH, MAX_REGION_STRENGTH));
     });
     const fallbackCanvas = { ...current.canvas, ...input.canvas };
     if (!isValidCanvasSize(fallbackCanvas.width, fallbackCanvas.height)) throw new Error(canvasSizeError(locale));
@@ -685,6 +721,9 @@ export class StateStore {
       } satisfies DraftElement;
     }) ?? imported?.elements ?? current.draftElements;
     const profile = input.promptProfile;
+    const promptLanguage = profile?.promptLanguage ?? current.promptProfile?.promptLanguage ?? 'en';
+    const customPromptLanguage = promptLanguage === 'custom'
+      ? (profile?.customPromptLanguage ?? current.promptProfile?.customPromptLanguage)?.trim() : undefined;
     const customModel = profile?.targetModel === 'custom' ? profile.customModel?.trim() : undefined;
     const critiqueItems = scaleCritiqueItems(current.critique.items, current.canvas, canvas);
     const pendingSuggestions = draft.critiqueSuggestions === undefined
@@ -694,7 +733,8 @@ export class StateStore {
       mode,
       ...(profile && { promptProfile: {
         targetModel: profile.targetModel,
-        promptLanguage: profile.promptLanguage ?? current.promptProfile?.promptLanguage ?? 'auto',
+        promptLanguage,
+        ...(customPromptLanguage && { customPromptLanguage }),
         ...(customModel && { customModel }),
       } }),
       outputIntent: input.outputIntent ?? (imported ? 'moss-layout-json' : current.outputIntent),
@@ -727,9 +767,7 @@ export class StateStore {
       const suggestions = input.critiqueSuggestions.map(({ bbox, targetBbox, rotation, targetRotation, comment = '', ...suggestion }, index) => {
         function checkedBox(box: number[] | undefined, field: string): BBoxXYXY {
           if (!box || box.length !== 4 || !isBBoxWithinCanvas(box as BBoxXYXY, suggestionCanvas)) {
-            throw new Error(english
-              ? `Suggestion ${index + 1} requires ${field} fully inside the ${suggestionCanvas.width} × ${suggestionCanvas.height} canvas with x1 < x2 and y1 < y2`
-              : `第 ${index + 1} 条建议必须提供完全位于 ${suggestionCanvas.width} × ${suggestionCanvas.height} 画布内且满足 x1 < x2、y1 < y2 的 ${field}`);
+            throw new Error(translateCore(locale, 'bridge.invalidSuggestion', index + 1, field, suggestionCanvas.width, suggestionCanvas.height));
           }
           return box as BBoxXYXY;
         }
@@ -766,8 +804,7 @@ export class StateStore {
         const { point: from, anchor: fromAnchor } = endpoint(vector.from as BoardVector['from'], fromElementIndex, 'fromElementIndex');
         const { point: to, anchor: toAnchor } = endpoint(vector.to as BoardVector['to'], toElementIndex, 'toElementIndex');
         if (from[0] === to[0] && from[1] === to[1]) {
-          throw new Error(english ? `Arrow ${index + 1} must have distinct endpoints after resolving anchors`
-            : `第 ${index + 1} 个矢量箭头解析锚点后，起点与终点不能重合`);
+          throw new Error(translateCore(locale, 'bridge.invalidArrow', index + 1));
         }
         return {
           id: createId('vector'), label, kind, comment, depthHint, from, to,
@@ -786,8 +823,7 @@ export class StateStore {
         const simplified = simplifySketchPoints(clamped, 4, MAX_SKETCH_POINTS);
         const [first] = simplified;
         if (!simplified.some(([x, y]) => x !== first[0] || y !== first[1])) {
-          throw new Error(english ? `Sketch ${index + 1} must contain at least two distinct points on the canvas`
-            : `第 ${index + 1} 条草图笔画须在画布内包含至少两个不同的点`);
+          throw new Error(translateCore(locale, 'bridge.invalidSketch', index + 1));
         }
         return { id: createId('sketch'), kind, label, comment, color, points: simplified };
       });
@@ -889,7 +925,8 @@ export class StateStore {
     const changedImage = document.critique.imageDataUrl !== previous.critique.imageDataUrl;
     const changedComparisonImage = document.mode === 'critique' && document.critique.targetImageDataUrl && changedImage;
     const changedReferences = !isDeepStrictEqual(document.references ?? [], previous.references ?? []);
-    const changedLocale = locale !== resolveBoardLocale(previous.locale);
+    const changedLocale = locale !== resolveBoardLocale(previous.locale)
+      || normalizeLocaleTag(document.locale) !== normalizeLocaleTag(previous.locale);
     const changedMode = document.mode !== previous.mode;
     const changedSketch = !isDeepStrictEqual(document.canvas, previous.canvas)
       || !isDeepStrictEqual(document.sketches ?? [], previous.sketches ?? []);
@@ -948,7 +985,7 @@ export class StateStore {
     next.targetImagePath = target ? this.targetPath : undefined;
     next.agentPromptNote = Object.hasOwn(options, 'agentPromptNote') ? options.agentPromptNote : base.agentPromptNote;
     const targetPng = target && (target !== previous.critique.targetImageDataUrl || !isRegularFile(this.targetPath))
-      ? decodePng(target, locale === 'en' ? 'Restoration target image' : '复原目标图', locale) : undefined;
+      ? decodePng(target, translateCore(locale, 'bridge.target'), locale) : undefined;
     this.withWriteLock(() => {
       // 锁内直接读取磁盘版本，避免依赖毫秒时间戳判断并发写入。
       const raw = readFileSync(this.statePath, 'utf8');

@@ -3,6 +3,7 @@ import { diffPromptParameters, diffPromptText } from '../core/prompt-diff';
 import { sourceParameterLabels } from '../core/semantic-lens';
 import type { CritiqueSession, CritiqueSourceContext, PromptHistoryEntry } from '../core/schema';
 import { useLocale } from '../i18n/react';
+import { getLocalePack } from '../i18n';
 import { Field } from './Inspector';
 import { promptSourceMessage } from './prompt-baseline';
 
@@ -85,9 +86,12 @@ export function PromptHistoryModal({ critique, copyPrompt, onClose, onRestore }:
               <span className="history-entry-meta">
                 <strong>R{snapshot.round}</strong>
                 <span className="source-badge" data-source={snapshot.source}>{t(promptSourceMessage[snapshot.source])}</span>
-                <time dateTime={snapshot.createdAt}>{new Date(snapshot.createdAt).toLocaleTimeString(locale, {
-                  hour: '2-digit', minute: '2-digit', second: '2-digit',
-                })}</time>
+                <time dateTime={snapshot.createdAt}>{(() => {
+                  const date = new Date(snapshot.createdAt);
+                  const formatLocale = getLocalePack(locale)?.htmlLang ?? locale;
+                  try { return date.toLocaleTimeString(formatLocale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+                  catch { return date.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+                })()}</time>
               </span>
               {(snapshot.note || snapshot.imageName) && <span>{snapshot.note || snapshot.imageName}</span>}
               {preview && <span className="muted">{preview}</span>}
@@ -101,7 +105,12 @@ export function PromptHistoryModal({ critique, copyPrompt, onClose, onRestore }:
               <option value="current">{t('currentBaseline')}</option>
               {history.filter(candidate => candidate.id !== entry.id).reverse().map(candidate =>
                 <option key={candidate.id} value={`entry:${candidate.id}`}>
-                  R{candidate.round} · {new Date(candidate.createdAt).toLocaleString(locale)}
+                  R{candidate.round} · {(() => {
+                    const date = new Date(candidate.createdAt);
+                    const formatLocale = getLocalePack(locale)?.htmlLang ?? locale;
+                    try { return date.toLocaleString(formatLocale); }
+                    catch { return date.toLocaleString('en'); }
+                  })()}
                 </option>)}
             </select>
           </Field>

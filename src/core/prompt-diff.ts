@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import { areSamePromptLoras } from './prompt-history';
 import type { BoardLocale, PromptHistoryEntry } from './schema';
 
@@ -19,7 +20,7 @@ const MAX_LCS_PAIRS = 400_000;
 
 export function tokenizePrompt(text: string): string[] {
   // 汉字逐字对齐，英文标签中的下划线保留在词内。
-  return text.match(/\p{Script=Han}|\d+(?:\.\d+)?|[\p{Script=Latin}_][\p{Script=Latin}\p{M}\d_]*|\r\n|[^\S\r\n]+|[\s\S]/gu) ?? [];
+  return text.match(/\p{Script=Han}|[\p{Script=Hangul}]+|\d+(?:\.\d+)?|[\p{Script=Latin}_][\p{Script=Latin}\p{M}\d_]*|\r\n|[^\S\r\n]+|[\s\S]/gu) ?? [];
 }
 
 function tokenizeClauses(text: string): string[] {
@@ -113,16 +114,16 @@ type PromptParameters = Partial<PromptHistoryEntry>;
 
 function formatSize({ width, height }: PromptParameters, locale: BoardLocale): string | undefined {
   if (width !== undefined && height !== undefined) return `${width} × ${height}`;
-  if (width !== undefined) return `${locale === 'en' ? 'width' : '宽'} ${width}`;
-  if (height !== undefined) return `${locale === 'en' ? 'height' : '高'} ${height}`;
+  if (width !== undefined) return `${translateCore(locale, 'diff.width')} ${width}`;
+  if (height !== undefined) return `${translateCore(locale, 'diff.height')} ${height}`;
 }
 
 function formatLoras(loras: PromptParameters['loras'], locale: BoardLocale): string | undefined {
   if (!loras?.length) return undefined;
-  const separator = locale === 'en' ? ', ' : '、';
+  const separator = translateCore(locale, 'diff.separator');
   return loras.map(({ name, strengthModel, strengthClip }) => {
     const weights = [];
-    if (strengthModel !== undefined) weights.push(`${locale === 'en' ? 'Model' : '模型'} ${strengthModel}`);
+    if (strengthModel !== undefined) weights.push(`${translateCore(locale, 'diff.model')} ${strengthModel}`);
     if (strengthClip !== undefined) weights.push(`CLIP ${strengthClip}`);
     return weights.length ? `${name} (${weights.join(separator)})` : name;
   }).join(separator);

@@ -63,7 +63,7 @@ it.runIf(process.env.ATELIER_BOARD_SMOKE_STDIO === '1').each([true, false])('打
   const client = new Client({ name: 'atelier-stdio-test', version: '1.0.0' });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [resolve('release', 'atelier-board-v' + version, 'server/dist/mcp-server.mjs'), '--http-port', '0', '--data-dir', fixture,
+    args: [process.env.ATELIER_BOARD_SMOKE_SERVER ?? resolve('release', 'atelier-board-v' + version, 'server/dist/mcp-server.mjs'), '--http-port', '0', '--data-dir', fixture,
       ...registerAppTools ? [] : ['--no-app-tools']],
   });
   try {
@@ -107,6 +107,16 @@ describe('画板 MCP 下行协议', () => {
     await client?.close();
     await server?.close();
     if (store) rmSync(store.dataDir, { recursive: true, force: true });
+  });
+
+  it('韩文画板可通过 MCP 写入自定义提示词语言', async () => {
+    store.sync({ document: { ...store.state.document, locale: 'ko' } }, 'test');
+    const promptProfile = { targetModel: 'auto', promptLanguage: 'custom', customPromptLanguage: '한국어' };
+    const result = await client.callTool({ name: 'push_draft_to_board', arguments: { promptProfile } });
+    expect(store.state.document).toMatchObject({ locale: 'ko', promptProfile });
+    expect(result.content).toMatchObject([{ type: 'text', text: expect.stringContaining('한국어') }]);
+    const files = await client.callTool({ name: 'get_board_state', arguments: {} });
+    expect(files.content).toMatchObject([{ type: 'text', text: expect.stringContaining('저장된 파일') }]);
   });
 
   it('通过 MCP 回写区域构图和中文提示词并返回历史条数', async () => {

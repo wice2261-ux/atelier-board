@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { translateCore } from '../src/i18n/registry';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
@@ -61,8 +62,7 @@ function boardSummary(state: BoardState, bridgeUrl?: string): CallToolResult {
   const context = buildSemanticContext(document);
   const locale = resolveBoardLocale(document.locale);
   const maxLength = 12_000;
-  const more = locale === 'en'
-    ? '…Call get_board_state for the full semantic context.' : '…完整语义稿可通过 get_board_state 获取。';
+  const more = translateCore(locale, 'bridge.more');
   const summary = context.length > maxLength
     ? `${context.slice(0, maxLength)}\n\n${more}`
     : context;
@@ -188,39 +188,37 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
       agentPromptNote, referenceSheetPngPath, referenceSheetStale,
       sketchControlPngPath, sketchControlPngStale, maskControlPngPath, maskControlPngStale } = state;
     const locale = resolveBoardLocale(document.locale);
-    const english = locale === 'en';
-    const t = (zh: string, en: string) => english ? en : zh;
-    const fileLine = (zh: string, en: string, path: string) => english ? `- ${en}: ${path}` : `- ${zh}：${path}`;
+    const fileLine = (label: string, path: string) => '- ' + label + translateCore(locale, 'bridge.colon') + path;
     const restoreTargetPath = document.mode === 'critique' && effectiveCritiqueStrategy(document.critique) === 'iterative-restore'
       ? targetImagePath : undefined;
     const referenceSheetPath = document.references?.length ? referenceSheetPngPath : undefined;
     const regionalFile = isRegionalLayout(document)
-      ? fileLine('通用区域 JSON', 'Regional Area JSON', store.regionalPath)
-        + (existsSync(store.regionalPath) ? '' : t('（尚未落盘，请查看区域校验结果）', ' (not written, see regional validation)'))
+      ? fileLine(translateCore(locale, 'bridge.regional'), store.regionalPath)
+        + (existsSync(store.regionalPath) ? '' : translateCore(locale, 'bridge.missingRegional'))
       : undefined;
     const files = [
-      fileLine('工程状态', 'Board project state', store.statePath),
-      fileLine('语义稿', 'Semantic context', store.contextPath),
-      ...(isMossLayout(document) ? [fileLine('MOSS 单行 JSON', 'MOSS single-line JSON', store.mossPath)
-        + (existsSync(store.mossPath) ? '' : t('（尚未落盘，请查看 MOSS 校验结果）', ' (not written, see MOSS validation)'))] : []),
+      fileLine(translateCore(locale, 'bridge.project'), store.statePath),
+      fileLine(translateCore(locale, 'bridge.semantic'), store.contextPath),
+      ...(isMossLayout(document) ? [fileLine(translateCore(locale, 'bridge.moss'), store.mossPath)
+        + (existsSync(store.mossPath) ? '' : translateCore(locale, 'bridge.missingMoss'))] : []),
       ...(regionalFile ? [regionalFile] : []),
       ...(regionalFile && existsSync(store.comfyWorkflowPath)
-        ? [fileLine('ComfyUI 原生区域工作流', 'Native ComfyUI Regional Workflow', store.comfyWorkflowPath)] : []),
-      ...(annotatedPngPath ? [fileLine('最近导出的标注图', 'Latest annotated image', annotatedPngPath)] : []),
-      ...(annotatedPngStale ? [t('- 注意：最近导出的标注图尚未反映最新坐标变更，请以最新语义坐标文本为准。', '- The latest annotated image is out of date. Use the coordinates in the semantic context.')] : []),
-      ...(restoreTargetPath ? [fileLine('复原目标图', 'Restoration target image', restoreTargetPath)] : []),
-      ...(referenceSheetPath ? [fileLine('多图参考拼版', 'Reference collage', referenceSheetPath)] : []),
-      ...(referenceSheetPath && referenceSheetStale ? [t('- 注意：最近导出的参考拼版尚未反映最新素材取用，请以参考取用清单为准。', '- The reference collage is out of date. Use the current reference checklist.')] : []),
-      ...(sketchControlPngPath ? [fileLine('纯净草图控制图（ControlNet）', 'Clean sketch control map (ControlNet)', sketchControlPngPath)] : []),
-      ...(sketchControlPngStale ? [t('- 纯净草图控制图已过时。', '- The clean sketch control map is out of date.')] : []),
-      ...(maskControlPngPath ? [fileLine('纯净遮罩图（Inpaint / Regional Mask）', 'Clean mask map (Inpaint / Regional Mask)', maskControlPngPath)] : []),
-      ...(maskControlPngStale ? [t('- 纯净遮罩图已过时。', '- The clean mask map is out of date.')] : []),
-      ...(agentPromptNote ? [fileLine('AI 回写备注', 'AI revision note', agentPromptNote)] : []),
-      ...(lastSubmittedAt ? [fileLine('最近提交', 'Last submitted', lastSubmittedAt)] : []),
+        ? [fileLine(translateCore(locale, 'bridge.workflow'), store.comfyWorkflowPath)] : []),
+      ...(annotatedPngPath ? [fileLine(translateCore(locale, 'bridge.latestAnnotated'), annotatedPngPath)] : []),
+      ...(annotatedPngStale ? [translateCore(locale, 'bridge.staleCoordinates')] : []),
+      ...(restoreTargetPath ? [fileLine(translateCore(locale, 'bridge.target'), restoreTargetPath)] : []),
+      ...(referenceSheetPath ? [fileLine(translateCore(locale, 'bridge.collage'), referenceSheetPath)] : []),
+      ...(referenceSheetPath && referenceSheetStale ? [translateCore(locale, 'bridge.staleReference')] : []),
+      ...(sketchControlPngPath ? [fileLine(translateCore(locale, 'bridge.sketchControl'), sketchControlPngPath)] : []),
+      ...(sketchControlPngStale ? [translateCore(locale, 'bridge.staleSketch')] : []),
+      ...(maskControlPngPath ? [fileLine(translateCore(locale, 'bridge.maskControl'), maskControlPngPath)] : []),
+      ...(maskControlPngStale ? [translateCore(locale, 'bridge.staleMask')] : []),
+      ...(agentPromptNote ? [fileLine(translateCore(locale, 'bridge.note'), agentPromptNote)] : []),
+      ...(lastSubmittedAt ? [fileLine(translateCore(locale, 'bridge.submitted'), lastSubmittedAt)] : []),
     ];
     const content: CallToolResult['content'] = [{
       type: 'text',
-      text: `${buildSemanticContext(document)}\n\n${translator(locale)('layoutRevision', layoutRevision)}\n\n### ${t(`落盘文件（版本 ${revision}）`, `Saved files (revision ${revision})`)}\n${files.join('\n')}`,
+      text: `${buildSemanticContext(document)}\n\n${translator(locale)('layoutRevision', layoutRevision)}\n\n### ${translateCore(locale, 'bridge.saved', revision)}\n${files.join('\n')}`,
     }];
     const maxImageBytes = 3 * 1024 * 1024;
     let remainingBytes = 5 * 1024 * 1024;
@@ -233,19 +231,18 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
           const limit = Math.min(maxImageBytes, remainingBytes);
           const size = (await file.stat()).size;
           if (size > limit) {
-            const reason = size > maxImageBytes ? t('单图 3 MiB 上限', '3 MiB per-image cap') : t('剩余总字节预算', 'remaining total byte budget');
-            content.push({ type: 'text', text: t(`${label}超出内联体积限制（${reason}），可按需读取磁盘文件：${path}`,
-              `${label} exceeds the inline size limit (${reason}). Read the file directly: ${path}`) });
+            const reason = size > maxImageBytes ? translateCore(locale, 'bridge.imageLimit') : translateCore(locale, 'bridge.byteLimit');
+            content.push({ type: 'text', text: translateCore(locale, 'bridge.oversize', label, reason, path) });
             return;
           }
           bytes = Buffer.alloc(size);
           let offset = 0;
           while (offset < size) {
             const { bytesRead } = await file.read(bytes, offset, size - offset, offset);
-            if (!bytesRead) throw new Error(t('文件读取期间发生变化', 'File changed while reading'));
+            if (!bytesRead) throw new Error(translateCore(locale, 'bridge.changed'));
             offset += bytesRead;
           }
-          if (!size || (await file.stat()).size !== size) throw new Error(t('文件为空或读取期间发生变化', 'File is empty or changed while reading'));
+          if (!size || (await file.stat()).size !== size) throw new Error(translateCore(locale, 'bridge.empty'));
         } finally {
           await file.close();
         }
@@ -253,21 +250,21 @@ export function createMcpServer(store: StateStore, htmlPath: string, bridgeUrl?:
         return { type: 'image', mimeType: 'image/png', data: bytes.toString('base64') };
       } catch (error) {
         const detail = (error as NodeJS.ErrnoException).code ?? (error as Error).message;
-        content.push({ type: 'text', text: t(`${label}读取失败（${detail}）：${path}`, `Could not read ${label} (${detail}): ${path}`) });
+        content.push({ type: 'text', text: translateCore(locale, 'bridge.readError', label, detail, path) });
       }
     }
     if (includeImage) {
-      const target = await imageBlock(restoreTargetPath, t('目标图', 'restoration target'));
-      const annotated = await imageBlock(annotatedPngPath, t('标注图', 'annotated image'));
-      const referenceSheet = await imageBlock(referenceSheetPath, t('多图参考拼版', 'reference collage'));
+      const target = await imageBlock(restoreTargetPath, translateCore(locale, 'bridge.targetLabel'));
+      const annotated = await imageBlock(annotatedPngPath, translateCore(locale, 'bridge.annotatedLabel'));
+      const referenceSheet = await imageBlock(referenceSheetPath, translateCore(locale, 'bridge.collageLabel'));
       const images = [
-        { image: target, label: t('目标复原原图', 'Original restoration target') },
-        { image: annotated, label: target ? (annotatedPngStale ? t('最近导出的带框标注图', 'Latest exported image with annotations') : t('本轮带框标注图', 'Annotated image for this round')) : t('主画布构图/拼贴标注图', 'Annotated main canvas') },
-        { image: referenceSheet, label: t('多图参考拼版', 'Reference collage') },
+        { image: target, label: translateCore(locale, 'bridge.originalTarget') },
+        { image: annotated, label: target ? (annotatedPngStale ? translateCore(locale, 'bridge.latestExport') : translateCore(locale, 'bridge.currentExport')) : translateCore(locale, 'bridge.mainCanvas') },
+        { image: referenceSheet, label: translateCore(locale, 'bridge.collage') },
       ].flatMap(({ image, label }) => image ? [{ image, label }] : []);
       if (target || referenceSheet) {
         content.push({ type: 'text', text: images.map(({ label }, index) =>
-          (images.length > 1 ? t(`图 ${index + 1}：`, `Image ${index + 1}: `) : '') + label + t('。', '.')).join(english ? ' ' : '') });
+          (images.length > 1 ? translateCore(locale, 'bridge.imageNumber', index + 1) : '') + label + translateCore(locale, 'bridge.period')).join(translateCore(locale, 'bridge.colon').endsWith(' ') ? ' ' : '') });
       }
       content.push(...images.map(({ image }) => image));
     }

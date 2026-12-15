@@ -1,9 +1,10 @@
+import { translateCore, type CoreMessageKey } from '../i18n/registry';
+import { localizedCopy } from './localized-copy';
 import {
   isValidHexColor, MAX_PALETTE_SWATCHES, type BoardLocale, type BoardPalette, type PaletteSwatch,
 } from './schema';
 
 type RGB = [number, number, number];
-type Localized = Record<BoardLocale, string>;
 
 export function normalizeHexColor(hex: string): string | undefined {
   return isValidHexColor(hex) ? hex.toUpperCase() : undefined;
@@ -14,16 +15,16 @@ export function hexToRgb(hex: string): RGB | undefined {
   return [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)) as RGB;
 }
 
-const hues: Localized[] = [
-  { zh: '红', en: 'red' }, { zh: '橙', en: 'orange' }, { zh: '黄', en: 'yellow' },
-  { zh: '黄绿', en: 'yellow-green' }, { zh: '绿', en: 'green' }, { zh: '青绿', en: 'teal' },
-  { zh: '青', en: 'cyan' }, { zh: '天蓝', en: 'sky blue' }, { zh: '靛蓝', en: 'indigo' },
-  { zh: '紫', en: 'violet' }, { zh: '品红', en: 'magenta' }, { zh: '玫红', en: 'rose' },
-];
-const neutralTones: Localized[] = [
-  { zh: '纯黑', en: 'pure black' }, { zh: '炭灰', en: 'charcoal gray' }, { zh: '中灰', en: 'medium gray' },
-  { zh: '浅灰', en: 'light gray' }, { zh: '纯白', en: 'pure white' },
-];
+const hues = [
+  'color.red', 'color.orange', 'color.yellow',
+  'color.yellow-green', 'color.green', 'color.teal',
+  'color.cyan', 'color.sky-blue', 'color.indigo',
+  'color.violet', 'color.magenta', 'color.rose',
+] as const;
+const neutralTones = [
+  'color.pure-black', 'color.charcoal-gray', 'color.medium-gray',
+  'color.light-gray', 'color.pure-white',
+] as const;
 
 export function describeHexColor(hex: string, locale: BoardLocale): string {
   const rgb = hexToRgb(hex);
@@ -37,21 +38,22 @@ export function describeHexColor(hex: string, locale: BoardLocale): string {
   const hue = delta === 0 ? 0 : (60 * (max === r ? (g - b) / delta
     : max === g ? 2 + (b - r) / delta : 4 + (r - g) / delta) + 360) % 360;
   if (lightness > 0.88 && hue >= 25 && hue <= 70 && delta > 0 && delta <= 0.16) {
-    return locale === 'zh' ? '米白' : 'off-white';
+    return translateCore(locale, 'color.offWhite');
   }
   if (lightness <= 0.025 || lightness >= 0.98 || saturation < 0.12) {
     const index = lightness <= 0.025 ? 0 : lightness < 0.3 ? 1 : lightness < 0.67 ? 2 : lightness < 0.98 ? 3 : 4;
-    return neutralTones[index][locale];
+    return translateCore(locale, neutralTones[index]);
   }
   const hueIndex = [16, 46, 76, 106, 151, 176, 196, 211, 256, 286, 316, 346].findIndex(end => hue < end);
-  const color = hues[Math.max(0, hueIndex)][locale];
-  const modifier = lightness < 0.32 ? { zh: '深', en: 'deep' }
-    : lightness > 0.74 ? { zh: '浅', en: 'light' }
-    : saturation < 0.38 ? { zh: '灰调', en: 'muted' }
-    : hue >= 16 && hue < 46 && saturation >= 0.65 ? { zh: '暖', en: 'warm' }
-    : saturation > 0.78 ? { zh: '鲜', en: 'vivid' } : { zh: '', en: '' };
-  if (locale === 'en') return [modifier.en, color].filter(Boolean).join(' ');
-  return modifier.zh + color + (color.endsWith('蓝') || (color === '橙' && modifier.zh === '暖') ? '' : '色');
+  const color = translateCore(locale, hues[Math.max(0, hueIndex)]);
+  const modifier = lightness < 0.32 ? 'color.deep'
+    : lightness > 0.74 ? 'color.light'
+    : saturation < 0.38 ? 'color.muted'
+    : hue >= 16 && hue < 46 && saturation >= 0.65 ? 'color.warm'
+    : saturation > 0.78 ? 'color.vivid' : '';
+  const compact = hueIndex === 7 || hueIndex === 8 || (hueIndex === 1 && modifier === 'color.warm');
+  return translateCore(locale, compact ? 'color.compact' : 'color.format',
+    modifier ? translateCore(locale, modifier) : '', color).trim();
 }
 
 function swatchRole(index: number, count: number): PaletteSwatch['role'] {
@@ -59,28 +61,28 @@ function swatchRole(index: number, count: number): PaletteSwatch['role'] {
   return count > 2 && index <= 2 ? 'secondary' : 'accent';
 }
 
-function preset(id: string, zh: string, en: string, key: BoardPalette['key'],
+function preset(id: string, nameKey: CoreMessageKey, key: BoardPalette['key'],
   saturation: BoardPalette['saturation'], colors: [string, number][]) {
   const swatches = colors.map(([hex, weight], index) => ({
     hex, weight, role: index === colors.length - 1 ? 'accent' as const : swatchRole(index, colors.length),
   }));
-  return { id, name: { zh, en }, palette: { key, saturation, swatches } };
+  return { id, name: localizedCopy(nameKey), palette: { key, saturation, swatches } };
 }
 
 export const PALETTE_PRESETS = [
-  preset('teal-orange', '青橙电影感', 'Cinematic Teal & Orange', 'low-key', 'natural',
+  preset('teal-orange', 'palettePreset.teal-orange', 'low-key', 'natural',
     [['#164A54', 55], ['#437983', 25], ['#ED8A4A', 20]]),
-  preset('morandi', '莫兰迪低饱和', 'Muted Morandi', 'mid-key', 'muted',
+  preset('morandi', 'palettePreset.morandi', 'mid-key', 'muted',
     [['#B7AA9F', 50], ['#8B9A90', 35], ['#A87979', 15]]),
-  preset('cyber-neon', '赛博霓虹', 'Cyber Neon', 'low-key', 'vibrant',
+  preset('cyber-neon', 'palettePreset.cyber-neon', 'low-key', 'vibrant',
     [['#19152F', 60], ['#00E5F2', 25], ['#F72BA1', 15]]),
-  preset('golden-dusk', '暖金黄昏', 'Golden Dusk', 'chiaroscuro', 'natural',
+  preset('golden-dusk', 'palettePreset.golden-dusk', 'chiaroscuro', 'natural',
     [['#353A59', 45], ['#C37B59', 35], ['#F7CC81', 20]]),
-  preset('ink-vermilion', '水墨朱砂', 'Ink & Vermilion', 'chiaroscuro', 'muted',
+  preset('ink-vermilion', 'palettePreset.ink-vermilion', 'chiaroscuro', 'muted',
     [['#EEE7DA', 60], ['#292929', 33], ['#B83D32', 7]]),
-  preset('airy-high-key', '清透高调', 'Airy High Key', 'high-key', 'natural',
+  preset('airy-high-key', 'palettePreset.airy-high-key', 'high-key', 'natural',
     [['#F9F6EF', 60], ['#CADDE6', 30], ['#EABFAF', 10]]),
-];
+] as const;
 
 interface ColorSample { rgb: RGB; count: number }
 

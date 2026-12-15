@@ -1,3 +1,4 @@
+import { normalizeLocaleTag } from '../i18n/schema';
 import { translator } from '../i18n';
 import { draftKinds } from '../canvas/geometry';
 import { normalizeHexColor } from '../core/palette';
@@ -112,6 +113,7 @@ function parseHistory(value: unknown, t: ReturnType<typeof translator>): PromptH
 function validPromptProfile(profile: Record<string, unknown>) {
   return TARGET_MODEL_KEYS.some(model => model === profile.targetModel)
     && PROMPT_LANGUAGE_KEYS.some(language => language === profile.promptLanguage)
+    && (profile.customPromptLanguage === undefined || (typeof profile.customPromptLanguage === 'string' && profile.customPromptLanguage.length <= 80))
     && (profile.customModel === undefined || (typeof profile.customModel === 'string' && profile.customModel.length <= 120));
 }
 
@@ -384,7 +386,7 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
   catch (error) { throw new Error(t('invalidJson'), { cause: error }); }
   const readRecord = (entry: unknown) => record(entry, t);
   const value = readRecord(parsed);
-  if (value.locale !== undefined && value.locale !== 'zh' && value.locale !== 'en') throw new Error(t('invalidLocale'));
+  if (value.locale !== undefined && !normalizeLocaleTag(value.locale)) throw new Error(t('invalidLocale'));
   const canvas = readRecord(value.canvas);
   const summary = readRecord(value.summary);
   const critique = readRecord(value.critique);
@@ -484,11 +486,12 @@ export function parseDocument(raw: string, locale: BoardLocale = 'zh'): AtelierB
     ...(item.reference !== undefined && { reference: cleanReferenceBinding(item.reference as ReferenceClipBinding) }),
   }));
   return {
-    ...pickFields(value, ['schemaVersion', 'locale', 'mode', 'outputIntent']),
+    ...(value.locale !== undefined && { locale: normalizeLocaleTag(value.locale) }),
+    ...pickFields(value, ['schemaVersion', 'mode', 'outputIntent']),
     ...(regionalOptions && { regionalOptions: pickFields(regionalOptions, ['areaMode', 'includeVectors']) }),
     canvas: pickFields(canvas, ['width', 'height', 'gridMultiple']),
     summary: pickFields(summary, ['meta', 'caption', 'visualFocus', 'feeling']),
-    ...(promptProfile && { promptProfile: pickFields(promptProfile, ['targetModel', 'customModel', 'promptLanguage']) }),
+    ...(promptProfile && { promptProfile: pickFields(promptProfile, ['targetModel', 'customModel', 'promptLanguage', 'customPromptLanguage']) }),
     vectors: cleanVectors, references, draftElements: cleanLayers,
     ...(palette !== undefined && { palette }),
     ...(camera !== undefined && { camera }), ...(sketches !== undefined && { sketches }),

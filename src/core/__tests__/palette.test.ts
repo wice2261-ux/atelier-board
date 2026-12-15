@@ -111,3 +111,8 @@ describe('色调盘', () => {
     },
   );
 });
+
+it('韩语色名与预设', () => {
+  expect(describeHexColor('#FF0000', 'ko')).toBe('선명한 빨간색');
+  expect(PALETTE_PRESETS.every(p => /[가-힣]/.test(p.name.ko))).toBe(true);
+});

@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import {
   openItems, resolveBoardLocale, rotatedBBoxBounds,
   type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, type CritiqueItem, type DraftElement,
@@ -20,19 +21,19 @@ export interface LintIssue {
 const MAX_PAIR_CHECKS = 2_000;
 const MAX_OVERLAP_ISSUES = 10;
 
-const rules: Record<LintCode, [LintLevel, string, string]> = {
-  'too-many-elements': ['tip', '可见元素超过 8 个，考虑合并视觉作用相近的元素。', 'More than eight elements are visible. Consider grouping elements with similar roles.'],
-  'text-box-crowded': ['warning', '文字框空间不足，考虑放大文字框或缩短文案。', 'This text box is crowded. Enlarge it or shorten its copy.'],
-  'empty-element-copy': ['tip', '为元素补充外观描述或画面文字。', 'Add a visual description or on-image text for this element.'],
-  'high-strength-overlap': ['warning', '两个高权重元素明显重叠，区域提示可能相互干扰。', 'Two high-strength elements overlap substantially. Their regional prompts may compete.'],
-  'heavy-subject-overlap': ['tip', '两个非容器元素大幅重叠，请确认遮挡关系。', 'Two non-container elements overlap heavily. Check which one should appear in front.'],
-  'regional-alignment': ['warning', '区域布局的画布宽高应为 8 像素的倍数。', 'Regional canvas width and height should be multiples of 8 pixels.'],
-  'regional-rotated-box': ['tip', '区域定位使用旋转框的轴对齐外接框。', 'Regional placement uses the axis-aligned bounds of the rotated box.'],
-  'critique-lock-conflict': ['warning', '修改框与保留框明显重叠，请确认需要保留的内容。', 'An edit overlaps a locked region. Clarify which content should be preserved.'],
-  'critique-move-tiny': ['warning', '目标框的移动和缩放幅度都很小，请确认目标位置。', 'The target box has very little movement or resizing. Check the intended placement.'],
-  'critique-remove-no-fill': ['tip', '说明移除对象后如何填补该区域。', 'Describe what should fill the area after removal.'],
-  'critique-empty-comment': ['tip', '说明希望修正或新增的内容。', 'Describe what should be fixed or added.'],
-  'critique-too-many-open': ['tip', '未解决条目超过 8 个，考虑分轮处理。', 'More than eight critique items are open. Consider handling them in rounds.'],
+const rules: Record<LintCode, LintLevel> = {
+  'too-many-elements': 'tip',
+  'text-box-crowded': 'warning',
+  'empty-element-copy': 'tip',
+  'high-strength-overlap': 'warning',
+  'heavy-subject-overlap': 'tip',
+  'regional-alignment': 'warning',
+  'regional-rotated-box': 'tip',
+  'critique-lock-conflict': 'warning',
+  'critique-move-tiny': 'warning',
+  'critique-remove-no-fill': 'tip',
+  'critique-empty-comment': 'tip',
+  'critique-too-many-open': 'tip',
 };
 
 function overlap(a: BBoxXYXY, b: BBoxXYXY): number {
@@ -63,10 +64,10 @@ function tinyMove(item: CritiqueItem, threshold: number): boolean {
 export function lintBoard(doc: AtelierBoardDocument, locale: BoardLocale = resolveBoardLocale(doc.locale)): LintIssue[] {
   const issues: LintIssue[] = [];
   const add = (code: LintCode, elementId?: string, pairId?: string) => {
-    const [level, zh, en] = rules[code];
+    const level = rules[code];
     const ids = pairId === undefined ? [elementId ?? 'board'] : [elementId!, pairId].sort();
     issues.push({ id: [code, ...ids.map(id => id.replaceAll('%', '%25').replaceAll(':', '%3A'))].join(':'), code, level,
-      ...(elementId !== undefined && { elementId }), message: locale === 'en' ? en : zh });
+      ...(elementId !== undefined && { elementId }), message: translateCore(locale, `lint.${code}`) });
   };
   const { width, height } = doc.canvas;
 

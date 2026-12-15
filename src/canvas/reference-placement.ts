@@ -1,4 +1,5 @@
-import { clampPoint, draftOrder, normalizeBBox, scalePoint, resolveBoardLocale, vectorKindLabel, VECTOR_KIND_LABELS, type AtelierBoardDocument, type BoardLocale, type BBoxXYXY, type BoardMode,
+import { translateCore } from '../i18n/registry';
+import { clampPoint, draftOrder, normalizeBBox, scalePoint, resolveBoardLocale, type AtelierBoardDocument, type BoardLocale, type BBoxXYXY, type BoardMode,
   type BoardVector, type CritiqueItem, type DraftElement, type ReferenceAsset, type ReferenceClipBinding,
   type ReferenceSourceVector } from '../core/schema';
 import { rotateAroundBoxCenter } from '../core/vector-anchors';
@@ -92,7 +93,7 @@ function referenceCanvasVector(
     from = scalePoint(reflect(source.from), sourceSize, canvasSize);
     to = scalePoint(reflect(source.to), sourceSize, canvasSize);
   }
-  return { ...source, id, label: `Ref ${asset.code} · ${locale === 'en' ? vectorKindLabel(source.kind, locale) : VECTOR_KIND_LABELS[source.kind]}`, comment: '', from, to };
+  return { ...source, id, label: `Ref ${asset.code} · ${translateCore(locale, `bridge.referenceVector.${source.kind}`)}`, comment: '', from, to };
 }
 
 export function applyReferenceSelection(

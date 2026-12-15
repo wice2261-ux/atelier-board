@@ -165,3 +165,7 @@ describe('评审体检', () => {
     expect(lintBoard(doc)).toMatchObject([{ id: 'critique-too-many-open:board', level: 'tip' }]);
   });
 });
+
+it('韩语诊断说明缺失的画面文案', () => {
+  expect(lintBoard(draft([layer('a', { caption: '' })]), 'ko')[0].message).toContain('요소의 외형');
+});

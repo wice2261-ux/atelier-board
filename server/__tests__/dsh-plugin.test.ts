@@ -73,7 +73,7 @@ describe('DeepSeek Harness 原生画板插件', () => {
         promptProfile: { type: 'object', required: ['targetModel'], properties: {
           targetModel: { type: 'string', enum: ['auto', 'flux', 'qwen-image', 'sdxl-illustrious', 'novelai', 'midjourney', 'custom'] },
           customModel: { type: 'string' },
-          promptLanguage: { type: 'string', enum: ['auto', 'en', 'zh'] },
+          promptLanguage: { type: 'string', enum: ['en', 'zh', 'auto', 'custom'] },
         } },
         camera: { properties: {
           shotSize: { type: 'string' }, angle: { type: 'string' }, lens: { type: 'string' }, dof: { type: 'string' },
@@ -451,6 +451,9 @@ describe('DeepSeek Harness 原生画板插件', () => {
     });
     const [[localeEvent, onLocale]] = localeOn.mock.calls;
     expect(localeEvent).toBe('locale/change');
+    onLocale({ active: 'ko-KR' });
+    expect(frame.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'atelier-board:locale', lang: 'ko-kr' }, origin);
+    frame.postMessage.mockClear();
     onLocale({ active: 'en' });
     expect(frame.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'atelier-board:locale', lang: 'en' }, origin);
     const [, onMessage] = window.addEventListener.mock.calls[0];

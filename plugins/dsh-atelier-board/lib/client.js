@@ -18,14 +18,18 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
-      let lang = /^en\b/i.test(window.navigator.language) ? 'en' : 'zh';
+      const primary = value => {
+        const tag = typeof value === 'string' ? value.trim().toLowerCase().replace(/_/g, '-') : '';
+        return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/.test(tag) ? tag : 'zh';
+      };
+      let lang = primary(window.navigator.language);
       const frames = new Set();
       const postLang = (frame) => frame.contentWindow?.postMessage(
         { type: 'atelier-board:locale', lang }, window.location.origin,
       );
       ctx.inject(['locale'], (localeCtx) => {
         const update = ({ active }) => {
-          lang = active === 'en' ? 'en' : 'zh';
+          lang = primary(active);
           frames.forEach(postLang);
         };
         update(localeCtx.locale.getSnapshot());
@@ -53,7 +57,7 @@ window.__ModuleLoader__.load({
               await ctx.uiWorkspace.startSession(undefined, { prompt });
               lastHandledRevision = revision;
             }).catch(error => {
-              console.error(lang === 'en' ? 'Atelier Board could not open the conversation draft' : 'Atelier Board 无法打开对话草稿', error);
+              console.error(lang === 'ko' ? 'Atelier Board에서 대화 초안을 열 수 없습니다' : lang === 'zh' ? 'Atelier Board 无法打开对话草稿' : 'Atelier Board could not open the conversation draft', error);
             });
             return pendingPromise;
           }

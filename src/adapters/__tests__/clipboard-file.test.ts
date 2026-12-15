@@ -264,7 +264,7 @@ describe('工程档案的语言', () => {
     expect(parseDocument(JSON.stringify(doc))).toEqual(doc);
   });
 
-  it.each([null, 'en-US', 'fr', 1])('拒绝非法语言 %s', locale => {
+  it.each([null, 'en--US', 'fr!', 1])('拒绝非法语言 %s', locale => {
     const raw = JSON.stringify({ ...createInitialDocument(), locale });
     expect(() => parseDocument(raw)).toThrow('工程语言必须为 zh 或 en');
     expect(() => parseDocument(raw, 'en')).toThrow('Project locale must be zh or en');
@@ -548,4 +548,15 @@ describe('工程档案的色调盘与待审建议', () => {
       Array.from({ length: 21 }, (_, i) => ({ ...suggestion, id: 'sug-' + i })),
     ]) expect(() => parse(suggestions)).toThrow();
   });
+});
+
+it('读取韩文和跨浏览器自定义语言工程并校验自定义提示词语言', () => {
+  const promptProfile = { targetModel: 'auto', promptLanguage: 'custom', customPromptLanguage: '한국어' };
+  for (const locale of ['ko', 'ja-jp']) {
+    const doc = { ...createInitialDocument(), locale, promptProfile };
+    expect(parseDocument(JSON.stringify(doc))).toMatchObject({ locale, promptProfile });
+    for (const customPromptLanguage of [1, 'a'.repeat(81)]) {
+      expect(() => parseDocument(JSON.stringify({ ...doc, promptProfile: { ...promptProfile, customPromptLanguage } }))).toThrow();
+    }
+  }
 });

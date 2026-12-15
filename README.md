@@ -51,10 +51,11 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
 
 ## Key Features
 
-### 1. Bilingual Runtime UI (`EN / 中文`) & `Simple / Pro` Progressive Disclosure
-- Single-bundle runtime internationalization with zero heavy dependencies: automatically follows `?lang=en|zh`, saved preference, host locale (e.g. DeepSeek Harness), or browser language, with a one-click **`中 / EN`** toggle in the top bar.
+### 1. Multilingual Runtime UI (`EN / 中文 / 한국어`) + Custom Locale Packs & `Simple / Pro` Progressive Disclosure
+- **Zero-dependency modular locale packs**: Ships with full **English (`en`)**, **Simplified Chinese (`zh`)**, and **Korean (`ko` / 한국어)** JSON packs (`?lang=en|zh|ko`, saved preference, host locale forwarding, or browser language), switchable via the compact top-bar language selector.
+- **Zero-rebuild custom languages**: Export the English JSON template or unpack `atelier-board-locale-packs-v0.5.1.zip`, translate any subset of strings (missing keys fall back safely to English), validate with `npm run i18n:check`, and import directly via **`+ Language Packs…`** in the top bar (or load server-side via `ATELIER_BOARD_LOCALE_DIR`). See [i18n-guide.md](./docs/i18n-guide.md).
 - **Simple / Pro view toggle (defaults to `Simple`)**: First-time and non-art creators start with a clean 4-entry workspace (**Boxes + Arrows + References + Submit**), with numeric coordinates, rotation, facing dial, horizon, sketch brushes, palette weights, and model presets neatly collapsed under **More controls** (with active-setting counters)—or click **Pro** in the top bar to expand everything at once.
-- Both UI labels, exported semantic Markdown, compiler diagnostics, and annotated PNG / reference-sheet badges adapt to your selected language, while saved project JSON stays 100% cross-language compatible.
+- UI labels, exported semantic Markdown, compiler diagnostics, and annotated PNG / reference-sheet badges adapt to your active locale, while saved project JSON stays 100% cross-language compatible.
 
 ### 2. Draft Layout Mode
 - **Spatial framing, free rotation & subject facing dial**: 4 element kinds (`Subject / Region / Text / Accent`), z-order controls, `LOCK` pins, 4 composition guides (`None / Rule of Thirds / Diagonal / Golden Ratio`), **free box rotation** (`-180°` to `180°` via canvas rotation handle with `Shift` 15° snapping, local-axis 8-handle resize, and off-canvas bleed support), and a **top-down Subject Facing Dial** (`-180°` to `180°` horizontal yaw with 6-tier semantic phrasing from front view / slightly angled / 3/4 view to profile / back view, combinable with `gaze` arrows for over-the-shoulder looks).
@@ -86,7 +87,7 @@ Atelier Board turns framing, lighting, multi-image references, and iterative ima
 - **Prompt write-back, stale-layout race protection & visual diff preview**: After finalizing a revised prompt (English, Chinese, or mixed), the agent calls `sync_prompt_to_board` to update the baseline, archive up to 30 lightweight text snapshots automatically, and refresh the MOSS Ghost Blueprint. If you moved boxes while the AI was writing from an older layout, Atelier Board preserves your newer placement (never overwriting boxes), shows a **side-by-side older vs. current layout SVG preview** (plus a one-click read-only **old-layout overlay** on the main canvas and concise movement summary) right inside the **Based on an older layout** banner, and lets you choose **Regenerate**, **Revert move**, or **Dismiss**.
 
 ### 5. 3 Built-in Output Dialects & Model Presets (Zero-Code Model Adaptation)
-- **Target model & prompt language presets**: Declare target model syntax (`Auto / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / Custom`) and preferred prompt language (`Auto / English / Simplified Chinese`) right in the board.
+- **Target model & prompt language presets**: Declare target model syntax (`Auto / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / Custom`) and preferred prompt output language (defaults to **English**, with `Simplified Chinese`, `Auto`, or **Custom** free-text input for any other language such as Korean, Japanese, or French) right in the board.
 - **Spatial Discussion (Markdown)**: High-signal spatial brief for natural-language models (FLUX / Qwen-Image / SD 3.5) and tag-based models (SDXL / Pony / Illustrious / NovelAI);
 - **MOSS-Image JSON**: Bidirectional `abs_centralized yxyx` single-line JSON compiler with 16px alignment validation and paste-to-import;
 - **Regional Area / ComfyUI (`atelier-regional-area/v1` + native workflow)**: Exports 8px latent-aligned `area_px_8`, percentage `area_pct`, per-region `strength` weights (`0.1–2.0`), 4-decimal `bbox_xyxy_norm`, and optional **vector semantic cues (`vector_cues`)**—automatically injecting anchored/global lighting, gaze, and direction cues into both the JSON and **100% native ComfyUI LiteGraph `.workflow.json`** (`CLIPTextEncode` → `ConditioningSetArea` / `ConditioningSetAreaPercentage` → `ConditioningCombine` + `EmptyLatentImage`, zero custom-node dependencies, toggleable in the export panel).
@@ -145,7 +146,7 @@ This builds:
 - `server/dist/mcp-server.mjs` — zero-dependency MCP Server + Local Bridge
 - `plugins/dsh-atelier-board/` — installable DeepSeek Harness native sidebar plugin
 
-Run `npm run pack:release` to assemble all 6 ready-to-distribute release bundles + `release/SHA256SUMS.txt`.
+Run `npm run pack:release` to assemble all 7 ready-to-distribute release bundles (including `atelier-board-locale-packs-v0.5.1.zip`) + `release/SHA256SUMS.txt`.
 
 ### 2. Connect Your Harness
 
@@ -174,6 +175,7 @@ Copy [docs/SKILL_TEMPLATE.md](./docs/SKILL_TEMPLATE.md) (or [中文版](./docs/S
 - [Universal Agent Workflow Skill Template (`SKILL_TEMPLATE.md`)](./docs/SKILL_TEMPLATE.md) · [简体中文](./docs/SKILL_TEMPLATE.zh-CN.md)
 - [Model Adaptation & Dialect Extension Guide (`model-adaptation.md`)](./docs/model-adaptation.md) · [简体中文](./docs/model-adaptation.zh-CN.md)
 - [Multi-Harness Setup Guide (`harness-setup.md`)](./docs/harness-setup.md) · [简体中文](./docs/harness-setup.zh-CN.md)
+- [Internationalization & Custom Locale Pack Guide (`i18n-guide.md`)](./docs/i18n-guide.md) · [简体中文](./docs/i18n-guide.zh-CN.md)
 
 ---
 

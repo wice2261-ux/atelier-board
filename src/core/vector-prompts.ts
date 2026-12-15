@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import {
   draftKindLabel, draftOrder, lightQualityLabel, lightTempLabel, resolveBoardLocale, vectorKindLabel,
   type AtelierBoardDocument, type BoardLocale, type BoardVector, type DraftElement,
@@ -16,23 +17,17 @@ interface VisibleElement {
   element: DraftElement;
 }
 
-const DIRECTIONS = {
-  en: ['right', 'down-right', 'down', 'down-left', 'left', 'up-left', 'up', 'up-right'],
-  zh: ['右', '右下', '下', '左下', '左', '左上', '上', '右上'],
-};
+const DIRECTIONS = ['cue.directions.0', 'cue.directions.1', 'cue.directions.2', 'cue.directions.3', 'cue.directions.4', 'cue.directions.5', 'cue.directions.6', 'cue.directions.7'] as const;
 
-const POSITIONS = {
-  en: ['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right'],
-  zh: ['左上方', '上方', '右上方', '左侧', '中央', '右侧', '左下方', '下方', '右下方'],
-};
+const POSITIONS = ['cue.positions.0', 'cue.positions.1', 'cue.positions.2', 'cue.positions.3', 'cue.positions.4', 'cue.positions.5', 'cue.positions.6', 'cue.positions.7', 'cue.positions.8'] as const;
 
 function compactDirection(vector: BoardVector, canvas: AtelierBoardDocument['canvas'], locale: BoardLocale) {
   const { from: [x, y], to: [endX, endY] } = vector;
   const axis = (value: number, size: number) => Math.max(0, Math.min(2, Math.floor(value / Math.max(1, size) * 3)));
   const octant = Math.round(Math.atan2(endY - y, endX - x) / (Math.PI / 4));
   return {
-    origin: POSITIONS[locale][axis(y, canvas.height) * 3 + axis(x, canvas.width)],
-    direction: DIRECTIONS[locale][(octant + 8) % 8],
+    origin: translateCore(locale, POSITIONS[axis(y, canvas.height) * 3 + axis(x, canvas.width)]),
+    direction: translateCore(locale, DIRECTIONS[(octant + 8) % 8]),
   };
 }
 
@@ -50,12 +45,11 @@ function addDetails(parts: string[], vector: BoardVector, locale: BoardLocale): 
       parts.push(detail);
     }
   }
-  return parts.filter(Boolean).join(locale === 'en' ? ', ' : '，');
+  return parts.filter(Boolean).join(translateCore(locale, 'cue.separator'));
 }
 
 export function compileVectorPromptCues(doc: AtelierBoardDocument, locale?: BoardLocale): CompiledVectorPromptCues {
   const resolvedLocale = resolveBoardLocale(locale ?? doc.locale);
-  const english = resolvedLocale === 'en';
   const global: string[] = [];
   const byElementId: Record<string, string[]> = Object.create(null);
   if (!doc.vectors?.length) return { global, byElementId, injectedCount: 0 };
@@ -91,39 +85,38 @@ export function compileVectorPromptCues(doc: AtelierBoardDocument, locale?: Boar
       const { lightTemp, lightQuality, lightColor } = vector;
       const temperature = lightTemp && lightTemp !== 'auto' ? lightTempLabel(lightTemp, resolvedLocale) : '';
       const quality = lightQuality && lightQuality !== 'auto' ? lightQualityLabel(lightQuality, resolvedLocale)
-        : english ? 'key light' : '主光';
-      const description = english ? [temperature.toLowerCase(), quality.toLowerCase()].filter(Boolean).join(' ') : temperature + quality;
-      const path = english ? `from ${origin} toward ${direction}` : `自画面${origin}射向${direction}侧`;
+        : translateCore(resolvedLocale, 'cue.key');
+      const description = translateCore(resolvedLocale, 'cue.description', temperature.toLowerCase(), quality.toLowerCase()).trim();
+      const path = translateCore(resolvedLocale, 'cue.path', origin, direction);
       if (fromEntry && otherTarget) {
         const source = referenceLabel(fromEntry);
         const target = referenceLabel(otherTarget);
-        inject([english ? `lit by ${description} from ${source}` : `受来自${source}的${description}照明`, path, lightColor ?? ''], otherTarget);
-        inject([english ? `casting ${description} toward ${target}` : `向${target}投射${description}`, path, lightColor ?? ''], fromEntry);
+        inject([translateCore(resolvedLocale, 'cue.lit', description, source), path, lightColor ?? ''], otherTarget);
+        inject([translateCore(resolvedLocale, 'cue.casting', description, target), path, lightColor ?? ''], fromEntry);
       } else {
-        inject([english ? `${description} ${path}` : `${path}的${description}`, lightColor ?? ''], toEntry ?? fromEntry);
+        inject([translateCore(resolvedLocale, 'cue.light', description, path), lightColor ?? ''], toEntry ?? fromEntry);
       }
     } else if (vector.kind === 'gaze') {
       const orientation = fromEntry?.element.facingYaw !== undefined
-        ? english ? ' (distinct from body orientation)' : '（与身体朝向区分）' : '';
-      const gaze = english ? `gaze directed ${direction}` : `视线朝${direction}`;
+        ? translateCore(resolvedLocale, 'cue.orientation') : '';
+      const gaze = translateCore(resolvedLocale, 'cue.gaze', direction);
       if (otherTarget) {
         const target = referenceLabel(otherTarget);
-        inject([english ? `gaze toward ${target}, directed ${direction}${orientation}`
-          : `视线看向${target}，朝${direction}${orientation}`], fromEntry);
+        inject([translateCore(resolvedLocale, 'cue.toward', target, direction, orientation)], fromEntry);
       } else if (!fromEntry && toEntry) {
-        inject([english ? `gaze target, ${gaze}` : `吸引朝${direction}的视线`], toEntry);
+        inject([translateCore(resolvedLocale, 'cue.target', direction)], toEntry);
       } else {
         inject([gaze + orientation], fromEntry);
       }
     } else {
       const depth = vector.depthHint === 'toward-camera'
-        ? english ? 'toward camera, foreshortened' : '冲向镜头，近大远小'
+        ? translateCore(resolvedLocale, 'cue.towardCamera')
         : vector.depthHint === 'away-from-camera'
-          ? english ? 'receding away from camera' : '远离镜头，向纵深延伸'
+          ? translateCore(resolvedLocale, 'cue.away')
           : '';
-      const motion = english ? `motion directed ${direction}` : `动势朝${direction}`;
+      const motion = translateCore(resolvedLocale, 'cue.motion', direction);
       const target = otherTarget && referenceLabel(otherTarget);
-      inject([target ? (english ? `motion toward ${target}, heading ${direction}` : `动势朝${direction}指向${target}`)
+      inject([target ? (translateCore(resolvedLocale, 'cue.heading', target, direction))
         : motion, depth], fromEntry ?? toEntry);
     }
     if (injected) injectedCount++;

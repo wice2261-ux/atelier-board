@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import {
   AtelierBoardDocument,
   BBoxXYXY,
@@ -89,30 +90,27 @@ export function centralizedYxyxToXyxy(bbox: BBoxYXYX, width: number, height: num
 
 /** 校验画布与元素是否符合 MOSS JSON 布局约束 */
 export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardLocale): ValidationIssue[] {
-  const english = resolveBoardLocale(locale ?? doc.locale) === 'en';
+  locale = resolveBoardLocale(locale ?? doc.locale);
   const issues: ValidationIssue[] = [];
   const { width, height } = doc.canvas;
 
   if (!Number.isInteger(width) || width <= 0 || width % 16 !== 0) {
     issues.push({
       level: 'error',
-      message: english ? `Canvas width (${width}) must be a positive multiple of 16 for MOSS.`
-        : `画布宽度 (${width}) 必须为正的 16 倍数，否则 MOSS 管线会报错。`,
+      message: translateCore(locale, 'moss.width', width),
     });
   }
   if (!Number.isInteger(height) || height <= 0 || height % 16 !== 0) {
     issues.push({
       level: 'error',
-      message: english ? `Canvas height (${height}) must be a positive multiple of 16 for MOSS.`
-        : `画布高度 (${height}) 必须为正的 16 倍数，否则 MOSS 管线会报错。`,
+      message: translateCore(locale, 'moss.height', height),
     });
   }
 
   if (!doc.summary.caption.trim()) {
     issues.push({
       level: 'warning',
-      message: english ? 'Add a summary caption describing the overall scene and style (summary.caption).'
-        : '未填写整图摘要 (summary.caption)，建议写清画面整体内容与风格。',
+      message: translateCore(locale, 'moss.summary'),
     });
   }
 
@@ -120,7 +118,7 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
   if (visibleElements.length === 0) {
     issues.push({
       level: 'warning',
-      message: english ? 'The canvas has no layout blocks.' : '画布上还没有任何布局块。',
+      message: translateCore(locale, 'moss.empty'),
     });
   }
 
@@ -128,8 +126,7 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
   if (visibleElements.length > 0 && !hasNonTextBlock) {
     issues.push({
       level: 'warning',
-      message: english ? 'The layout contains only text blocks. Add a subject block so MOSS generates imagery as well.'
-        : '当前只有文字块、缺少主图块（image/subject），容易导致模型只出字不出图。',
+      message: translateCore(locale, 'moss.textOnly'),
     });
   }
 
@@ -140,8 +137,7 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
       issues.push({
         level: 'error',
         elementId: el.id,
-        message: english ? `Element "${el.label || el.id}" must have a positive width and height.`
-          : `元素「${el.label || el.id}」为退化框（宽或高 <= 0）。`,
+        message: translateCore(locale, 'moss.dimensions', el.label || el.id),
       });
     }
 
@@ -149,15 +145,13 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
       issues.push({
         level: 'error',
         elementId: el.id,
-        message: english ? `Element "${el.label || el.id}" extends outside the canvas [0..${width}, 0..${height}].`
-          : `元素「${el.label || el.id}」超出画布边界 [0..${width}, 0..${height}]。`,
+        message: translateCore(locale, 'moss.bounds', el.label || el.id, width, height),
       });
     } else if (rotation) {
       issues.push({
         level: 'warning',
         elementId: el.id,
-        message: english ? `Element "${el.label || el.id}" is rotated ${rotation}°. MOSS uses its axis-aligned bounding box. The angle is retained in the semantic description.`
-          : `元素「${el.label || el.id}」旋转了 ${rotation}°，MOSS 坐标已转为外接矩形，倾斜角度已保留在语义说明中。`,
+        message: translateCore(locale, 'moss.rotation', el.label || el.id, rotation),
       });
     }
 
@@ -165,8 +159,7 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
       issues.push({
         level: 'warning',
         elementId: el.id,
-        message: english ? `Element "${el.label || el.id}" is missing a visual description (caption).`
-          : `元素「${el.label || el.id}」未填写外观描述 (caption)。`,
+        message: translateCore(locale, 'moss.caption', el.label || el.id),
       });
     }
 
@@ -174,8 +167,7 @@ export function validateForMossLayout(doc: AtelierBoardDocument, locale?: BoardL
       issues.push({
         level: 'warning',
         elementId: el.id,
-        message: english ? `Text block "${el.label || el.id}" is missing the text to render (text).`
-          : `文字块「${el.label || el.id}」未填写需要渲染的文字 (text)。`,
+        message: translateCore(locale, 'moss.text', el.label || el.id),
       });
     }
   }
@@ -267,7 +259,7 @@ export function parseMossJsonToDraft(
 } {
   const parsed = JSON.parse(rawJson) as Record<string, unknown>;
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items)) {
-    throw new Error(locale === 'en' ? 'JSON must contain a valid items array.' : 'JSON 缺少有效的 items 数组');
+    throw new Error(translateCore(locale, 'moss.items'));
   }
 
   const width =
@@ -288,15 +280,14 @@ export function parseMossJsonToDraft(
     const item = rawItem as Record<string, unknown>;
     const rawBbox = item.bbox;
     if (!Array.isArray(rawBbox) || rawBbox.length !== 4 || rawBbox.some((n) => typeof n !== 'number')) {
-      throw new Error(locale === 'en' ? `Item ${idx + 1} has an invalid bbox.` : `第 ${idx + 1} 个元素的 bbox 格式无效`);
+      throw new Error(translateCore(locale, 'moss.bbox', idx + 1));
     }
     const tuple = rawBbox as [number, number, number, number];
     const bbox: BBoxXYXY = isCentralizedYxyx
       ? centralizedYxyxToXyxy(tuple, width, height)
       : tuple;
     if (!bbox.every(Number.isFinite) || bbox[0] >= bbox[2] || bbox[1] >= bbox[3]) {
-      throw new Error(locale === 'en' ? `Item ${idx + 1} bbox must have finite coordinates and satisfy x1 < x2 and y1 < y2.`
-        : `第 ${idx + 1} 个元素的 bbox 坐标须为有限数字，且满足 x1 < x2 和 y1 < y2`);
+      throw new Error(translateCore(locale, 'moss.coords', idx + 1));
     }
 
     const text = typeof item.text === 'string' ? item.text : undefined;

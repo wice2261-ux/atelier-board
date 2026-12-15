@@ -1,15 +1,16 @@
+import { translateCore } from '../i18n/registry';
 import { useLocale } from '../i18n/react';
 import { computeVectorAnchor, resolveAnchoredPoint, syncVectorsForMovedBox } from '../core/vector-anchors';
 import { appendSketchSample, prepareSketchPoints } from '../core/sketch';
-import { MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, facingYawShortLabel, type CameraSpec, type HorizonSpec, type SketchKind, draftKindLabel, vectorKindLabel } from '../core/schema';
+import { MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, facingYawShortLabel, type CameraSpec, type HorizonSpec, type SketchKind, draftKindLabel } from '../core/schema';
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { clampBBox, clampPoint, draftOrder, effectiveCritiqueStrategy, normalizeBBox, normalizeRotation, openItems, rotatedBBoxBounds, snapValue,
   type AtelierBoardDocument, type BBoxXYXY, type BoardVector, type CompositionGuide, type LayoutSnapshotPreview, type ReferenceClipBinding } from '../core/schema';
 import { facingIndicatorGeometry, horizonColor, horizonDragUpdate, horizonLabel, horizonLineGeometry,
-  isSketchTool, moveSketchPoints, sketchColors, sketchSvgPath, sketchTipHead, type HorizonHandle, annotationBadgeUnit, badgeMetrics, boxCenter, boxRect, boxTransform, critiqueOpShortLabel, colors, draftKinds, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
-  isVectorTool, moveArrow, moveFreeBBox, moveVector, placeBadge, resizeRotatedBox, rotatePoint, vectorBadgeAnchor, vectorColors, vectorKinds,
+  isSketchTool, moveSketchPoints, sketchColors, sketchSvgPath, sketchTipHead, type HorizonHandle, annotationBadgeUnit, badgeMetrics, boxCenter, boxRect, boxTransform, critiqueOpShortLabel, colors, computeDragRotation, fitCanvasBBox, GRID, handleCursors, handleOffsets,
+  isVectorTool, moveArrow, moveFreeBBox, moveVector, placeBadge, resizeRotatedBox, rotatePoint, vectorBadgeAnchor, vectorColors,
   type Point, type Tool, type VectorEndpoints } from './geometry';
 import { OldLayoutOverlay } from './OldLayoutOverlay';
 import { VectorArrow } from './VectorArrow';
@@ -586,7 +587,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
                   <svg {...boxRect(clampBBox(rotatedBBoxBounds(layer.bbox, layer.rotation), width, height))} overflow="hidden">
                     <text x={4 * unit} y={14 * unit} fontSize={12 * unit} fill="#f5f5f8" stroke="#181921"
                       strokeWidth={2 * unit} strokeLinejoin="round" paintOrder="stroke">
-                      {`#${index + 1} ${layer.label || (locale === 'en' ? draftKindLabel(layer.kind, locale) : draftKinds[layer.kind])}`}
+                      {`#${index + 1} ${layer.label || translateCore(locale, `bridge.canvasBox.${layer.kind}`)}`}
                     </text>
                   </svg>
                 </g>;
@@ -656,7 +657,7 @@ export function Stage({ ref, doc, tool, selected, snap, showGrid, guide = 'none'
             return <g key={item.id}>{badge(actual, `#${number} ${critiqueOpShortLabel(item.op)}`, label, color)}</g>;
           })}
           {vectors.map((vector, index) => <g key={vector.id}>
-            {badge({ vector }, `V${index + 1}`, locale === 'en' ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorColors[vector.kind])}
+            {badge({ vector }, `V${index + 1}`, translateCore(locale, `bridge.canvasVector.${vector.kind}`), vectorColors[vector.kind])}
           </g>)}
           {!showTarget && (doc.sketches ?? []).map((sketch, index) => {
             const points = preview?.type === 'sketch' && preview.id === sketch.id ? preview.points : sketch.points;

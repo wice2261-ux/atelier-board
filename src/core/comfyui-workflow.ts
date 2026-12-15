@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import { layoutBounds } from './layout-bounds';
 import type { ValidationIssue } from './moss-compiler';
 import { compileRegionalLayout } from './regional-compiler';
@@ -54,19 +55,14 @@ export function compileComfyUiRegionalWorkflow(
   const { width, height } = payload.canvas;
   const alignedWidth = Math.floor(width / 8) * 8;
   const alignedHeight = Math.floor(height / 8) * 8;
-  const english = locale === 'en';
   const elements = draftOrder(doc);
   if (alignedWidth < 16 || alignedHeight < 16) {
-    issues.push({ level: 'error', message: english
-      ? 'ComfyUI EmptyLatentImage requires an aligned canvas of at least 16 × 16 pixels.'
-      : 'ComfyUI 原生 EmptyLatentImage 要求对齐后的画布至少为 16 × 16 像素。' });
+    issues.push({ level: 'error', message: translateCore(locale, 'workflow.size') });
   }
   if (mode === 'pixel') {
     for (const { area_px_8: area, index, label } of payload.regions) {
       if (area.width >= 64 && area.height >= 64) continue;
-      issues.push({ level: 'error', elementId: elements[index - 1].id, message: english
-        ? `Region "${label}": ComfyUI ConditioningSetArea requires at least 64 × 64 pixels. Enlarge the region or switch to percentage mode (ConditioningSetAreaPercentage).`
-        : `区域「${label}」：ComfyUI 原生 ConditioningSetArea 最小区域为 64 × 64 像素，请放大该区域或切换为百分比模式（ConditioningSetAreaPercentage）。` });
+      issues.push({ level: 'error', elementId: elements[index - 1].id, message: translateCore(locale, 'workflow.region', label) });
     }
   }
   if (issues.some(issue => issue.level === 'error')) return { valid: false, issues, mode, workflow: null, formattedJson: '' };
@@ -105,14 +101,10 @@ export function compileComfyUiRegionalWorkflow(
 
   const sizeLabel = `${width} × ${height}`;
   const latentLabel = `${alignedWidth} × ${alignedHeight}`;
-  const areaLabel = mode === 'pixel' ? (english ? 'pixel' : '像素') : (english ? 'percentage' : '百分比');
-  const note = english
-    ? `Canvas ${sizeLabel} · Latent ${latentLabel} · ${areaLabel} mode\nConnect the CLIP output of your local Checkpoint/CLIPLoader to every CLIPTextEncode. Connect the final CONDITIONING to KSampler's positive input and LATENT to its latent_image input.`
-    : `画布 ${sizeLabel} · 潜空间 ${latentLabel} · ${areaLabel}模式\n请将本地 Checkpoint/CLIPLoader 的 CLIP 输出连接至所有 CLIPTextEncode，并将最终 CONDITIONING 接入 KSampler 的 positive 输入，将 LATENT 接入 latent_image 输入。`;
-  const vectorNote = injectedVectorCueCount ? english
-    ? `\nVector cues injected from ${injectedVectorCueCount} vector(s) into Base/Region CLIPTextEncode prompts.`
-    : `\n已将 ${injectedVectorCueCount} 根矢量的光影/方向提示自动注入全局/区域 CLIPTextEncode。` : '';
-  const finalTitle = english ? 'Final Regional Conditioning' : '最终区域条件输出';
+  const areaLabel = mode === 'pixel' ? (translateCore(locale, 'workflow.pixel')) : (translateCore(locale, 'workflow.percentage'));
+  const note = translateCore(locale, 'workflow.note', sizeLabel, latentLabel, areaLabel);
+  const vectorNote = injectedVectorCueCount ? translateCore(locale, 'workflow.vectors', injectedVectorCueCount) : '';
+  const finalTitle = translateCore(locale, 'workflow.final');
   addNode({ type: 'Note', pos: [40, 40], size: [360, 200], widgets: [note + vectorNote] });
   addNode({
     type: 'EmptyLatentImage', pos: [450, 40], size: [280, 130], output: 'LATENT',
@@ -127,7 +119,7 @@ export function compileComfyUiRegionalWorkflow(
   }
 
   let accumulated = encode(
-    payload.regions.length ? (english ? 'Base Prompt' : '全局提示词') : finalTitle,
+    payload.regions.length ? (translateCore(locale, 'workflow.base')) : finalTitle,
     300, [payload.base_prompt, ...payload.meta, ...(payload.vector_cues ?? [])].filter(Boolean).join(', '),
   );
   for (const [index, region] of payload.regions.entries()) {

@@ -166,3 +166,9 @@ describe('矢量提示词编译', () => {
     expect(result.injectedCount).toBe(3);
   });
 });
+
+it('韩语主光包含位置、色温和方向', () => {
+  const doc = createInitialDocument(undefined, 'ko');
+  doc.vectors = [arrow({ lightTemp: 'warm' })];
+  expect(JSON.stringify(compileVectorPromptCues(doc))).toContain('화면 왼쪽 위에서 오른쪽 방향으로 비추는 따뜻한 금빛 주광');
+});

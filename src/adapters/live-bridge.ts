@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import { resolveBoardLocale, type BoardLocale } from '../core/schema';
 import { SyncConflictError, SyncPayloadTooLargeError, type RealtimeChannel, type RealtimeReceipt, type RealtimeState } from './port';
 
@@ -17,7 +18,7 @@ export async function connectLiveBridge(getLocale: () => BoardLocale = resolveBo
     const response = await fetch(endpoint(path), { cache: 'no-store', ...options });
     if (response.status === 409) throw new SyncConflictError(getLocale());
     if (response.status === 413) throw new SyncPayloadTooLargeError(getLocale());
-    if (!response.ok) throw new Error(getLocale() === 'en' ? 'Local Bridge request failed' : 'Local Bridge 请求失败');
+    if (!response.ok) throw new Error(translateCore(getLocale(), 'bridge.requestFailed'));
     return await response.json() as T;
   }
   const pushState: RealtimeChannel['pushState'] = (document, options) => request<RealtimeReceipt>('api/state', {
@@ -33,7 +34,7 @@ export async function connectLiveBridge(getLocale: () => BoardLocale = resolveBo
     pullState: () => request<RealtimeState>('api/state'),
     pushState,
     async submitToStudio({ wireDocument }, options) {
-      const english = resolveBoardLocale(wireDocument.locale) === 'en';
+      const locale = resolveBoardLocale(wireDocument.locale);
       const { attach: _attach, ...sync } = options;
       const receipt = await pushState(wireDocument, { ...sync, submitted: true });
       try {
@@ -44,18 +45,14 @@ export async function connectLiveBridge(getLocale: () => BoardLocale = resolveBo
             attach: Boolean(options.attach),
             mode: wireDocument.mode,
             prompt: wireDocument.mode === 'critique'
-              ? english
-                ? 'I submitted the latest critique on Atelier Board. Please call get_board_state to read the annotated image and semantic context, then continue reviewing.'
-                : '我已在 Atelier Board 提交了最新出图差异评审，请调用 get_board_state 读取最新标注图与语义稿，继续分析并给出修改方案。'
-              : english
-                ? 'I submitted the latest draft layout on Atelier Board. Please call get_board_state to read the annotated image and semantic context, then continue discussing the layout and generate a prompt.'
-                : '我已在 Atelier Board 提交了最新构图草案，请调用 get_board_state 读取最新标注图与语义稿，继续讨论并生成提示词。',
+              ? translateCore(locale, 'bridge.submitCritique')
+              : translateCore(locale, 'bridge.submitDraft'),
           }, location.origin);
         }
       } catch {
         // 父页面无法访问时，保留已保存的提交结果。
       }
-      return { ...receipt, message: english ? 'Submitted to Local Bridge' : '已提交到 Local Bridge' };
+      return { ...receipt, message: translateCore(locale, 'bridge.submittedLocal') };
     },
     subscribeRemote(listener) {
       const stream = events = new EventSource(endpoint('api/events'));

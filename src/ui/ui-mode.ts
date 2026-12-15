@@ -1,4 +1,4 @@
-import { CANVAS_PRESETS, hasActivePalette, type AtelierBoardDocument, type BoardVector, type CritiqueItem, type DraftElement, type DraftOutputIntent } from '../core/schema';
+import { CANVAS_PRESETS, DEFAULT_PROMPT_LANGUAGE, hasActivePalette, type AtelierBoardDocument, type BoardVector, type CritiqueItem, type DraftElement, type DraftOutputIntent } from '../core/schema';
 import { normalizeCamera } from './camera';
 
 export type UiMode = 'simple' | 'pro';
@@ -50,7 +50,7 @@ export function countGlobalAdvancedSettings(doc: AtelierBoardDocument): number {
     + Number(horizon?.enabled === true)
     + Number(hasActivePalette(doc.palette))
     + Number((doc.promptProfile?.targetModel ?? 'auto') !== 'auto')
-    + Number((doc.promptProfile?.promptLanguage ?? 'auto') !== 'auto')
+    + Number((doc.promptProfile?.promptLanguage ?? DEFAULT_PROMPT_LANGUAGE) !== DEFAULT_PROMPT_LANGUAGE)
     + Number(doc.outputIntent !== 'spatial-discussion')
     + Number(customMeta);
 }

@@ -51,10 +51,11 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
 
 ## 核心特性
 
-### 0. 单包中英双语（`EN / 中文`）与 `简洁 / 专业` 渐进式视图
-- 零外部依赖的运行时双语支持：自动跟随 `?lang=en|zh`、本地偏好、宿主语言（如 DeepSeek Harness）或浏览器语言，顶栏支持一键 **`中 / EN`** 实时切换不丢画布；
+### 0. 多语种独立语言包（`EN / 中文 / 한국어` + 自定义语种）与 `简洁 / 专业` 渐进式视图
+- **零依赖模块化语言包**：内置完整 **简体中文（`zh`）**、**英文（`en`）** 与 **韩文（`ko` / 한국어）** 三套 JSON 语言包（自动跟随 `?lang=en|zh|ko`、本地偏好、DSH 宿主语种或浏览器语言），顶栏通过紧凑语种下拉框一键切换不丢画布；
+- **免构建扩展任意其他语种**：通过顶栏下拉框 **`+ 语言包管理…`** 导出英文模板（或解压 `atelier-board-locale-packs-v0.5.1.zip`），翻译任意部分词条后直接导入生效（缺失词条自动安全回退英文），也支持 `npm run i18n:check` 校验与服务端 `ATELIER_BOARD_LOCALE_DIR` 外置加载，详见 [多语言与自定义语言包指南](./docs/i18n-guide.zh-CN.md)；
 - **`简洁 / 专业`（`Simple / Pro`）双视图（默认「简洁」）**：新手打开画板只看到「画框 + 箭头 + 参考图 + 提交」4 个核心入口，精确坐标、旋转数值、朝向罗盘、视平线、草图笔、色板权重与模型预设均默认折叠在带计数提示的「更多参数」内，避免首屏劝退；专业创作者点一下顶栏「专业」即可全部平铺展开；
-- 界面文案、Markdown 语义稿、编译校验提示、PNG 标注图与参考拼版短标签均自动跟随当前语言，底层工程 JSON 跨中英文 100% 互通。
+- 界面文案、Markdown 语义稿、编译校验提示、PNG 标注图与参考拼版短标签均自动跟随当前语种，底层工程 JSON 跨语种 100% 互通。
 
 ### 1. 前期构图草案（Draft）
 - **直观空间标注、自由旋转与主体水平朝向罗盘**：支持 `主体 / 区域 / 文字 / 装饰` 4 类元素框、层级排序、锁定（`LOCK`）、4 种构图参考线、**元素框自由旋转**（`-180°` ~ `180°` 旋转手柄 + `Shift` 15° 吸附、局部轴 8 向缩放与出画延伸），以及**俯视主体水平朝向罗盘**（`-180°` ~ `180°` 连续旋转与 6 档方位词精准翻译：正对 / 微侧 / 3/4 侧面 / 正侧面 / 斜背影 / 纯背影，可与 `gaze` 视线箭头组合表达“背身回眸”，Critique 亦支持设置期望朝向）。
@@ -86,7 +87,7 @@ Atelier Board 把「怎么描述构图、光线、多图参考和改稿位置」
 - **实时回写基底、并发布局可视化对照与多轮历史 Diff**：AI 定稿新一轮提示词（支持英文、中文或中英混合）后调用 `sync_prompt_to_board` 回写画板、自动归档最近 30 条历史快照并刷新幽灵蓝图。若你在 AI 生成期间又移动了框体，画板会自动追踪独立 `layoutRevision`、保住你的新移动（连 MOSS 回写也不会覆盖新构图），在 **「基于较早的画布布局」** 横幅内直接展示**左旧右新微型并排 SVG 对比卡**、位移摘要与**一键在主画布叠显旧布局**开关，并提供 **「按新布局重新生成 / 退回之前布局 / 忽略」** 一键决策。
 
 ### 4. 三种内置输出方言与目标模型预设（零代码适配主流模型）
-- **目标生图模型与语言预设**：在画板直接声明目标模型（`自动 / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / 自定义`）与提示词语言偏好（`自动 / English / 简体中文`），自动注入语义稿引导 AI 匹配对应语法。
+- **目标生图模型与提示词语言预设**：在画板直接声明目标模型（`自动 / FLUX / Qwen-Image / SDXL-Illustrious / NovelAI / Midjourney / 自定义`）与提示词语言偏好（默认**英文**，可选中文、自动或切换**自定义**自行输入韩语、日语、法语等任意语言），自动注入语义稿引导 AI 匹配对应语法。
 - **纯画面空间讨论**：输出面向自然语言模型（FLUX / Qwen-Image / SD 3.5）与标签模型（SDXL / Pony / Illustrious / NovelAI）的高信噪比 Markdown 语义稿；
 - **MOSS JSON 版式**：双向编译 `abs_centralized yxyx` 单行 JSON，内置 16 像素对齐与越界校验，支持粘贴导入；
 - **通用区域 / ComfyUI Area（含原生节点工作流与矢量语义注入）**：编译为 `atelier-regional-area/v1` JSON（8 像素对齐 `area_px_8`、`area_pct`、区域权重 `strength` `0.1–2.0`、4 位小数 `bbox_xyxy_norm` 与可选 `vector_cues` 矢量光影/方向提示），并可直接预览、复制或下载 **100% 原生 ComfyUI LiteGraph `.workflow.json`**（`CLIPTextEncode` → `ConditioningSetArea` / `ConditioningSetAreaPercentage` 像素与百分比双模式 → 级联 `ConditioningCombine` + `EmptyLatentImage`，零第三方自定义节点依赖，自动将锚定与全局矢量语义注入对应提示词并支持面板一键开关）。
@@ -156,7 +157,7 @@ npm run build:all
 | **DeepSeek Harness** | Cordis 原生侧栏插件 | [指南 §5](./docs/harness-setup.zh-CN.md#5-deepseek-harness-dsh) · [源码](./plugins/dsh-atelier-board/) |
 | **纯浏览器 / 离线** | `dist-singlefile/index.html` / Bridge | [指南 §6](./docs/harness-setup.zh-CN.md#6-纯离线--零-mcp-兜底模式) |
 
-安装 DSH 原生插件时，直接执行 `dsh plugin --profile desktop add <解压目录>`（或按 `file:` 依赖加入当前 profile 并合并 `cordis.patch.yml`），重启后点击左侧栏「Atelier Board」即可独立打开画板；Claude Code 可用 `claude --plugin-dir <解压目录>` 加载，Codex 桌面端可用 `codex plugin marketplace add <解压目录> && codex plugin add atelier-board@atelier-board` 一键安装；执行 `npm run pack:release` 会同步生成 6 个免构建分发包与 `release/SHA256SUMS.txt` 校验清单。
+安装 DSH 原生插件时，直接执行 `dsh plugin --profile desktop add <解压目录>`（或按 `file:` 依赖加入当前 profile 并合并 `cordis.patch.yml`），重启后点击左侧栏「Atelier Board」即可独立打开画板；Claude Code 可用 `claude --plugin-dir <解压目录>` 加载，Codex 桌面端可用 `codex plugin marketplace add <解压目录> && codex plugin add atelier-board@atelier-board` 一键安装；执行 `npm run pack:release` 会同步生成 7 个免构建分发包（含独立语言包合集 `atelier-board-locale-packs-v0.5.1.zip`）与 `release/SHA256SUMS.txt` 校验清单。
 
 ### 3. 给你的 AI 装上通用协同工作流
 
@@ -169,6 +170,7 @@ npm run build:all
 - [通用 Agent 协同工作流模板（SKILL_TEMPLATE.zh-CN.md）](./docs/SKILL_TEMPLATE.zh-CN.md)
 - [模型适配与方言扩展手册（model-adaptation.zh-CN.md）](./docs/model-adaptation.zh-CN.md)
 - [5 大 Agent Harness 标准接入指南（harness-setup.zh-CN.md）](./docs/harness-setup.zh-CN.md)
+- [多语言与自定义语言包指南（i18n-guide.zh-CN.md）](./docs/i18n-guide.zh-CN.md)
 
 ---
 

@@ -1,7 +1,8 @@
+import { compileComfyUiRegionalWorkflow } from '../comfyui-workflow';
 import { expect, it } from 'vitest';
 import { compileMossLayout } from '../moss-compiler';
 import { compileRegionalLayout } from '../regional-compiler';
-import { createInitialDocument, type AtelierBoardDocument, type CritiqueStrategy } from '../schema';
+import { DEFAULT_PROMPT_LANGUAGE, createInitialDocument, type AtelierBoardDocument, type CritiqueStrategy } from '../schema';
 import { buildCompactBoardSummary, buildSemanticContext } from '../semantic-lens';
 
 function englishBoard(): AtelierBoardDocument {
@@ -116,4 +117,27 @@ it.each([
   expect(buildSemanticContext(doc)).toContain(zh);
   doc.locale = 'en';
   expect(buildSemanticContext(doc)).toContain(en);
+});
+
+it('韩文简报保留自定义提示词语言，并支持默认英文偏好', () => {
+  const doc = englishBoard();
+  doc.locale = 'ko';
+  doc.promptProfile = { targetModel: 'auto', promptLanguage: 'custom', customPromptLanguage: ' 한국어 ' };
+  const markdown = buildSemanticContext(doc);
+  expect(markdown).toContain('한국어');
+  expect(markdown).toContain('주광');
+  expect(markdown).not.toMatch(/\p{Script=Han}/u);
+  doc.promptProfile.promptLanguage = DEFAULT_PROMPT_LANGUAGE;
+  expect(buildSemanticContext(doc)).toContain('영어');
+});
+
+it('韩文编译诊断和工作流说明', () => {
+  const doc = englishBoard();
+  doc.locale = 'ko';
+  const result = JSON.stringify(compileComfyUiRegionalWorkflow(doc));
+  expect(result).toContain('잠재 공간');
+  expect(result).toContain('최종 영역 컨디셔닝');
+  doc.canvas.width++;
+  expect(compileMossLayout(doc).issues[0].message).toContain('16의 양의 배수');
+  expect(compileRegionalLayout(doc).issues[0].message).toContain('8픽셀 단위');
 });

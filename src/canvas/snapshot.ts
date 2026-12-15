@@ -1,13 +1,14 @@
+import { translateCore } from '../i18n/registry';
 import { hexToRgb, resolveSwatchPercentages } from '../core/palette';
 import { validateForMossLayout } from '../core/moss-compiler';
 import { validateForRegionalLayout } from '../core/regional-compiler';
 import { translator } from '../i18n';
 import { referenceSheetInputs } from '../core/reference-sheet';
-import { facingYawShortLabel, draftOrder, openItems, draftKindLabel, referenceRoleShortLabel, resolveBoardLocale, vectorKindLabel,
+import { facingYawShortLabel, draftOrder, openItems, referenceRoleShortLabel, resolveBoardLocale,
   clampBBox, normalizeRotation, rotatedBBoxBounds, type AtelierBoardDocument, type BBoxXYXY, type BoardLocale, canvasSizeError, isValidCanvasSize, type ReferenceAsset, type ReferenceSourceVector } from '../core/schema';
 import { boxCenter, facingIndicatorGeometry, horizonColor, horizonLabel, horizonLineGeometry,
-  sketchColors, sketchCurves, sketchTipHead, annotationBadgeUnit, badgeMetrics, boxRect, colors, critiqueOpShortLabel, draftKinds, GRID, moveArrow, placeBadge,
-  vectorAppearance, vectorBadgeAnchor, vectorColors, vectorKinds, type Point } from './geometry';
+  sketchColors, sketchCurves, sketchTipHead, annotationBadgeUnit, badgeMetrics, boxRect, colors, critiqueOpShortLabel, GRID, moveArrow, placeBadge,
+  vectorAppearance, vectorBadgeAnchor, vectorColors, type Point } from './geometry';
 
 export interface SnapshotOptions {
   maxPixels?: number;
@@ -117,14 +118,13 @@ async function decodeReference(asset: ReferenceAsset): Promise<HTMLImageElement 
 
 async function exportPng(canvas: HTMLCanvasElement, locale: BoardLocale) {
   const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(result => result ? resolve(result) : reject(new Error(locale === 'en' ? 'Could not export the annotated PNG.' : '无法生成标注 PNG')), 'image/png');
+    canvas.toBlob(result => result ? resolve(result) : reject(new Error(translateCore(locale, 'bridge.exportAnnotated'))), 'image/png');
   });
   return { blob, dataUrl: canvas.toDataURL('image/png') };
 }
 
 export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options: SnapshotOptions = {}): Promise<{ blob: Blob; dataUrl: string }> {
   const locale = resolveBoardLocale(options.locale ?? doc.locale);
-  const english = locale === 'en';
   const { width, height } = doc.canvas;
   if (!isValidCanvasSize(width, height)) throw new Error(canvasSizeError(locale));
   const exportUnit = annotationBadgeUnit(doc.canvas);
@@ -137,7 +137,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
   canvas.width = Math.max(1, Math.floor(stripWidth * scale));
   canvas.height = Math.max(1, Math.floor(fullHeight * scale));
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error(english ? 'Could not create a 2D canvas.' : '无法创建 Canvas 2D');
+  if (!ctx) throw new Error(translateCore(locale, 'bridge.createCanvas'));
   if (scale < 1) ctx.scale(canvas.width / stripWidth, canvas.height / fullHeight);
   if (stripHeight) {
     ctx.save();
@@ -179,7 +179,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       ctx.font = `${size}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(english ? 'Base image decode failed' : '底图解码失败', width / 2, height / 2, width);
+      ctx.fillText(translateCore(locale, 'bridge.decodeBase'), width / 2, height / 2, width);
     } finally {
       ctx.restore();
     }
@@ -387,7 +387,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#181921';
         ctx.fillStyle = '#f5f5f8';
-        const label = `#${number} ${layer.label || (english ? draftKindLabel(layer.kind, locale) : draftKinds[layer.kind])}`;
+        const label = `#${number} ${layer.label || translateCore(locale, `bridge.canvasBox.${layer.kind}`)}`;
         ctx.strokeText(label, x + 4 * exportUnit, y + 14 * exportUnit);
         ctx.fillText(label, x + 4 * exportUnit, y + 14 * exportUnit);
         ctx.restore();
@@ -448,7 +448,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
     layers.forEach(({ layer, number }) => {
       const color = errors.has(layer.id) ? colors.fix : colors[layer.kind];
       const asset = layer.reference && assetMap.get(layer.reference.assetId);
-      const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || (english ? draftKindLabel(layer.kind, locale) : draftKinds[layer.kind])}${layer.locked ? ' · LOCK' : ''}`;
+      const label = `${asset ? `[Ref ${asset.code}] ` : ''}${layer.label || translateCore(locale, `bridge.canvasBox.${layer.kind}`)}${layer.locked ? ' · LOCK' : ''}`;
       badge(clampBBox(rotatedBBoxBounds(layer.bbox, layer.rotation), width, height), `#${number}`, label, color);
     });
   } else {
@@ -459,7 +459,7 @@ export async function renderAnnotatedSnapshot(doc: AtelierBoardDocument, options
       badge(clampBBox(rotatedBBoxBounds(item.actualBbox, item.actualRotation), width, height), `#${index + 1} ${critiqueOpShortLabel(item.op)}`, label, colors[item.op]);
     });
   }
-  vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, english ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorColors[vector.kind]));
+  vectors.forEach((vector, index) => badge(vectorBadgeAnchor(vector), `V${index + 1}`, translateCore(locale, `bridge.canvasVector.${vector.kind}`), vectorColors[vector.kind]));
   (doc.sketches ?? []).forEach(({ kind, points, color }, index) => {
     if (!points.length) return;
     const [x, y] = points[0];
@@ -503,7 +503,6 @@ export const renderBoardSnapshot = renderAnnotatedSnapshot;
 export async function renderReferenceSheet(doc: AtelierBoardDocument, options: Pick<SnapshotOptions, 'locale'> = {}): Promise<{ blob: Blob; dataUrl: string } | null> {
   if (!doc.references?.length) return null;
   const locale = resolveBoardLocale(options.locale ?? doc.locale);
-  const english = locale === 'en';
   const { assets, clips, critiqueAssetIds } = referenceSheetInputs(doc);
   const columns = assets.length === 1 ? 1 : assets.length <= 4 ? 2 : 3;
   const cellWidth = 480;
@@ -515,7 +514,7 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument, options: P
   canvas.width = columns * cellWidth;
   canvas.height = Math.ceil(assets.length / columns) * cellHeight;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error(english ? 'Could not create the reference collage.' : '无法创建参考拼版');
+  if (!ctx) throw new Error(translateCore(locale, 'bridge.createCollage'));
   ctx.fillStyle = '#171820';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const images = await Promise.all(assets.map(decodeReference));
@@ -524,11 +523,11 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument, options: P
     const bindings = clips.filter(clip => clip.reference.assetId === asset.id);
     const usedRoles = new Set(bindings.flatMap(({ reference }) =>
       reference.role === 'none' ? [] : [referenceRoleShortLabel(reference.role, locale)]));
-    if (critiqueAssetIds.includes(asset.id)) usedRoles.add(english ? 'Critique reference' : '挑刺参考');
+    if (critiqueAssetIds.includes(asset.id)) usedRoles.add(translateCore(locale, 'bridge.critiqueReference'));
     const hidden = bindings.length > 0 && bindings.every(({ reference }) => !reference.visible);
     const prefix = `Ref ${asset.code} · `;
-    const details = [...usedRoles].join(' / ') || (bindings.length === 0 ? (english ? 'Asset' : '素材') : '');
-    const suffix = `${details ? ` · ${details}` : ''}${hidden ? (english ? ' · Hidden on canvas' : ' · 画布已隐藏') : ''}`;
+    const details = [...usedRoles].join(' / ') || (bindings.length === 0 ? (translateCore(locale, 'bridge.asset')) : '');
+    const suffix = `${details ? ` · ${details}` : ''}${hidden ? (translateCore(locale, 'bridge.hidden')) : ''}`;
 
     ctx.save();
     ctx.translate(index % columns * cellWidth, Math.floor(index / columns) * cellHeight);
@@ -550,7 +549,7 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument, options: P
     const image = images[index];
     if (!image) {
       ctx.fillStyle = '#b8bac8';
-      ctx.fillText(english ? 'Source decode failed' : '源图解码失败', padding, bodyHeight / 2);
+      ctx.fillText(translateCore(locale, 'bridge.decodeSource'), padding, bodyHeight / 2);
       ctx.restore();
       return;
     }
@@ -578,7 +577,7 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument, options: P
       const [x1, y1, x2, y2] = reference.cropBbox;
       const box: BBoxXYXY = [...project([x1, y1]), ...project([x2, y2])];
       const vectors = reference.sourceVectors.map(vector => ({ ...vector, from: project(vector.from), to: project(vector.to) }));
-      const prefix = scope === 'draft' ? '#' : english ? 'Critique #' : 'C#';
+      const prefix = scope === 'draft' ? '#' : translateCore(locale, 'bridge.critiqueNumber');
       const dimension = reference.role === 'none' ? '' : ` ${referenceRoleShortLabel(reference.role, locale)}`;
       const cropColor = scope === 'draft' ? '#71ead0' : '#ffac83';
       return { box, vectors, cropColor, title: `${prefix}${number}${dimension}` };
@@ -597,7 +596,7 @@ export async function renderReferenceSheet(doc: AtelierBoardDocument, options: P
     }
     for (const { title, box, cropColor, vectors } of annotations) {
       label(title, box, cropColor);
-      for (const vector of vectors) label(english ? vectorKindLabel(vector.kind, locale) : vectorKinds[vector.kind], vectorBadgeAnchor(vector), vectorColors[vector.kind]);
+      for (const vector of vectors) label(translateCore(locale, `bridge.canvasVector.${vector.kind}`), vectorBadgeAnchor(vector), vectorColors[vector.kind]);
     }
     ctx.restore();
   });

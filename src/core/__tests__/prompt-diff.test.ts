@@ -4,6 +4,7 @@ import { diffPromptParameters, diffPromptText, tokenizePrompt } from '../prompt-
 it.each([
   ['a red fox', 'a blue fox', 'red', 'blue'],
   ['1girl, long_hair, (blue_eyes:1.2)', '1girl, short_hair, (blue_eyes:1.2)', 'long_hair', 'short_hair'],
+  ['작은 여우', '커다란 여우', '작은', '커다란'],
   ['夕阳下的红狐狸', '夕阳下的白狐狸', '红', '白'],
 ])('仅高亮 %s 中替换的词或字', (before, after, removed, added) => {
   expect(diffPromptText(before, after)).toMatchObject({

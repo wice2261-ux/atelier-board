@@ -313,6 +313,12 @@
   .control-map-sync { display: grid; gap: .3rem; padding-top: .45rem; border-top: 1px solid var(--edge); }
   .control-map-stale { margin: 0; color: #f6c478; font-size: .78rem; }
   .control-map-note { margin: 0; font-size: .78rem; }
+  .lang-select { max-width: 7.5rem; }
+  .locale-dialog { width: min(30rem, 92vw); display: grid; gap: .65rem; }
+  .locale-pack-list { display: grid; gap: .4rem; max-height: 45vh; overflow: auto; }
+  .locale-pack-row { display: flex; align-items: center; gap: .45rem; padding: .35rem .5rem; border: 1px solid var(--edge); border-radius: .4rem; }
+  .locale-select-btn { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; text-align: left; background: transparent; border: 0; color: inherit; cursor: pointer; padding: .15rem .25rem; border-radius: .3rem; }
+  .locale-select-btn[aria-pressed=true] { background: rgba(124, 58, 237, .22); }
 
   .template-dialog { width: calc(100% - 1rem); max-width: 56rem; max-height: 94dvh; overflow: auto; }
   .template-dialog > * + * { margin-top: .65rem; }

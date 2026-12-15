@@ -1,3 +1,4 @@
+import { getLocalePack } from '../i18n/registry';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { renderReferenceSheet } from '../canvas/snapshot';
 import { referenceSheetInputs } from '../core/reference-sheet';
@@ -433,10 +434,19 @@ export function useRealtimeBoard(
   const locale = resolveBoardLocale(doc.locale);
   const t = translator(locale);
   const statusText = status instanceof Date
-    ? t('liveSynced', status.toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', { hour12: false }))
+    ? t('liveSynced', formatSyncTime(status, locale))
     : status ? t(status) : '';
   // 本地几何尚未确认时，最新服务端版本号只代表已同步的画布。
   const currentLayoutRevision = layoutRevision !== undefined && accepted.current && !hasLayoutChanged(accepted.current, doc)
     ? layoutRevision : undefined;
   return { channel, status: statusText, submitting, submit, syncControlMaps, controlMapsStale, hasSavedControlMaps, bridgeUrl, layoutRevision, currentLayoutRevision };
+}
+
+function formatSyncTime(status: Date, locale: string) {
+  try {
+    return status.toLocaleTimeString(getLocalePack(locale)?.htmlLang ?? locale, { hour12: false });
+  } catch {
+    // 自定义语言包的 HTML 语言标记可能不被当前运行环境支持。
+    return status.toLocaleTimeString(undefined, { hour12: false });
+  }
 }

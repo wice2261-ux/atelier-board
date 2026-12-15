@@ -1,3 +1,4 @@
+import { translateCore } from '../i18n/registry';
 import { collectMaskGeometry, collectSketchStrokes, type CleanMaskOptions, type CleanSketchOptions } from '../core/control-maps';
 import { canvasSizeError, isValidCanvasSize, normalizeRotation, resolveBoardLocale, type AtelierBoardDocument, type BoardLocale } from '../core/schema';
 import { annotationBadgeUnit, boxCenter, sketchCurves, type Point } from './geometry';
@@ -14,7 +15,7 @@ function createMapCanvas({ width, height }: AtelierBoardDocument['canvas'], maxP
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error(locale === 'en' ? 'Could not create a 2D canvas.' : '无法创建 Canvas 2D');
+  if (!ctx) throw new Error(translateCore(locale, 'bridge.createCanvas'));
   const scaleX = w / width;
   const scaleY = h / height;
   if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
@@ -31,7 +32,7 @@ function traceSketchPath(ctx: CanvasRenderingContext2D, points: Point[]) {
 async function exportMapPng(canvas: HTMLCanvasElement, locale: BoardLocale) {
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(result => result ? resolve(result)
-      : reject(new Error(locale === 'en' ? 'Could not export the control map PNG.' : '无法生成控制图 PNG')), 'image/png');
+      : reject(new Error(translateCore(locale, 'bridge.exportControl'))), 'image/png');
   });
   return { blob, dataUrl: canvas.toDataURL('image/png') };
 }
